@@ -128,6 +128,7 @@ const REVIEW_METADATA_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 // Temporary-index git add scales poorly (50k files took ~30 s); report incomplete totals above this cap.
 const REVIEW_UNTRACKED_MAX_FILES = 5_000;
 const REVIEW_TRACKED_PREVIEW_CAPACITY = 16;
+const REVIEW_INDEX_COPY_CAPACITY = 8;
 const REVIEW_TRACKED_PREVIEW_TTL_MS = 30_000;
 // git diff reads every untracked byte (~5 ms/MB), so larger untracked input stays out of the review index.
 const REVIEW_UNTRACKED_MAX_BYTES = 256 * 1024 * 1024;
@@ -4267,14 +4268,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     Effect.orElseSucceed(() => null),
   );
 
+  const indexFileStamp = (file: string) => {
+    const { dev, ino, size, mtimeNs, ctimeNs } = NodeFS.statSync(file, { bigint: true });
+    return { size, mtimeNs, key: `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}` };
+  };
+
   // Refresh a private copy so status reads can save stale stat data without holding index.lock
   // while Git re-hashes files. Hard links and byte-identical swaps can both wake the index watcher.
   let indexRefreshCopies = 0;
   const saveIndexRefresh = (cwd: string, indexPath: string, env?: NodeJS.ProcessEnv) => {
-    const stamp = (file: string) => {
-      const { dev, ino, size, mtimeNs, ctimeNs } = NodeFS.statSync(file, { bigint: true });
-      return { size, mtimeNs, key: `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}` };
-    };
     const saveFailed = (cause: unknown) =>
       new GitCommandError({
         operation: "GitVcsDriver.statusDetails.saveIndexRefresh",
@@ -4286,7 +4288,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return Effect.acquireUseRelease(
       Effect.tryPromise({
         try: async () => {
-          const original = stamp(indexPath);
+          const original = indexFileStamp(indexPath);
           const copyPath = `${indexPath}.t3-refresh-${process.pid}-${++indexRefreshCopies}`;
           await NodeFS.promises.copyFile(indexPath, copyPath, NodeFS.constants.COPYFILE_EXCL);
           return { copyPath, original };
@@ -4301,11 +4303,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               // to whole seconds if the filesystem rounds the subsecond timestamp up.
               const mtime = Number(original.mtimeNs / 1000n) / 1e6;
               NodeFS.utimesSync(copyPath, mtime, mtime);
-              const copied = stamp(copyPath);
+              const copied = indexFileStamp(copyPath);
               if (copied.mtimeNs <= original.mtimeNs) return copied;
               const seconds = Math.floor(mtime);
               NodeFS.utimesSync(copyPath, seconds, seconds);
-              return stamp(copyPath);
+              return indexFileStamp(copyPath);
             },
             catch: saveFailed,
           });
@@ -4329,7 +4331,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ],
             { allowNonZeroExit: true, env: { ...env, GIT_INDEX_FILE: copyPath } },
           );
-          const refreshed = yield* Effect.try({ try: () => stamp(copyPath), catch: saveFailed });
+          const refreshed = yield* Effect.try({
+            try: () => indexFileStamp(copyPath),
+            catch: saveFailed,
+          });
           // A size change can mean Git dropped an extension.
           if (refreshed.key === copied.key || refreshed.size !== original.size) return;
           const [refreshedBytes, currentBytes] = yield* Effect.all(
@@ -4344,7 +4349,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               try {
                 NodeFS.closeSync(lock);
                 // Rename the file Git wrote to keep its timestamp and avoid a shared inode.
-                if (stamp(indexPath).key === original.key) NodeFS.renameSync(copyPath, indexPath);
+                if (indexFileStamp(indexPath).key === original.key)
+                  NodeFS.renameSync(copyPath, indexPath);
               } finally {
                 NodeFS.rmSync(lockPath, { force: true });
               }
@@ -6207,6 +6213,189 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     };
   });
 
+  const readReviewConversionInputs = Effect.fnUntraced(function* (cwd: string) {
+    const hostEnv = yield* HostProcess.Environment;
+    // Only `git config` honors `GIT_CONFIG`; `git diff` reads the full config stack.
+    const env: NodeJS.ProcessEnv =
+      hostPlatform === "win32"
+        ? Object.fromEntries(
+            [
+              ...Object.keys(hostEnv).filter((key) => key.toUpperCase() === "GIT_CONFIG"),
+              "GIT_CONFIG",
+            ].map((key) => [key, undefined]),
+          )
+        : { GIT_CONFIG: undefined };
+    // Replace refs change diffed content without changing the OIDs fingerprints hash.
+    if (hostEnv.GIT_REPLACE_REF_BASE) return null;
+    const [result, replaceRefs] = yield* Effect.all(
+      [
+        executeGit(
+          "GitVcsDriver.getReviewDiffPreview.conversionConfig",
+          cwd,
+          ["config", "--includes", "--null", "--get-regexp", "^(core\\.|diff\\.|filter\\.)"],
+          {
+            allowNonZeroExit: true,
+            maxOutputBytes: REVIEW_FILE_FINGERPRINT_MAX_BYTES,
+            env,
+          },
+        ),
+        executeGit("GitVcsDriver.getReviewDiffPreview.replaceRefs", cwd, [
+          "for-each-ref",
+          "--count=1",
+          "--format=%(refname)",
+          "refs/replace/",
+        ]),
+      ],
+      { concurrency: 2 },
+    ).pipe(Effect.orElseSucceed(() => [null, null] as const));
+    if (replaceRefs === null || replaceRefs.stdout !== "") return null;
+    if (result === null || result.stdoutTruncated) return null;
+    // Git exits 1 when no key matches, even if tracing wrote to stderr.
+    return result.exitCode === 0 || (result.exitCode === 1 && result.stdout === "") ? result : null;
+  });
+
+  // A review index is a throwaway copy, so Git's stat refresh was lost and every stale entry was
+  // re-hashed on each read: seconds per read when status cannot save its refresh, as with an
+  // fsmonitor index. Reads copy a private refreshed copy instead while the index is unchanged.
+  const reviewIndexDirectory = yield* fileSystem.makeTempDirectoryScoped({
+    prefix: "t3code-review-indexes-",
+  });
+  const reviewIndexLocks = yield* KeyedLock.make<string>();
+  const reviewIndexCopies = new Map<string, { readonly path: string; readonly stamp: string }>();
+  let reviewIndexCopyCount = 0;
+  const readIndexStamp = (cwd: string, indexPath: string) =>
+    Effect.try({
+      try: () => indexFileStamp(indexPath).key,
+      catch: (cause) =>
+        new GitCommandError({
+          operation: "GitVcsDriver.review.indexStamp",
+          command: "stat index",
+          cwd,
+          detail: "Failed to read the index.",
+          cause,
+        }),
+    });
+  // diff-files reports stat-dirty paths before content comparison. Only these can skip a
+  // conversion after refresh. Match their names, effective attributes and config on every read.
+  // External filters can change behavior without any of those changing.
+  const readReviewIndexStamp = Effect.fn("GitVcsDriver.review.indexStamp")(
+    function* (cwd: string, indexPath: string) {
+      const stamp = yield* readIndexStamp(cwd, indexPath);
+      const paths = yield* executeGit(
+        "GitVcsDriver.review.stalePaths",
+        cwd,
+        [
+          ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
+          "diff-files",
+          "--name-only",
+          "--no-renames",
+          "--ignore-submodules=all",
+          "--no-ext-diff",
+          "--no-textconv",
+          "-z",
+        ],
+        { maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
+      );
+      if (!paths.stdout || paths.stdoutTruncated || paths.stdout.includes("\uFFFD")) return null;
+      const [config, attrs] = yield* Effect.all(
+        [
+          readReviewConversionInputs(cwd),
+          executeGitWithStableDiagnostics(
+            "GitVcsDriver.review.indexAttributes",
+            cwd,
+            ["check-attr", "--all", "-z", "--stdin"],
+            { stdin: paths.stdout, maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
+          ),
+        ],
+        { concurrency: 2 },
+      );
+      if (
+        !config ||
+        config.stdout.includes("\uFFFD") ||
+        attrs.stdoutTruncated ||
+        attrs.stderr ||
+        attrs.stdout.includes("\0filter\0") ||
+        attrs.stdout.includes("\uFFFD")
+      )
+        return null;
+      const conversions = yield* sha256Hex(
+        config.stdout + "\0" + paths.stdout + "\0" + attrs.stdout,
+      );
+      if ((yield* readIndexStamp(cwd, indexPath)) !== stamp) return null;
+      return `${stamp}:${conversions}`;
+    },
+    Effect.orElseSucceed(() => null),
+  );
+
+  const refreshReviewIndexCopy = Effect.fn("GitVcsDriver.review.prepareIndexCopy")(
+    function* (cwd: string, indexPath: string, stamp: string) {
+      if (reviewIndexCopies.get(indexPath)?.stamp === stamp) return;
+      if ((yield* readReviewIndexStamp(cwd, indexPath)) !== stamp) return;
+      const copyPath = path.join(reviewIndexDirectory, String(++reviewIndexCopyCount));
+      const env = { GIT_INDEX_FILE: copyPath };
+      const splitConfig = [
+        "-c",
+        "core.splitIndex=false",
+        "-c",
+        "splitIndex.sharedIndexExpire=never",
+      ];
+      yield* Effect.gen(function* () {
+        yield* copyIndexFile(indexPath, copyPath);
+        yield* executeGit(
+          "GitVcsDriver.review.expandIndexCopy",
+          cwd,
+          [
+            ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
+            ...splitConfig,
+            "update-index",
+            "--no-split-index",
+          ],
+          { env },
+        );
+        // Exits non-zero while any entry differs from the index; the stat data it saved stays.
+        yield* executeGit(
+          "GitVcsDriver.review.refreshIndexCopy",
+          cwd,
+          [
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=keep",
+            ...splitConfig,
+            "update-index",
+            "-q",
+            "--ignore-submodules",
+            "--refresh",
+          ],
+          { allowNonZeroExit: true, env },
+        );
+        // Git reads conversion settings during refresh. Discard stats if those inputs moved.
+        return (yield* readReviewIndexStamp(cwd, indexPath)) === stamp;
+      }).pipe(
+        Effect.onExit((exit) =>
+          Effect.gen(function* () {
+            yield* fileSystem.remove(copyPath + ".lock", { force: true }).pipe(Effect.ignore);
+            if (Exit.isFailure(exit) || !exit.value) {
+              return yield* fileSystem.remove(copyPath, { force: true }).pipe(Effect.ignore);
+            }
+            // Publish only complete, immutable copies. Another worktree may evict one at any time.
+            const evict = reviewIndexCopies.has(indexPath)
+              ? indexPath
+              : reviewIndexCopies.size >= REVIEW_INDEX_COPY_CAPACITY
+                ? reviewIndexCopies.keys().next().value
+                : undefined;
+            const old = evict === undefined ? undefined : reviewIndexCopies.get(evict);
+            if (evict !== undefined) reviewIndexCopies.delete(evict);
+            reviewIndexCopies.set(indexPath, { path: copyPath, stamp });
+            if (old) yield* fileSystem.remove(old.path, { force: true }).pipe(Effect.ignore);
+          }),
+        ),
+      );
+    },
+    (refresh, _cwd, indexPath) => reviewIndexLocks.withLock(indexPath, refresh),
+    Effect.catch((error) => Effect.logDebug("Review index copy unavailable", error)),
+  );
+
   const prepareReviewIndex = Effect.fn("prepareReviewIndex")(function* (
     cwd: string,
     untrackedPaths: ReadonlyArray<string>,
@@ -6306,16 +6495,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     ];
     if (!isolated) {
       const indexPath = knownIndexPath ?? path.resolve(cwd, indexValue.replace(/\n$/, ""));
-      const indexExists = yield* fileSystem.exists(indexPath);
-      if (indexExists) {
-        const { mtime } = yield* fileSystem.stat(indexPath);
-        yield* fileSystem.copyFile(indexPath, tempIndexPath);
-        // stat truncates bigint times to ms; floor seconds to avoid making preceding-second files racy.
-        const indexTime = Option.isSome(mtime)
-          ? Math.max(0, Math.floor(mtime.value.getTime() / 1000))
-          : 0;
-        yield* fileSystem.utimes(tempIndexPath, indexTime, indexTime);
-      } else {
+      const exists = yield* fileSystem.exists(indexPath);
+      const stamp = exists ? yield* readReviewIndexStamp(cwd, indexPath) : null;
+      const copy = reviewIndexCopies.get(indexPath);
+      const copiedRefreshed =
+        copy !== undefined &&
+        copy.stamp === stamp &&
+        (yield* copyIndexFile(copy.path, tempIndexPath).pipe(Effect.isSuccess));
+      if (exists && !copiedRefreshed) {
+        yield* copyIndexFile(indexPath, tempIndexPath);
+      } else if (!exists) {
         yield* executeGit(
           "GitVcsDriver.review.emptyIndex",
           cwd,
@@ -6323,12 +6512,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           { env },
         );
       }
-      yield* executeGit(
-        "GitVcsDriver.readUnifiedWorkingTreeReviewDiff.expandSplitIndex",
-        cwd,
-        [...tempIndexConfig, "update-index", "--no-split-index"],
-        { env },
-      );
+      if (!copiedRefreshed) {
+        yield* executeGit(
+          "GitVcsDriver.readUnifiedWorkingTreeReviewDiff.expandSplitIndex",
+          cwd,
+          [...tempIndexConfig, "update-index", "--no-split-index"],
+          { env },
+        );
+      }
+      if (!copiedRefreshed && stamp !== null) {
+        // Runs beside the rest of this read for the reads after it, and ends with this read.
+        const refresh = yield* refreshReviewIndexCopy(cwd, indexPath, stamp).pipe(
+          Effect.forkScoped,
+        );
+        yield* Effect.addFinalizer((exit) =>
+          Exit.isSuccess(exit) ? Fiber.await(refresh) : Fiber.interrupt(refresh),
+        );
+      }
     }
     const addSparse = yield* gitAtLeast(cwd, 34);
     const added = yield* executeGit(
@@ -7042,51 +7242,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const deferred = Deferred.makeUnsafe<ConversionConfig | null>();
       conversionConfigDeferred = deferred;
       return yield* Effect.gen(function* () {
-        const hostEnv = yield* HostProcess.Environment;
-        // Only `git config` honors `GIT_CONFIG`; `git diff` reads the full config stack.
-        const env: NodeJS.ProcessEnv =
-          hostPlatform === "win32"
-            ? Object.fromEntries(
-                [
-                  ...Object.keys(hostEnv).filter((key) => key.toUpperCase() === "GIT_CONFIG"),
-                  "GIT_CONFIG",
-                ].map((key) => [key, undefined]),
-              )
-            : { GIT_CONFIG: undefined };
-        // Replace refs change diffed content without changing the OIDs fingerprints hash.
-        if (hostEnv.GIT_REPLACE_REF_BASE) return null;
-        const [result, replaceRefs] = yield* Effect.all(
-          [
-            executeGit(
-              "GitVcsDriver.getReviewDiffPreview.conversionConfig",
-              cwd,
-              ["config", "--includes", "--null", "--get-regexp", "^(core\\.|diff\\.|filter\\.)"],
-              {
-                allowNonZeroExit: true,
-                maxOutputBytes: REVIEW_FILE_FINGERPRINT_MAX_BYTES,
-                env,
-              },
-            ),
-            executeGit("GitVcsDriver.getReviewDiffPreview.replaceRefs", cwd, [
-              "for-each-ref",
-              "--count=1",
-              "--format=%(refname)",
-              "refs/replace/",
-            ]),
-          ],
-          { concurrency: 2 },
-        ).pipe(Effect.orElseSucceed(() => [null, null] as const));
-        if (replaceRefs === null || replaceRefs.stdout !== "") return null;
-        if (result === null || result.stdoutTruncated) return null;
-        // Git exits 1 when no key matches, even if tracing wrote to stderr.
-        if (result.exitCode === 1 && result.stdout === "") {
-          return {
-            digest: "",
-            externalCleanFilters: new Set<string>(),
-            autoCrlf: false,
-          };
+        const result = yield* readReviewConversionInputs(cwd);
+        if (result === null) return null;
+        if (result.stdout === "") {
+          return { digest: "", externalCleanFilters: new Set<string>(), autoCrlf: false };
         }
-        if (result.exitCode !== 0) return null;
         const config = parseConversions(result.stdout);
         if (config === null) return null;
         const configDigest = yield* digest
