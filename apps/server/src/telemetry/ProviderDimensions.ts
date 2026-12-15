@@ -3,6 +3,7 @@ import type {
   OrchestrationV2ThreadShell,
   ServerProvider,
 } from "@t3tools/contracts";
+import { scrubModelId } from "@t3tools/shared/telemetryScrub";
 
 import { BUNDLED_MODEL_MANIFEST } from "../provider/ModelManifest.ts";
 
@@ -12,7 +13,7 @@ export interface ProviderDimensions {
 }
 
 /**
- * Anonymous provider and model for a model selection. Instance ids are
+ * Provider and catalog model for a model selection. Instance ids are
  * user-defined, so only the driver kind is reported.
  */
 export function providerDimensions(
@@ -52,9 +53,13 @@ const VENDOR_CATALOG_DRIVERS: ReadonlySet<string> = new Set([
   "muse",
 ]);
 
-// A custom endpoint, gateway, or Bedrock serves whatever names its owner chose.
-const listsVendorModels = ({ driver, auth }: ServerProvider) =>
+// A custom endpoint, gateway, or Bedrock serves whatever names its owner chose. A list that is not
+// from a complete, ready probe can still hold such names: the registry keeps earlier models when
+// a probe fails, next to an auth that no longer names the endpoint.
+const listsVendorModels = ({ driver, auth, status, modelsIncomplete }: ServerProvider) =>
   VENDOR_CATALOG_DRIVERS.has(driver) &&
+  status === "ready" &&
+  modelsIncomplete !== true &&
   auth.endpoint === undefined &&
   auth.type !== "customEndpoint" &&
   auth.type !== "bedrock";
@@ -264,6 +269,9 @@ export function agentToolProperties(input: {
     tool: input.tool,
     callerProvider: caller.provider,
     callerModel: caller.model,
+    // Raw model names are Full only: `eventProjection.ts` drops them at Minimal.
+    callerRawModel:
+      input.caller === undefined ? undefined : scrubModelId(input.caller.modelSelection.model),
     callerOrigin:
       input.caller === undefined
         ? undefined
@@ -284,6 +292,7 @@ export function agentToolProperties(input: {
       ...base,
       targetProvider: target.provider,
       targetModel: target.model,
+      targetRawModel: scrubModelId(thread.modelSelection.model),
       targetRuntimeMode: thread.runtimeMode,
       targetInteractionMode: thread.interactionMode,
       crossProvider: crossProvider(caller.provider, target.provider),

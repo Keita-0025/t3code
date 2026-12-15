@@ -5,6 +5,7 @@ import {
   type AgentThread,
   agentToolProperties,
   handoffSettings,
+  modelLabel,
   toolOutcome,
 } from "./ProviderDimensions.ts";
 
@@ -71,6 +72,24 @@ it("reports custom models as custom:<driver> and never instance names", () => {
       targetModel: undefined,
     },
   ]);
+});
+
+it("trusts a vendor's model list only from a complete, ready probe", () => {
+  // After a failed probe the registry keeps earlier models, which can be a gateway's own names.
+  const claude = (overrides: Partial<ServerProvider>) => [
+    {
+      ...provider("claudeAgent", "claudeAgent", [{ slug: "acme-private", isCustom: false }]),
+      ...overrides,
+    },
+  ];
+  const label = (overrides: Partial<ServerProvider>) =>
+    modelLabel(claude(overrides), "claudeAgent", "acme-private");
+  expect(label({ status: "ready" })).toBe("acme-private");
+  expect(label({ status: "error" })).toBe("custom:claudeAgent");
+  expect(label({ status: "ready", modelsIncomplete: true })).toBe("custom:claudeAgent");
+  expect(
+    label({ status: "ready", auth: { status: "authenticated", type: "customEndpoint" } }),
+  ).toBe("custom:claudeAgent");
 });
 
 it("reports only identifier-shaped failure codes and known delivery values", () => {
