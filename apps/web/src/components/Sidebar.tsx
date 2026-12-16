@@ -250,6 +250,7 @@ import {
   type SidebarRouteReveal,
   useActiveRowReveal,
 } from "./sidebar/routeReveal";
+import { resolveFollowScope } from "../k3/projectScopeFollow/resolveFollowScope";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { copyThreadReference } from "../lib/copyThreadReference";
@@ -1202,20 +1203,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // scrolled away; a remount starts at the top, so each mount scrolls to the open
   // thread once. Render decides the widening, so the first frame of the new route
   // already lists the row; the active row's ref callback scrolls to it.
-  const { widensScope: revealWidensScope } = resolveSidebarRouteReveal({
-    reveal: routeReveal,
-    routeKey: routeRevealKey,
-    routeKeyInPlace,
-    isSearching: isSearchingThreads,
-    scopedProjectKeys: chosenScopeProjectKeys,
-    delegatedUnderParent,
-    // An unsent draft's key names no thread, so it never scans the list.
-    findThread: (key) =>
-      key === routeRowThreadKey
-        ? threads.find((candidate) => threadShellKey(candidate) === key)
-        : undefined,
-  });
-  const projectScopeKeys = revealWidensScope ? [] : chosenProjectScopeKeys;
+  const { pendingKey: revealPendingKey, widensScope: revealWidensScope } =
+    resolveSidebarRouteReveal({
+      reveal: routeReveal,
+      routeKey: routeRevealKey,
+      routeKeyInPlace,
+      isSearching: isSearchingThreads,
+      scopedProjectKeys: chosenScopeProjectKeys,
+      delegatedUnderParent,
+      // An unsent draft's key names no thread, so it never scans the list.
+      findThread: (key) =>
+        key === routeRowThreadKey
+          ? threads.find((candidate) => threadShellKey(candidate) === key)
+          : undefined,
+    });
+  const { projectScopeKeys, scopedProjectGroups, scopedProjectKeys, persistedScopeKey } =
+    resolveFollowScope({
+      widensScope: revealWidensScope,
+      pendingKey: revealPendingKey,
+      threads,
+      scopeGroups,
+      chosenProjectScopeKeys,
+      chosenProjectGroups,
+      chosenScopeProjectKeys,
+    });
   const projectScopeKey = projectScopeKeys.length === 0 ? null : projectScopeKeys.join("\n");
   const toggleProjectScopeKey = useStableCallback((key: string) =>
     setProjectScopeKeys(
@@ -1232,8 +1243,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   useEffect(() => {
     if (!revealWidensScope) return;
     clearSelection();
-    setPersistedProjectScopeKeys([]);
-  }, [clearSelection, revealWidensScope, setPersistedProjectScopeKeys]);
+    setPersistedProjectScopeKeys(persistedScopeKey === null ? [] : [persistedScopeKey]);
+  }, [clearSelection, persistedScopeKey, revealWidensScope, setPersistedProjectScopeKeys]);
   const revealActiveRow = useActiveRowReveal(routeReveal, routeRevealKey, routeKeyInPlace);
   const [departingThreadKey, setDepartingThreadKey] = useState<string | null>(null);
   if (departingThreadKey !== null && departingThreadKey !== routeThreadKey) {
@@ -1244,9 +1255,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setDepartingThreadKey((current) => (current === threadKey ? null : current));
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
   const rowLayout = resolveSidebarRowLayout(storedRowLayout);
-  const scopedProjectGroups = revealWidensScope ? [] : chosenProjectGroups;
   const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
-  const scopedProjectKeys = revealWidensScope ? null : chosenScopeProjectKeys;
   const searchEnvironmentLabels =
     environmentLabelById.size > 1
       ? Object.fromEntries(
