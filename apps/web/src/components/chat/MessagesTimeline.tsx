@@ -166,6 +166,11 @@ import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from 
 import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
+import {
+  K3CommandSpotlightProvider,
+  K3LiveCommandDecorator,
+  K3TurnSpotlightHost,
+} from "../../k3/commandSpotlight";
 
 function timelineListStateFor(identity: string): {
   readonly identity: string;
@@ -385,11 +390,16 @@ export function MessagesTimeline(props: MessagesTimelineProps) {
   const findOpen = find?.findOpen ?? props.findOpen;
   return (
     <McpServerIconsProvider environmentId={props.activeThreadEnvironmentId}>
-      <ConversationTimeline
-        {...props}
-        {...find}
-        liveFollowEnabled={!findOpen && props.liveFollowEnabled}
-      />
+      <K3CommandSpotlightProvider
+        threadKey={props.displayThreadKey ?? props.routeThreadKey}
+        timelineEntries={props.timelineEntries}
+      >
+        <ConversationTimeline
+          {...props}
+          {...find}
+          liveFollowEnabled={!findOpen && props.liveFollowEnabled}
+        />
+      </K3CommandSpotlightProvider>
     </McpServerIconsProvider>
   );
 }
@@ -2031,12 +2041,20 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
               displayLabel={row.displayLabel}
             />
           ) : null}
-          {row.kind === "work-live" ? <LiveWorkEntryTimelineRow row={row} /> : null}
+          {row.kind === "work-live" ? (
+            <K3LiveCommandDecorator row={row}>
+              <LiveWorkEntryTimelineRow row={row} />
+            </K3LiveCommandDecorator>
+          ) : null}
           {row.kind === "work-toggle" ? <WorkGroupToggleTimelineRow row={row} /> : null}
           {row.kind === "thinking" ? <ThinkingTimelineRow row={row} /> : null}
         </WorkLogBlock>
       ) : null}
-      {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
+      {row.kind === "turn-fold" ? (
+        <K3TurnSpotlightHost key={row.id} row={row}>
+          <TurnFoldTimelineRow row={row} />
+        </K3TurnSpotlightHost>
+      ) : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
