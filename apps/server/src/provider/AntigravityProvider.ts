@@ -67,6 +67,9 @@ const isOtherAccount = (previous: string | undefined, next: string | undefined) 
 const PublishingUsage = Context.Reference<boolean>("t3/provider/AntigravityPublishingUsage", {
   defaultValue: () => false,
 });
+const RecoveringAuth = Context.Reference<boolean>("t3/provider/AntigravityRecoveringAuth", {
+  defaultValue: () => false,
+});
 
 type SessionSetupResult = Pick<
   AcpSessionRuntime.AcpSessionRuntimeStartResult["sessionSetupResult"],
@@ -224,6 +227,8 @@ function isMissingInstallation(
 interface AntigravityProviderState {
   readonly draft: ServerProviderDraft;
   readonly authRevision: number;
+  readonly dismissedTokenFingerprint: string | undefined;
+  readonly pendingAuthRecovery: boolean;
 }
 
 export class AntigravityProbeIncompatibility extends Schema.TaggedError<AntigravityProbeIncompatibility>()(
@@ -255,6 +260,10 @@ interface AntigravityProviderOptions {
   readonly rememberRuntimeModes?: (modes: ReadonlyArray<RuntimeMode>) => Effect.Effect<void>;
   /** Last saved values, because passive health checks do not open an ACP session to observe slash commands or unversioned overrides. */
   readonly rememberedMetadata?: Pick<ServerProvider, "version" | "slashCommands">;
+  /** Non-empty fingerprint of a valid stored OAuth token on disk, or undefined when absent/invalid. */
+  readonly storedOAuthTokenFingerprint?: Effect.Effect<string | undefined>;
+  /** Background re-verification run when a health check finds a valid non-revoked token after auth loss. */
+  readonly recoverAuth?: Effect.Effect<void>;
 }
 
 const RUNTIME_MODES_WITHOUT_AUTO = [
@@ -316,6 +325,8 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const metadata = yield* SubscriptionRef.make<AntigravityProviderState>({
     draft: initialDraft,
     authRevision: 0,
+    dismissedTokenFingerprint: undefined,
+    pendingAuthRecovery: false,
   });
   // Skills from the registry's last scan of each folder. A folder without them stays pending so it is scanned.
   const discoveredSkills = new Map<string, ServerProvider["skills"]>();
@@ -356,9 +367,12 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   // The quota read can take 30 seconds, so it never blocks readiness or a session start.
   // One read at a time; sign-in, sign-out and revoked access interrupt it, so no stale read lands.
   const usageRead = yield* FiberHandle.make();
+  const authRecovery = yield* FiberHandle.make();
   const republish = yield* Deferred.make<Effect.Effect<ServerProvider>>();
   const applyUsageLimits = yield* Deferred.make<ManagedServerProvider["applyUsageLimits"]>();
   const scope = yield* Effect.scope;
+  const readStoredOAuthTokenFingerprint = options.storedOAuthTokenFingerprint ?? Effect.undefined;
+  let lastAuthRecoveryAt: number | undefined;
   // API-key and Agent Platform sign-ins have no quota: the probe reports them unsupported
   // without reading a sign-in, so they never ask for access.
   const usageAccess = usesCredentials
@@ -463,71 +477,114 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
               : `Antigravity did not respond to its local health check within ${timeoutMs / 1_000} seconds.`;
     const supportsTextGeneration =
       initialized !== undefined ? yield* options.supportsTextGeneration : false;
+    const tokenFingerprint =
+      initialized !== undefined ? yield* readStoredOAuthTokenFingerprint : undefined;
+    const publishingUsage = yield* PublishingUsage;
     const email = yield* readAccountEmail;
     const accountChanged = isOtherAccount(before.draft.auth.email, email);
     // A read already running belongs to the previous account; stop it before the address changes.
     if (accountChanged) yield* resetUsage;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     const applyCheck = (state: AntigravityProviderState) => {
-      if (state.authRevision !== before.authRevision) return state;
+      if (state.authRevision !== before.authRevision) {
+        return { checked: state, shouldRecover: false } as const;
+      }
       const { message: _previousMessage, ...draft } = state.draft;
       const { email: _previousEmail, ...auth } = draft.auth;
       const previousVersion =
         initialized?.invalidatedVersion === draft.version ? null : draft.version;
-      const authenticated = draft.auth.status === "authenticated";
+      const hasRecoverableStoredToken =
+        initialized !== undefined &&
+        tokenFingerprint !== undefined &&
+        tokenFingerprint !== state.dismissedTokenFingerprint;
+      const recoveredFromUnauthenticated =
+        !publishingUsage && draft.auth.status === "unauthenticated" && hasRecoverableStoredToken;
+      const nextAuthStatus = recoveredFromUnauthenticated ? "unknown" : draft.auth.status;
+      const authenticated = nextAuthStatus === "authenticated";
+      const nextPendingAuthRecovery = recoveredFromUnauthenticated
+        ? true
+        : state.pendingAuthRecovery;
+      const shouldRecover =
+        !publishingUsage &&
+        hasRecoverableStoredToken &&
+        (draft.auth.status === "unauthenticated" || (state.pendingAuthRecovery && !authenticated));
       const message =
         errorMessage ??
         (authenticated
           ? undefined
-          : draft.auth.status === "unauthenticated"
+          : nextAuthStatus === "unauthenticated"
             ? signInMessage
             : authUncheckedMessage);
       return {
-        ...state,
-        draft: {
-          ...draft,
-          auth: {
-            ...auth,
-            // Usage access can be revoked while this check runs; a denied instance shows no address.
-            ...(email && auth.status !== "unauthenticated" && !draft.usageLimits?.needsUsageAccess
-              ? { email }
+        shouldRecover,
+        checked: {
+          ...state,
+          pendingAuthRecovery: nextPendingAuthRecovery,
+          draft: {
+            ...draft,
+            auth: {
+              ...auth,
+              status: nextAuthStatus,
+              // Usage access can be revoked while this check runs; a denied instance shows no address.
+              ...(email &&
+              nextAuthStatus !== "unauthenticated" &&
+              !draft.usageLimits?.needsUsageAccess
+                ? { email }
+                : {}),
+            },
+            installed: !missingInstallation,
+            // Lightweight custom-launcher probes lack versions; preserve the real handshake's version.
+            version: version === "unknown" ? previousVersion : version || previousVersion,
+            status: errorMessage ? "error" : authenticated ? "ready" : "warning",
+            checkedAt: updatedAt,
+            usageLimits:
+              missingInstallation || isOtherAccount(draft.auth.email, email)
+                ? undefined
+                : draft.usageLimits,
+            ...(missingInstallation
+              ? {
+                  models: [],
+                  slashCommands: [],
+                  skills: [],
+                  workspaceSnapshots: [],
+                  supportsTextGeneration: false,
+                }
               : {}),
+            ...(initialized !== undefined
+              ? {
+                  supportsTextGeneration:
+                    supportsTextGeneration && nextAuthStatus !== "unauthenticated",
+                }
+              : {}),
+            ...(message ? { message } : {}),
           },
-          installed: !missingInstallation,
-          // Lightweight custom-launcher probes lack versions; preserve the real handshake's version.
-          version: version === "unknown" ? previousVersion : version || previousVersion,
-          status: errorMessage ? "error" : authenticated ? "ready" : "warning",
-          checkedAt: updatedAt,
-          usageLimits:
-            missingInstallation || isOtherAccount(draft.auth.email, email)
-              ? undefined
-              : draft.usageLimits,
-          ...(missingInstallation
-            ? {
-                models: [],
-                slashCommands: [],
-                skills: [],
-                workspaceSnapshots: [],
-                supportsTextGeneration: false,
-              }
-            : {}),
-          ...(initialized !== undefined
-            ? {
-                supportsTextGeneration:
-                  supportsTextGeneration && draft.auth.status !== "unauthenticated",
-              }
-            : {}),
-          ...(message ? { message } : {}),
-        },
-      } satisfies AntigravityProviderState;
+        } satisfies AntigravityProviderState,
+      } as const;
     };
     // This state is published as it changes, so a failure the managed provider discards stays out.
     const deferFailure = errorMessage !== undefined && (yield* DeferringFailedCheck);
-    const next = yield* SubscriptionRef.modifySome(metadata, (state) => {
-      const checked = applyCheck(state);
-      const stored = deferFailure && state.draft.status === "ready" ? state : checked;
-      return [checked, stored === state ? Option.none() : Option.some(stored)];
-    });
+    const { checked: next, shouldRecover } = yield* SubscriptionRef.modifySome(
+      metadata,
+      (state) => {
+        const result = applyCheck(state);
+        const stored = deferFailure && state.draft.status === "ready" ? state : result.checked;
+        return [result, stored === state ? Option.none() : Option.some(stored)];
+      },
+    );
+    if (shouldRecover && options.recoverAuth !== undefined) {
+      const now = yield* Clock.currentTimeMillis;
+      if (lastAuthRecoveryAt === undefined || now - lastAuthRecoveryAt >= 60_000) {
+        lastAuthRecoveryAt = now;
+        yield* FiberHandle.run(
+          authRecovery,
+          options.recoverAuth.pipe(Effect.provideService(RecoveringAuth, true)),
+          {
+            onlyIfMissing: true,
+            startImmediately: false,
+          },
+        );
+      }
+    }
     if (initialized !== undefined) yield* refreshUsage(!accountChanged);
     return yield* options.stampIdentity(next.draft);
   });
@@ -581,66 +638,81 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     const email = yield* readAccountEmail;
     const accountChanged = isOtherAccount(before.draft.auth.email, email);
     if (accountChanged) yield* resetUsage;
-    const storeSession = SubscriptionRef.modify(metadata, (state) => {
-      if (
-        state.authRevision !== before.authRevision &&
-        state.draft.auth.status === "unauthenticated"
-      ) {
-        return [supportedRuntimeModes, state] as const;
-      }
-      const { message: _previousMessage, ...draft } = state.draft;
-      const workspaces = draft.workspaceSnapshots ?? [];
-      const workspace = cwd ? workspaces.find((entry) => entry.cwd === cwd) : undefined;
-      const skills = cwd ? discoveredSkills.get(cwd) : undefined;
-      const next = {
-        authRevision: state.authRevision + 1,
-        draft: {
-          ...draft,
-          installed: true,
-          status: "ready",
-          version: started.initializeResult.agentInfo?.version || draft.version,
-          auth: {
-            status: "authenticated",
-            type: options.auth?.type ?? "oauth-personal",
-            label: options.auth?.label ?? "Google account",
-            ...(email && !draft.usageLimits?.needsUsageAccess ? { email } : {}),
-          },
-          checkedAt: updatedAt,
-          models: buildAntigravityModelsFromSession(started.sessionSetupResult, thinkingLevels, {
-            defaultModel: defaultModelSlug,
-            authoritative,
-          }),
-          supportedRuntimeModes,
-          supportsTextGeneration,
-          ...(isOtherAccount(draft.auth.email, email) ? { usageLimits: undefined } : {}),
-          ...(cwd
-            ? {
-                workspaceSnapshots: [
-                  ...workspaces.filter((entry) => entry.cwd !== cwd),
-                  {
-                    cwd,
-                    checkedAt: updatedAt,
-                    slashCommands:
-                      workspace?.slashCommands ?? workspaceCommands.get(cwd) ?? draft.slashCommands,
-                    skills: skills ?? workspace?.skills ?? [],
-                    ...(skills ? {} : { slashCommandsPending: true }),
-                  },
-                ].slice(-MAX_WORKSPACE_SNAPSHOTS),
-              }
-            : {}),
+    const storeSession = SubscriptionRef.modify(
+      metadata,
+      (
+        state,
+      ): readonly [
+        {
+          readonly stored: boolean;
+          readonly previousModes: ReadonlyArray<RuntimeMode> | undefined;
         },
-      } satisfies AntigravityProviderState;
-      return [draft.supportedRuntimeModes, next] as const;
-    });
+        AntigravityProviderState,
+      ] => {
+        if (
+          state.authRevision !== before.authRevision &&
+          state.draft.auth.status === "unauthenticated"
+        ) {
+          return [{ stored: false, previousModes: supportedRuntimeModes }, state];
+        }
+        const { message: _previousMessage, ...draft } = state.draft;
+        const workspaces = draft.workspaceSnapshots ?? [];
+        const workspace = cwd ? workspaces.find((entry) => entry.cwd === cwd) : undefined;
+        const skills = cwd ? discoveredSkills.get(cwd) : undefined;
+        const next = {
+          authRevision: state.authRevision + 1,
+          dismissedTokenFingerprint: undefined,
+          pendingAuthRecovery: false,
+          draft: {
+            ...draft,
+            installed: true,
+            status: "ready",
+            version: started.initializeResult.agentInfo?.version || draft.version,
+            auth: {
+              status: "authenticated",
+              type: options.auth?.type ?? "oauth-personal",
+              label: options.auth?.label ?? "Google account",
+              ...(email && !draft.usageLimits?.needsUsageAccess ? { email } : {}),
+            },
+            checkedAt: updatedAt,
+            models: buildAntigravityModelsFromSession(started.sessionSetupResult, thinkingLevels, {
+              defaultModel: defaultModelSlug,
+              authoritative,
+            }),
+            supportedRuntimeModes,
+            supportsTextGeneration,
+            ...(isOtherAccount(draft.auth.email, email) ? { usageLimits: undefined } : {}),
+            ...(cwd
+              ? {
+                  workspaceSnapshots: [
+                    ...workspaces.filter((entry) => entry.cwd !== cwd),
+                    {
+                      cwd,
+                      checkedAt: updatedAt,
+                      slashCommands:
+                        workspace?.slashCommands ??
+                        workspaceCommands.get(cwd) ??
+                        draft.slashCommands,
+                      skills: skills ?? workspace?.skills ?? [],
+                      ...(skills ? {} : { slashCommandsPending: true }),
+                    },
+                  ].slice(-MAX_WORKSPACE_SNAPSHOTS),
+                }
+              : {}),
+          },
+        } satisfies AntigravityProviderState;
+        return [{ stored: true, previousModes: draft.supportedRuntimeModes }, next] as const;
+      },
+    );
     // Only a health check publishes limits. Publish the cleared ones before any read of the new
     // account, so a failed read cannot leave the previous account's windows under this address.
     // Reads wait from the moment the address is stored; a sign-out meanwhile cancels the read.
     // Forked: a health check can take 90 seconds and the session has already started.
-    const previousModes = yield* accountChanged
+    const { stored, previousModes } = yield* accountChanged
       ? Effect.uninterruptible(
           Effect.gen(function* () {
             pendingAccountClears += 1;
-            const modes = yield* storeSession;
+            const result = yield* storeSession;
             yield* Effect.interruptible(
               Deferred.await(republish).pipe(
                 Effect.flatten,
@@ -655,10 +727,16 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
               ),
               Effect.forkIn(scope),
             );
-            return modes;
+            return result;
           }),
         )
       : storeSession;
+    if (stored) {
+      lastAuthRecoveryAt = undefined;
+      if (!(yield* RecoveringAuth)) {
+        yield* FiberHandle.clear(authRecovery);
+      }
+    }
     yield* rememberRuntimeModes(previousModes, supportedRuntimeModes);
     if (!accountChanged && (!before.draft.usageLimits || before.draft.usageLimits.unavailable)) {
       yield* refreshUsage();
@@ -721,14 +799,35 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     });
   });
 
-  const clearAccountMetadata = Effect.fn("AntigravityProvider.clearAccountMetadata")(function* () {
+  const clearAccountMetadata = Effect.fn("AntigravityProvider.clearAccountMetadata")(function* (
+    dismissReason?: "signed_out" | "revoked",
+  ) {
     yield* resetUsage;
-    if (!settings.enabled) return;
+    if (!(yield* RecoveringAuth)) {
+      yield* FiberHandle.clear(authRecovery);
+    }
+    lastAuthRecoveryAt = undefined;
+    const dismissed =
+      dismissReason !== undefined
+        ? ((yield* readStoredOAuthTokenFingerprint) ?? "__dismissed__")
+        : undefined;
+    if (!settings.enabled) {
+      if (dismissed !== undefined) {
+        yield* SubscriptionRef.update(metadata, (state) => ({
+          ...state,
+          dismissedTokenFingerprint: dismissed,
+          pendingAuthRecovery: false,
+        }));
+      }
+      return;
+    }
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     const previousModes = yield* SubscriptionRef.modify(metadata, (state) => [
       state.draft.supportedRuntimeModes,
       {
         authRevision: state.authRevision + 1,
+        dismissedTokenFingerprint: dismissed ?? state.dismissedTokenFingerprint,
+        pendingAuthRecovery: false,
         draft: {
           ...state.draft,
           auth: {
@@ -760,6 +859,29 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     workspaceCommands.clear();
     thinkingLevels.clear();
     defaultModelSlug = undefined;
+  });
+
+  const onAuthRequired = Effect.fn("AntigravityProvider.onAuthRequired")(function* () {
+    const currentFingerprint = yield* readStoredOAuthTokenFingerprint;
+    const shouldClear = yield* SubscriptionRef.modify(metadata, (state) => {
+      if (
+        currentFingerprint !== undefined &&
+        currentFingerprint !== state.dismissedTokenFingerprint
+      ) {
+        const needsRecovery =
+          state.draft.auth.status !== "authenticated" || state.draft.models.length === 0;
+        return [
+          false,
+          needsRecovery && !state.pendingAuthRecovery
+            ? { ...state, pendingAuthRecovery: true }
+            : state,
+        ] as const;
+      }
+      return [true, state] as const;
+    });
+    if (shouldClear) {
+      yield* clearAccountMetadata();
+    }
   });
 
   const snapshotForCwd = Effect.fn("AntigravityProvider.snapshotForCwd")(function* (
@@ -814,10 +936,21 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     // The new sign-in may be another account. Clear and republish its limits so a failed read
     // cannot fall back to them; the session start then reads the new account's limits.
     onSignedIn: resetUsage.pipe(
+      Effect.andThen(FiberHandle.clear(authRecovery)),
+      Effect.andThen(
+        Effect.sync(() => {
+          lastAuthRecoveryAt = undefined;
+        }),
+      ),
       Effect.andThen(
         SubscriptionRef.update(metadata, (state) => {
           const { usageLimits: _previousAccount, ...draft } = state.draft;
-          return { ...state, draft };
+          return {
+            ...state,
+            dismissedTokenFingerprint: undefined,
+            pendingAuthRecovery: false,
+            draft,
+          };
         }),
       ),
       Effect.andThen(
@@ -828,8 +961,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       ),
       Effect.asVoid,
     ),
-    onSignedOut: clearAccountMetadata(),
-    onAuthRequired: clearAccountMetadata(),
+    onSignedOut: clearAccountMetadata("signed_out"),
+    onAuthRequired: onAuthRequired(),
+    onAuthRevoked: clearAccountMetadata("revoked"),
     snapshotForCwd,
   };
 });

@@ -14,6 +14,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2ProviderFailureClass,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
@@ -41,6 +42,10 @@ import * as Semaphore from "effect/Semaphore";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
+import {
+  ANTIGRAVITY_AUTH_REFRESH_NETWORK_MESSAGE,
+  ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
+} from "../provider/antigravityAuthSupport.ts";
 import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
@@ -402,6 +407,159 @@ const RESUME_PROMPT = "Continue where you left off.";
 
 const START_GAVE_UP_MESSAGE =
   "T3 Code could not start this turn. Send the message again; if it keeps failing, check the server logs.";
+
+const OPEN_SESSION_TRANSPORT_TAGS = new Set([
+  "AcpTransportError",
+  "AcpInputStreamEndedError",
+  "TransportError",
+]);
+
+const OPEN_SESSION_NETWORK_ERROR_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EPIPE",
+  "ECONNABORTED",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
+
+const OPEN_SESSION_NETWORK_ERROR_PATTERN =
+  /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|ECONNABORTED|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET)\b|\b(?:dial tcp|no such host|socket hang up|fetch failed|network is unreachable|temporary failure in name resolution|i\/o timeout|TLS handshake timeout)\b|token validation failed due to network error|can['’]t reach the api server|unable to connect to api/i;
+
+const OPEN_SESSION_AUTH_ERROR_PATTERN =
+  /\b(?:invalid_grant|invalid_token)\b|token has been expired or revoked|refresh token (?:is )?(?:invalid|expired|revoked)/i;
+
+export function classifyOpenSessionFailure(
+  error: unknown,
+  options: { readonly requiresSignIn?: boolean; readonly workspaceMissing?: boolean } = {},
+): {
+  readonly class: OrchestrationV2ProviderFailureClass;
+  readonly code?: string;
+  readonly retryable?: boolean;
+} {
+  if (options.workspaceMissing === true) {
+    return { class: "provider_error" };
+  }
+  if (options.requiresSignIn === true) {
+    return { class: "permission_error", code: "auth_required", retryable: false };
+  }
+  const seen = new Set<unknown>();
+  let hasProviderSetupError = false;
+  let hasTransportTag = false;
+  let hasWrappedAuthRefreshNetwork = false;
+  let explicitSignInOrRevoked = false;
+  let genericAuthRequired = false;
+  let networkCode: string | undefined;
+  let matchedNetworkText = false;
+
+  const inspectText = (text: string) => {
+    if (OPEN_SESSION_AUTH_ERROR_PATTERN.test(text)) explicitSignInOrRevoked = true;
+    const match = OPEN_SESSION_NETWORK_ERROR_PATTERN.exec(text);
+    if (match !== null) {
+      matchedNetworkText = true;
+      networkCode ??= match[1]?.toUpperCase();
+    }
+  };
+
+  let current: unknown = error;
+  for (let depth = 0; depth < 16 && current != null && !seen.has(current); depth++) {
+    seen.add(current);
+    if (Cause.isCause(current)) {
+      current = Cause.squash(current);
+      continue;
+    }
+    if (typeof current === "string") {
+      inspectText(current);
+      break;
+    }
+    if (typeof current !== "object") break;
+    const record = current as Record<string, unknown>;
+    const tag = record._tag;
+    if (tag === "ProviderSetupError") {
+      hasProviderSetupError = true;
+    }
+    if (isProviderAdapterOpenSessionError(current) && current.requiresSignIn === true) {
+      explicitSignInOrRevoked = true;
+    }
+    if (isAcpRequestError(current) && current.code === -32000) {
+      genericAuthRequired = true;
+    }
+    if (typeof tag === "string" && OPEN_SESSION_TRANSPORT_TAGS.has(tag)) {
+      if (
+        tag === "AcpTransportError" &&
+        record.detail === ANTIGRAVITY_AUTH_REFRESH_NETWORK_MESSAGE
+      ) {
+        hasWrappedAuthRefreshNetwork = true;
+        hasTransportTag = true;
+      } else if (
+        tag === "AcpTransportError" &&
+        record.detail === ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE
+      ) {
+        if (!hasWrappedAuthRefreshNetwork) {
+          genericAuthRequired = true;
+        }
+      } else {
+        hasTransportTag = true;
+      }
+    }
+    if (typeof record.code === "string") {
+      const upper = record.code.trim().toUpperCase();
+      if (OPEN_SESSION_NETWORK_ERROR_CODES.has(upper)) {
+        matchedNetworkText = true;
+        networkCode ??= upper;
+      }
+    }
+    for (const field of ["errorMessage", "detail", "message", "stderr"] as const) {
+      const value = record[field];
+      if (typeof value === "string" && value.length > 0) inspectText(value);
+    }
+    const data = record.data;
+    if (typeof data === "string" && data.length > 0) {
+      inspectText(data);
+    } else if (typeof data === "object" && data !== null) {
+      for (const value of Object.values(data as Record<string, unknown>)) {
+        if (typeof value === "string" && value.length > 0) inspectText(value);
+      }
+    }
+    if (record.reason != null && typeof record.reason === "object" && !seen.has(record.reason)) {
+      const reasonTag = (record.reason as Record<string, unknown>)._tag;
+      if (typeof reasonTag === "string" && OPEN_SESSION_TRANSPORT_TAGS.has(reasonTag)) {
+        hasTransportTag = true;
+      }
+    }
+    current = record.cause;
+  }
+
+  if (explicitSignInOrRevoked) {
+    return { class: "permission_error", code: "auth_required", retryable: false };
+  }
+  if (hasWrappedAuthRefreshNetwork) {
+    return {
+      class: "transport_error",
+      code: networkCode ?? "transport_error",
+      retryable: true,
+    };
+  }
+  if (hasProviderSetupError) {
+    return { class: "provider_error" };
+  }
+  if (matchedNetworkText || (hasTransportTag && !genericAuthRequired)) {
+    return {
+      class: "transport_error",
+      code: networkCode ?? "transport_error",
+      retryable: true,
+    };
+  }
+  if (genericAuthRequired) {
+    return { class: "permission_error", code: "auth_required", retryable: false };
+  }
+  return { class: "provider_error" };
+}
 
 const startFailureMessage = (error: Error): string => {
   const nestedCause = "cause" in error ? error.cause : undefined;
@@ -1146,6 +1304,8 @@ export const layer: Layer.Layer<
           readonly error: Error;
           readonly message?: string;
           readonly code?: string;
+          readonly class?: OrchestrationV2ProviderFailureClass;
+          readonly retryable?: boolean | null;
         }) {
           yield* writeBeforeStart({
             run,
@@ -1163,8 +1323,9 @@ export const layer: Layer.Layer<
               failure: makeProviderFailure({
                 cause: failed.error,
                 message: failed.message ?? startFailureMessage(failed.error),
-                class: "provider_error",
+                class: failed.class ?? "provider_error",
                 code: failed.code,
+                ...(failed.retryable === undefined ? {} : { retryable: failed.retryable }),
               }),
             },
           });
@@ -1523,19 +1684,36 @@ export const layer: Layer.Layer<
       );
       if (sessionResult._tag === "Failure") {
         const failure = sessionResult.failure;
-        const requiresSignIn =
-          "cause" in failure &&
-          isProviderAdapterOpenSessionError(failure.cause) &&
-          failure.cause.requiresSignIn === true;
+        const openSessionError = isProviderAdapterOpenSessionError(failure)
+          ? failure
+          : "cause" in failure && isProviderAdapterOpenSessionError(failure.cause)
+            ? failure.cause
+            : undefined;
+        const requiresSignIn = openSessionError?.requiresSignIn === true;
         const workspaceMissing = failure._tag === "ProviderWorkspaceMissingError";
-        if (input.willRetry === true && !requiresSignIn && !workspaceMissing) return yield* failure;
+        const classified = classifyOpenSessionFailure(failure, {
+          requiresSignIn,
+          workspaceMissing,
+        });
+        if (
+          input.willRetry === true &&
+          !requiresSignIn &&
+          classified.class !== "permission_error" &&
+          !workspaceMissing
+        ) {
+          return yield* failure;
+        }
         yield* settleStartFailure({
           signal: "provider-session-open-failure",
           title: "Provider session failed to open",
           error: failure,
+          class: classified.class,
+          ...(classified.retryable === undefined ? {} : { retryable: classified.retryable }),
           ...(workspaceMissing
             ? { code: WORKSPACE_MISSING_ERROR_CODE, message: failure.message }
-            : {}),
+            : classified.code === undefined
+              ? {}
+              : { code: classified.code }),
         });
         return;
       }

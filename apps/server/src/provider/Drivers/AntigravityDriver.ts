@@ -56,12 +56,16 @@ import { isLauncherExecutable } from "../localBinaryProbe.ts";
 import { brokenRuntimeError } from "../providerCompatibility.ts";
 import * as AntigravityUsage from "./AntigravityUsage.ts";
 import {
+  ANTIGRAVITY_AUTH_REFRESH_NETWORK_MESSAGE,
   antigravityAuthConfigIssue,
   antigravityAuthLabel,
   antigravityAuthUsesBrowser,
   buildAntigravityAcpSpawnInput,
+  isAntigravityNetworkError,
+  isAntigravityRevokedTokenError,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
+  readStoredAntigravityOAuthTokenFingerprint,
   resolveAntigravityInstanceDirectories,
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
@@ -446,6 +450,14 @@ export const AntigravityDriver: ProviderDriver<
       ),
     );
     const profileDirectory = directories.profile;
+    const storedOAuthTokenFingerprint = antigravityAuthUsesBrowser(auth.authMethod)
+      ? readStoredAntigravityOAuthTokenFingerprint(profileDirectory).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.provideService(Digest.Digest, digest),
+        )
+      : Effect.undefined;
+    let runRecoverAuth: (() => Effect.Effect<void>) | undefined;
     // Only a session reports whether agy offers Auto, so keep the last answer across restarts.
     const runtimeModesPath = path.join(profileDirectory, "t3-runtime-modes.json");
     const rememberedRuntimeModes = yield* fileSystem.readFileString(runtimeModesPath).pipe(
@@ -788,11 +800,29 @@ export const AntigravityDriver: ProviderDriver<
           ),
         start: () =>
           startCompatible().pipe(
-            Effect.tapError((cause): Effect.Effect<void> =>
-              runtimeInput.onAuthorizationUrl === undefined &&
-              isAntigravitySignInRequiredError(cause)
-                ? provider.onAuthRequired
-                : Effect.void,
+            Effect.catch((cause) =>
+              Effect.gen(function* () {
+                if (runtimeInput.onAuthorizationUrl !== undefined) {
+                  return yield* cause;
+                }
+                const storedToken = (yield* storedOAuthTokenFingerprint) !== undefined;
+                if (isAntigravitySignInRequiredError(cause, { hasStoredOAuthToken: storedToken })) {
+                  yield* storedToken || isAntigravityRevokedTokenError(cause)
+                    ? provider.onAuthRevoked
+                    : provider.onAuthRequired;
+                  return yield* cause;
+                }
+                if (
+                  storedToken &&
+                  (isAntigravityNetworkError(cause) || isAntigravitySignInRequiredError(cause))
+                ) {
+                  return yield* new AcpErrors.AcpTransportError({
+                    detail: ANTIGRAVITY_AUTH_REFRESH_NETWORK_MESSAGE,
+                    cause,
+                  });
+                }
+                return yield* cause;
+              }),
             ),
           ),
       };
@@ -1147,6 +1177,8 @@ export const AntigravityDriver: ProviderDriver<
           Effect.catch(() => Effect.logWarning("Could not save Antigravity permission modes.")),
         ),
       ...(rememberedMetadata ? { rememberedMetadata } : {}),
+      storedOAuthTokenFingerprint,
+      recoverAuth: Effect.suspend(() => runRecoverAuth?.() ?? Effect.void),
       supportsTextGeneration: isAntigravityTextGenerationAvailable(profileDirectory).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
@@ -1242,36 +1274,43 @@ export const AntigravityDriver: ProviderDriver<
             }),
           ),
       }),
-      Effect.tapError((cause) =>
-        isAntigravitySignInRequiredError(cause)
-          ? provider.onAuthRequired
-          : // The health check reports setup failures too, so re-run it to put this one on the card.
-            cause._tag === "ProviderSetupError"
-            ? provider.snapshot.refresh
-            : Effect.void,
-      ),
-      Effect.mapError((cause) =>
-        cause._tag === "ProviderDriverError"
-          ? cause
-          : new ProviderDriverError({
-              driver: DRIVER,
-              instanceId,
-              detail: isAntigravitySignInRequiredError(cause)
-                ? "Sign in to Antigravity in provider settings before refreshing models."
-                : cause._tag === "ProviderSetupError" &&
-                    (cause.operation === "configure" ||
-                      cause.operation === "resolve" ||
-                      cause.operation === "start")
-                  ? cause.detail
+      Effect.catch((cause) =>
+        Effect.gen(function* () {
+          const storedToken = (yield* storedOAuthTokenFingerprint) !== undefined;
+          const signInRequired = isAntigravitySignInRequiredError(cause, {
+            hasStoredOAuthToken: storedToken,
+          });
+          if (!signInRequired && cause._tag === "ProviderSetupError") {
+            // The health check reports setup failures too, so re-run it to put this one on the card.
+            yield* provider.snapshot.refresh;
+          }
+          if (cause._tag === "ProviderDriverError") {
+            return yield* cause;
+          }
+          return yield* new ProviderDriverError({
+            driver: DRIVER,
+            instanceId,
+            detail: signInRequired
+              ? "Sign in to Antigravity in provider settings before refreshing models."
+              : cause._tag === "ProviderSetupError" &&
+                  (cause.operation === "configure" ||
+                    cause.operation === "resolve" ||
+                    cause.operation === "start")
+                ? cause.detail
+                : cause._tag === "AcpTransportError" &&
+                    isProviderSetupError(cause.cause) &&
+                    cause.cause.operation === "runtime"
+                  ? cause.cause.detail
                   : cause._tag === "AcpTransportError" &&
-                      isProviderSetupError(cause.cause) &&
-                      cause.cause.operation === "runtime"
-                    ? cause.cause.detail
+                      cause.detail === ANTIGRAVITY_AUTH_REFRESH_NETWORK_MESSAGE
+                    ? cause.detail
                     : refreshFailureDetail(cause),
-              cause,
-            }),
+            cause,
+          });
+        }),
       ),
     );
+    runRecoverAuth = () => refreshModels().pipe(Effect.ignore({ log: true }));
 
     return {
       instanceId,

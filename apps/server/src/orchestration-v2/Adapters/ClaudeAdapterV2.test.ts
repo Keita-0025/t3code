@@ -9037,6 +9037,172 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   );
 
   it.effect.each([
+    {
+      name: "api_error result with ENOTFOUND",
+      frame: {
+        result: "API Error: Unable to connect to API (ENOTFOUND)",
+        isError: true,
+        terminalReason: "api_error" as const,
+      },
+      expectedClass: "transport_error" as const,
+      expectedRetryable: true as boolean | null,
+    },
+    {
+      name: "api_error result with Can't reach the API server",
+      frame: {
+        result: "Can't reach the API server",
+        isError: true,
+        terminalReason: "api_error" as const,
+      },
+      expectedClass: "transport_error" as const,
+      expectedRetryable: true as boolean | null,
+    },
+    {
+      name: "api_error result with ECONNRESET",
+      frame: {
+        result: "API Error: read ECONNRESET",
+        isError: true,
+        terminalReason: "api_error" as const,
+      },
+      expectedClass: "transport_error" as const,
+      expectedRetryable: true as boolean | null,
+    },
+    {
+      name: "api_error result with ETIMEDOUT",
+      frame: {
+        result: "API Error: connect ETIMEDOUT",
+        isError: true,
+        terminalReason: "api_error" as const,
+      },
+      expectedClass: "transport_error" as const,
+      expectedRetryable: true as boolean | null,
+    },
+    {
+      name: "error_during_execution with ENOTFOUND",
+      frame: {
+        subtype: "error_during_execution" as const,
+        result: "",
+        isError: true,
+        errors: ["getaddrinfo ENOTFOUND api.anthropic.com"],
+        terminalReason: null,
+      },
+      expectedClass: "transport_error" as const,
+      expectedRetryable: true as boolean | null,
+    },
+    {
+      name: "HTTP 500 API error mentioning ECONNRESET stays provider_error",
+      frame: {
+        result: "API Error: 500 upstream read ECONNRESET",
+        isError: true,
+        apiErrorStatus: 500,
+        terminalReason: "api_error" as const,
+      },
+      expectedClass: "provider_error" as const,
+      expectedRetryable: null as boolean | null,
+    },
+    {
+      name: "HTTP 500 API error without numeric status stays provider_error",
+      frame: {
+        result: "API Error: 500 Internal connection error",
+        isError: true,
+        terminalReason: "api_error" as const,
+      },
+      expectedClass: "provider_error" as const,
+      expectedRetryable: null as boolean | null,
+    },
+    {
+      name: "non-api_error terminal reason mentioning ENOTFOUND stays provider_error",
+      frame: {
+        result: "ENOTFOUND while inspecting prompt",
+        isError: true,
+        terminalReason: "prompt_too_long" as const,
+      },
+      expectedClass: "provider_error" as const,
+      expectedRetryable: null as boolean | null,
+    },
+    {
+      name: "error_max_turns subtype mentioning ENOTFOUND stays provider_error",
+      frame: {
+        subtype: "error_max_turns" as const,
+        result: "",
+        isError: true,
+        errors: ["getaddrinfo ENOTFOUND api.anthropic.com"],
+        terminalReason: null,
+      },
+      expectedClass: "provider_error" as const,
+      expectedRetryable: null as boolean | null,
+    },
+    {
+      name: "error_during_execution with only [ede_diagnostic] ENOTFOUND stays provider_error",
+      frame: {
+        subtype: "error_during_execution" as const,
+        result: "",
+        isError: true,
+        errors: ["[ede_diagnostic] ENOTFOUND", "Tool crashed"],
+        terminalReason: null,
+      },
+      expectedClass: "provider_error" as const,
+      expectedRetryable: null as boolean | null,
+    },
+  ])(
+    "classifies $name accurately in terminal failure",
+    ({ frame, expectedClass, expectedRetryable }) =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-claude-transport-classification"),
+            text: "Hello",
+            attachments: [],
+          }),
+        );
+        yield* Queue.offer(
+          harness.sdkMessages,
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000630",
+            ...frame,
+          }),
+        );
+
+        const terminal = yield* Queue.take(harness.terminalReceipts);
+        assert.equal(terminal.status, "failed");
+        if (terminal.status !== "failed") return;
+        assert.equal(terminal.failure.class, expectedClass);
+        assert.equal(terminal.failure.retryable, expectedRetryable);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("keeps a normal completed reply mentioning ENOTFOUND as completed", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-claude-completed-network-text"),
+          text: "Explain ENOTFOUND",
+          attachments: [],
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000000631",
+          result: "ENOTFOUND means Can't reach the API server due to DNS failure.",
+          isError: false,
+          terminalReason: "completed",
+        }),
+      );
+      const terminal = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(terminal.status, "completed");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
     { status: 503, cooldown: "4m 6s", seconds: 246 },
     { status: 503, cooldown: "1h 2m 3s", seconds: 3723 },
     { status: 503, cooldown: "7s", seconds: 7 },

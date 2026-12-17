@@ -25,6 +25,8 @@ import {
 } from "@t3tools/provider-core/server/usageLimits";
 
 import {
+  ANTIGRAVITY_OAUTH_TOKEN_FILENAME,
+  antigravityOAuthTokenPath,
   antigravityUsageEnvironment,
   resolveAntigravityCaBundle,
 } from "./antigravityAuthSupport.ts";
@@ -134,13 +136,13 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     yield* HostProcess.Platform,
     input.environment,
   );
-  const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "antigravity-oauth-token");
+  const tokenPath = antigravityOAuthTokenPath(path, input.profileDirectory);
   const usageHome = path.join(input.profileDirectory, "usage-home");
   const usageTokenPath = path.join(
     usageHome,
     ".gemini",
     "antigravity-cli",
-    "antigravity-oauth-token",
+    ANTIGRAVITY_OAUTH_TOKEN_FILENAME,
   );
 
   const read = Effect.gen(function* () {
