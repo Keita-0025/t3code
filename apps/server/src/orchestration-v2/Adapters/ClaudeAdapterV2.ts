@@ -5591,6 +5591,35 @@ function terminalResultError(
   }
 }
 
+const CLAUDE_TRANSPORT_ERROR_PATTERN =
+  /\b(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EPIPE|ECONNABORTED|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|dial tcp|no such host|socket hang up|fetch failed|network is unreachable|temporary failure in name resolution|connection error)\b|can['’]t reach the api server|unable to connect to api/i;
+
+const CLAUDE_HTTP_STATUS_API_ERROR = /^\s*API Error:\s*[1-5]\d\d\b/i;
+
+function isClaudeTransportErrorText(text: string): boolean {
+  if (CLAUDE_HTTP_STATUS_API_ERROR.test(text)) return false;
+  return CLAUDE_TRANSPORT_ERROR_PATTERN.test(text);
+}
+
+function isClaudeTransportErrorResult(message: SDKResultMessage, failureHint?: string): boolean {
+  if (message.subtype === "success") {
+    if (message.api_error_status != null && message.api_error_status > 0) return false;
+    if (message.terminal_reason !== "api_error") return false;
+    const candidates = [resultUserFacingError(message), failureHint, message.result].filter(
+      (part): part is string =>
+        typeof part === "string" && part.length > 0 && !part.startsWith("[ede_diagnostic]"),
+    );
+    return candidates.some(isClaudeTransportErrorText);
+  }
+  if (message.subtype !== "error_during_execution") return false;
+  const candidates = [
+    resultUserFacingError(message),
+    failureHint,
+    ...message.errors.filter((line) => !line.startsWith("[ede_diagnostic]")),
+  ].filter((part): part is string => typeof part === "string" && part.length > 0);
+  return candidates.some(isClaudeTransportErrorText);
+}
+
 function isOverloadedResult(result: SDKResultMessage): boolean {
   return result.subtype === "success" && result.api_error_status === 529;
 }
@@ -5830,9 +5859,13 @@ function providerFailureFromResult(
       resetAt: gatewayResetAt,
     });
   }
-  const failureClass =
-    (message.subtype === "success" && message.api_error_status === 429) || usageLimited
-      ? "usage_limit"
+  const usageLimitFailure =
+    (message.subtype === "success" && message.api_error_status === 429) || usageLimited;
+  const transportFailure = !usageLimitFailure && isClaudeTransportErrorResult(message, failureHint);
+  const failureClass = usageLimitFailure
+    ? "usage_limit"
+    : transportFailure
+      ? "transport_error"
       : "provider_error";
   const listedError = resultUserFacingError(message);
   const apiErrorMessage =
@@ -5853,6 +5886,7 @@ function providerFailureFromResult(
       message: listedError ?? structuredError ?? message.errors.join("\n"),
       code: message.subtype,
       class: failureClass,
+      ...(transportFailure ? { retryable: true } : {}),
     });
   }
   if (!message.is_error && structuredError === undefined) {
@@ -5884,7 +5918,7 @@ function providerFailureFromResult(
         ? (message.terminal_reason ?? "sdk_result_error")
         : `api_error_${apiErrorStatus}`,
     class: failureClass,
-    retryable: apiErrorStatus === 429 || apiErrorStatus === 529 ? true : null,
+    retryable: transportFailure || apiErrorStatus === 429 || apiErrorStatus === 529 ? true : null,
     resetAt: resetAt ?? null,
   });
 }

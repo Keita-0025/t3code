@@ -142,6 +142,8 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
     readonly usageAccess?: Effect.Effect<boolean>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
+    readonly storedOAuthTokenFingerprint?: Effect.Effect<string | undefined>;
+    readonly recoverAuth?: Effect.Effect<void>;
   } = {},
 ) {
   const savedRuntimeModes = yield* Ref.make<ReadonlyArray<ReadonlyArray<RuntimeMode>>>([]);
@@ -162,6 +164,10 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
       ...(options.rememberedRuntimeModes
         ? { rememberedRuntimeModes: options.rememberedRuntimeModes }
         : {}),
+      ...(options.storedOAuthTokenFingerprint
+        ? { storedOAuthTokenFingerprint: options.storedOAuthTokenFingerprint }
+        : {}),
+      ...(options.recoverAuth ? { recoverAuth: options.recoverAuth } : {}),
       rememberRuntimeModes: (modes) => Ref.update(savedRuntimeModes, (saved) => [...saved, modes]),
       probe: Ref.update(probeCalls, (count) => count + 1).pipe(
         Effect.andThen(Ref.get(probe)),
@@ -1004,6 +1010,181 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         yield* refreshUsage();
         yield* Effect.yieldNow;
         expect(yield* Ref.get(reads)).toBe(3);
+      }),
+  );
+
+  it.effect(
+    "preserves authenticated state and models on transient onAuthRequired when a valid OAuth token remains on disk",
+    () =>
+      Effect.gen(function* () {
+        const tokenFingerprint = yield* Ref.make<string | undefined>("token-v1");
+        const harness = yield* makeHarness({
+          storedOAuthTokenFingerprint: Ref.get(tokenFingerprint),
+        });
+        yield* harness.initialize;
+        yield* harness.provider.onSessionStarted(started, "/workspace");
+        yield* harness.provider.onAvailableCommands(commands, "/workspace");
+
+        // Offline DNS refresh failure triggers onAuthRequired while valid token remains on disk.
+        yield* harness.provider.onAuthRequired;
+        const afterTransient = yield* harness.provider.snapshot.getSnapshot;
+        expect(afterTransient.auth.status).toBe("authenticated");
+        expect(afterTransient.status).toBe("ready");
+        expect(afterTransient.models).toEqual(
+          buildAntigravityModelsFromSession(sessionSetupResult),
+        );
+        expect(afterTransient.slashCommands).toEqual(expectedCommands);
+
+        // Removing the token file (true logout) lets onAuthRequired clear metadata as before.
+        yield* Ref.set(tokenFingerprint, undefined);
+        yield* harness.provider.onAuthRequired;
+        const afterMissingToken = yield* harness.provider.snapshot.getSnapshot;
+        expect(afterMissingToken.auth.status).toBe("unauthenticated");
+        expect(afterMissingToken.models).toEqual([]);
+      }),
+  );
+
+  it.effect(
+    "clears metadata on explicit sign-out or token revocation even when the token file still exists, and recovers only for a new valid token",
+    () =>
+      Effect.gen(function* () {
+        const tokenFingerprint = yield* Ref.make<string | undefined>("token-v1");
+        const recoverCalls = yield* Ref.make(0);
+        const recoveryStarted = yield* Deferred.make<void>();
+        const harness = yield* makeHarness({
+          storedOAuthTokenFingerprint: Ref.get(tokenFingerprint),
+          recoverAuth: Ref.update(recoverCalls, (n) => n + 1).pipe(
+            Effect.andThen(Deferred.succeed(recoveryStarted, undefined)),
+          ),
+        });
+        yield* harness.initialize;
+        yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+        yield* harness.provider.onSessionStarted(started, "/workspace");
+
+        // Explicit revocation (e.g. invalid_grant) clears metadata even if token-v1 is still on disk.
+        yield* harness.provider.onAuthRevoked;
+        expect((yield* harness.provider.snapshot.getSnapshot).auth.status).toBe("unauthenticated");
+        expect((yield* harness.provider.snapshot.getSnapshot).models).toEqual([]);
+
+        // Health check must not resurrect the revoked token fingerprint.
+        const whileRevoked = yield* harness.provider.snapshot.refresh;
+        expect(whileRevoked.auth.status).toBe("unauthenticated");
+        expect(yield* Ref.get(recoverCalls)).toBe(0);
+
+        // When a new token file appears (e.g. re-authenticated), checkProvider exits unauthenticated
+        // and schedules background auth/model recovery.
+        yield* Ref.set(tokenFingerprint, "token-v2");
+        const recovered = yield* harness.provider.snapshot.refresh;
+        expect(recovered.auth.status).toBe("unknown");
+        yield* Deferred.await(recoveryStarted);
+        expect(yield* Ref.get(recoverCalls)).toBe(1);
+      }),
+  );
+
+  it.effect(
+    "does not schedule redundant auth recovery during interactive onSignedIn or after a concurrent revocation",
+    () =>
+      Effect.gen(function* () {
+        const tokenFingerprint = yield* Ref.make<string | undefined>(undefined);
+        const recoverCalls = yield* Ref.make(0);
+        const harness = yield* makeHarness({
+          storedOAuthTokenFingerprint: Ref.get(tokenFingerprint),
+          recoverAuth: Ref.update(recoverCalls, (n) => n + 1),
+        });
+        yield* harness.initialize;
+        yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+        yield* harness.provider.onAuthRequired;
+        expect((yield* harness.provider.snapshot.getSnapshot).auth.status).toBe("unauthenticated");
+
+        // Normal interactive sign-in writes a token, calls onSignedIn (republish under PublishingUsage),
+        // then calls onSessionStarted: recoverAuth must never be scheduled.
+        yield* Ref.set(tokenFingerprint, "token-fresh");
+        yield* harness.provider.onSignedIn;
+        yield* harness.provider.onSessionStarted(started, "/workspace");
+        expect((yield* harness.provider.snapshot.getSnapshot).auth.status).toBe("authenticated");
+        expect(yield* Ref.get(recoverCalls)).toBe(0);
+
+        // Concurrent revocation while a health probe is in flight must not trigger recovery.
+        const releaseProbe = yield* Deferred.make<EffectAcpSchema.InitializeResponse, ProbeError>();
+        yield* Ref.set(harness.probe, Deferred.await(releaseProbe));
+        const refreshFiber = yield* Effect.forkChild(harness.provider.snapshot.refresh);
+        yield* Effect.yieldNow;
+        yield* harness.provider.onAuthRevoked;
+        yield* Deferred.succeed(releaseProbe, initializeResult);
+        yield* Fiber.join(refreshFiber);
+        expect((yield* harness.provider.snapshot.getSnapshot).auth.status).toBe("unauthenticated");
+        expect(yield* Ref.get(recoverCalls)).toBe(0);
+      }),
+  );
+
+  it.effect(
+    "auto-recovers auth and models on checkProvider when a valid token exists after unauthenticated state",
+    () =>
+      Effect.gen(function* () {
+        const tokenFingerprint = yield* Ref.make<string | undefined>(undefined);
+        const recoveredDone = yield* Deferred.make<void>();
+        const recoverCalls = yield* Ref.make(0);
+        let onRecovered: Effect.Effect<void> = Effect.void;
+        const harness = yield* makeHarness({
+          storedOAuthTokenFingerprint: Ref.get(tokenFingerprint),
+          recoverAuth: Effect.suspend(() =>
+            Ref.update(recoverCalls, (n) => n + 1).pipe(
+              Effect.andThen(onRecovered),
+              Effect.andThen(Deferred.succeed(recoveredDone, undefined)),
+            ),
+          ),
+        });
+        onRecovered = harness.provider.onSessionStarted(started, "/workspace");
+        yield* harness.initialize;
+        yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+        yield* harness.provider.onAuthRequired;
+        expect((yield* harness.provider.snapshot.getSnapshot).auth.status).toBe("unauthenticated");
+
+        yield* Ref.set(tokenFingerprint, "token-restored");
+        yield* harness.provider.snapshot.refresh;
+        yield* Deferred.await(recoveredDone);
+        const afterRecovery = yield* harness.provider.snapshot.getSnapshot;
+        expect(yield* Ref.get(recoverCalls)).toBe(1);
+        expect(afterRecovery.auth.status).toBe("authenticated");
+        expect(afterRecovery.status).toBe("ready");
+        expect(afterRecovery.models).toEqual(buildAntigravityModelsFromSession(sessionSetupResult));
+      }),
+  );
+
+  it.effect(
+    "completes onAuthRevoked inside recoverAuth without self-interruption and does not loop on the revoked token",
+    () =>
+      Effect.gen(function* () {
+        const tokenFingerprint = yield* Ref.make<string | undefined>(undefined);
+        const revokedDone = yield* Deferred.make<void>();
+        const recoverCalls = yield* Ref.make(0);
+        let onRevoked: Effect.Effect<void> = Effect.void;
+        const harness = yield* makeHarness({
+          storedOAuthTokenFingerprint: Ref.get(tokenFingerprint),
+          recoverAuth: Effect.suspend(() =>
+            Ref.update(recoverCalls, (n) => n + 1).pipe(
+              Effect.andThen(onRevoked),
+              Effect.andThen(Deferred.succeed(revokedDone, undefined)),
+            ),
+          ),
+        });
+        onRevoked = harness.provider.onAuthRevoked;
+        yield* harness.initialize;
+        yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+        yield* harness.provider.onAuthRequired;
+        expect((yield* harness.provider.snapshot.getSnapshot).auth.status).toBe("unauthenticated");
+
+        yield* Ref.set(tokenFingerprint, "revoked-token-on-disk");
+        yield* harness.provider.snapshot.refresh;
+        yield* Deferred.await(revokedDone);
+        expect((yield* harness.provider.snapshot.getSnapshot).auth.status).toBe("unauthenticated");
+        expect(yield* Ref.get(recoverCalls)).toBe(1);
+
+        // Next health check after the throttle window must NOT retry the dismissed revoked token.
+        yield* TestClock.adjust("2 minutes");
+        const nextCheck = yield* harness.provider.snapshot.refresh;
+        expect(nextCheck.auth.status).toBe("unauthenticated");
+        expect(yield* Ref.get(recoverCalls)).toBe(1);
       }),
   );
 });

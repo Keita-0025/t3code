@@ -4,6 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import type { AntigravityAuthMethod, ProviderInstanceId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@t3tools/shared/nodeRuntime";
+import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -29,6 +30,9 @@ export const ANTIGRAVITY_AUTH_STDOUT_PREFIX =
 export const ANTIGRAVITY_AUTH_BROWSER_MARKER = "__T3_ANTIGRAVITY_AUTH_URL__";
 export const ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE =
   "Sign in to Antigravity in Settings before you continue.";
+export const ANTIGRAVITY_AUTH_REFRESH_NETWORK_MESSAGE =
+  "Antigravity could not verify the stored Google sign-in. Check your network connection and try again.";
+export const ANTIGRAVITY_OAUTH_TOKEN_FILENAME = "antigravity-oauth-token";
 
 const maxAuthorizationUrlLength = 16_384;
 const maxBrowserHelperLineLength =
@@ -49,6 +53,19 @@ const ProfileSettingsFile = Schema.Struct({
   ),
 });
 const encodeProfileSettings = Schema.encodeSync(Schema.fromJsonString(ProfileSettingsFile));
+const StoredOAuthTokenFile = Schema.Struct({
+  refresh_token: Schema.optional(Schema.NullOr(Schema.String)),
+  token: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        refresh_token: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
+});
+const decodeStoredOAuthToken = Schema.decodeUnknownOption(
+  Schema.fromJsonString(StoredOAuthTokenFile),
+);
 const isAcpRequestError = Schema.is(AcpErrors.AcpRequestError);
 const isAcpTransportError = Schema.is(AcpErrors.AcpTransportError);
 
@@ -73,6 +90,7 @@ const removedEnvironmentKeys = new Set([
   "AGY_ACP_ENABLE_OAUTH",
   "GEMINI_HOME",
   "AGY_ACP_FORCE_FILE_STORAGE",
+  "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
   "AGY_CLI_DISABLE_AUTO_UPDATE",
   "BROWSER",
   "PYTHONUNBUFFERED",
@@ -97,6 +115,11 @@ export interface AntigravityAuthConfig {
   readonly gcpLocation: string;
 }
 
+export interface AntigravitySignInErrorContext {
+  readonly hasStoredOAuthToken?: boolean;
+  readonly diagnosticText?: string;
+}
+
 const ANTIGRAVITY_PERSONAL_AUTH: AntigravityAuthConfig = {
   authMethod: "oauth-personal",
   apiKey: "",
@@ -107,6 +130,37 @@ const ANTIGRAVITY_PERSONAL_AUTH: AntigravityAuthConfig = {
 export function antigravityAuthUsesBrowser(authMethod: AntigravityAuthMethod): boolean {
   return authMethod === "oauth-personal" || authMethod === "oauth-business";
 }
+
+export function antigravityOAuthTokenPath(path: Path.Path, profileDirectory: string): string {
+  return path.join(profileDirectory, "antigravity-acp", ANTIGRAVITY_OAUTH_TOKEN_FILENAME);
+}
+
+/**
+ * Validates that stored `antigravity-oauth-token` JSON contains a non-empty OAuth `refresh_token`.
+ * Accepts both the nested `token.refresh_token` shape written by `agy` and a flat `refresh_token`.
+ */
+export function hasValidAntigravityOAuthTokenJson(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return false;
+  const decoded = decodeStoredOAuthToken(trimmed);
+  if (Option.isNone(decoded)) return false;
+  const nested = decoded.value.token?.refresh_token?.trim();
+  const flat = decoded.value.refresh_token?.trim();
+  return Boolean(nested || flat);
+}
+
+export const readStoredAntigravityOAuthTokenFingerprint = Effect.fn(
+  "readStoredAntigravityOAuthTokenFingerprint",
+)(function* (profileDirectory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const digest = yield* Digest.Digest;
+  const raw = yield* fs
+    .readFileString(antigravityOAuthTokenPath(path, profileDirectory))
+    .pipe(Effect.orElseSucceed(() => undefined));
+  if (raw === undefined || !hasValidAntigravityOAuthTokenJson(raw)) return undefined;
+  return Hex.encode(yield* digest.digest(Digest.sha256, new TextEncoder().encode(raw)));
+});
 
 export function antigravityAuthLabel(authMethod: AntigravityAuthMethod): string {
   switch (authMethod) {
@@ -163,16 +217,97 @@ function authSupportError(detail: string) {
   return new AcpErrors.AcpTransportError({ detail, cause: undefined });
 }
 
-// The 1.5 CLI answers `authenticate` with this internal error when it has no sign-in and no display.
+// The 1.5 CLI answers `authenticate` with this internal error when it has no sign-in and no display,
+// and also when ChainedAuth falls back after an offline OAuth token refresh DNS failure.
 const NATIVE_CLI_NO_BROWSER_PREFIX = "No browser is available here";
 
-export function isAntigravitySignInRequiredError(error: unknown): boolean {
-  return (
-    (isAcpRequestError(error) &&
-      (error.code === -32000 ||
-        (error.code === -32603 && error.errorMessage.startsWith(NATIVE_CLI_NO_BROWSER_PREFIX)))) ||
-    (isAcpTransportError(error) && error.detail === ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE)
-  );
+const ANTIGRAVITY_NETWORK_ERROR_PATTERN =
+  /\b(?:dial tcp|no such host|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|ECONNABORTED|socket hang up|network is unreachable|temporary failure in name resolution|connection reset by peer|connection refused|no route to host|context deadline exceeded|i\/o timeout|TLS handshake timeout|fetch failed)\b|token validation failed due to network error|can['’]t reach the api server/i;
+
+const ANTIGRAVITY_REVOKED_TOKEN_PATTERN =
+  /\b(?:invalid_grant|invalid_token)\b|token has been expired or revoked|refresh token (?:is )?(?:invalid|expired|revoked)/i;
+
+function collectErrorDiagnosticText(error: unknown, diagnosticText?: string): string {
+  const parts: string[] = [];
+  if (typeof diagnosticText === "string" && diagnosticText.length > 0) {
+    parts.push(diagnosticText);
+  }
+  const seen = new Set<unknown>();
+  const stack: Array<{ readonly value: unknown; readonly depth: number }> = [
+    { value: error, depth: 0 },
+  ];
+  while (stack.length > 0) {
+    const next = stack.pop();
+    if (next === undefined || next.depth >= 12 || next.value == null || seen.has(next.value)) {
+      continue;
+    }
+    const { value: current, depth } = next;
+    seen.add(current);
+    if (Cause.isCause(current)) {
+      stack.push({ value: Cause.squash(current), depth: depth + 1 });
+      continue;
+    }
+    if (typeof current === "string") {
+      parts.push(current);
+      continue;
+    }
+    if (typeof current !== "object") continue;
+    const record = current as Record<string, unknown>;
+    for (const key of ["errorMessage", "detail", "message", "stderr", "code"] as const) {
+      const value = record[key];
+      if (typeof value === "string" && value.length > 0) parts.push(value);
+    }
+    const data = record.data;
+    if (typeof data === "string" && data.length > 0) {
+      parts.push(data);
+    } else if (typeof data === "object" && data !== null) {
+      for (const value of Object.values(data as Record<string, unknown>)) {
+        if (typeof value === "string" && value.length > 0) parts.push(value);
+      }
+    }
+    if (Array.isArray(record.errors)) {
+      for (const nested of record.errors.slice(0, 8)) {
+        stack.push({ value: nested, depth: depth + 1 });
+      }
+    }
+    if (record.cause !== undefined) {
+      stack.push({ value: record.cause, depth: depth + 1 });
+    }
+  }
+  return parts.join("\n");
+}
+
+export function isAntigravityNetworkError(error: unknown, diagnosticText?: string): boolean {
+  return ANTIGRAVITY_NETWORK_ERROR_PATTERN.test(collectErrorDiagnosticText(error, diagnosticText));
+}
+
+export function isAntigravityRevokedTokenError(error: unknown, diagnosticText?: string): boolean {
+  return ANTIGRAVITY_REVOKED_TOKEN_PATTERN.test(collectErrorDiagnosticText(error, diagnosticText));
+}
+
+export function isAntigravitySignInRequiredError(
+  error: unknown,
+  context?: AntigravitySignInErrorContext,
+): boolean {
+  const diagnosticText = context?.diagnosticText;
+  const hasStoredOAuthToken = context?.hasStoredOAuthToken === true;
+  if (isAntigravityRevokedTokenError(error, diagnosticText)) {
+    return isAcpRequestError(error) || isAcpTransportError(error);
+  }
+  if (isAntigravityNetworkError(error, diagnosticText)) {
+    return false;
+  }
+  if (isAcpRequestError(error)) {
+    if (error.code === -32000) return true;
+    if (error.code === -32603 && error.errorMessage.startsWith(NATIVE_CLI_NO_BROWSER_PREFIX)) {
+      return !hasStoredOAuthToken;
+    }
+    return false;
+  }
+  if (isAcpTransportError(error) && error.detail === ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE) {
+    return !hasStoredOAuthToken;
+  }
+  return false;
 }
 
 export interface AntigravityInstanceDirectories {
@@ -223,13 +358,13 @@ function antigravityEnvironment(
     baseEnv.SSL_CERT_DIR === undefined
       ? { SSL_CERT_FILE: profile.caBundlePath }
       : {}),
-    // The 1.5 CLI ignores AGY_ACP_FORCE_FILE_STORAGE and keeps Google sign-ins in one OS keyring
-    // entry for every profile, unless it believes it runs over SSH. Sign-in then uses `--login`.
+    // Keep file-based token storage isolated per profile across agy 1.5.x and earlier releases.
     ...(auth.authMethod === "oauth-personal"
       ? { SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" }
       : {}),
     GEMINI_HOME: profile.geminiHome,
     AGY_ACP_FORCE_FILE_STORAGE: "1",
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
     // agy's troubleshooting docs specify "true"; the interactive CLI keeps self-updating with "1".
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
     BROWSER: profile.browserCommand,
@@ -291,6 +426,7 @@ export function antigravityUsageEnvironment(
     // honors the hint, else the keyring entry every profile shares.
     SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
     AGY_ACP_FORCE_FILE_STORAGE: "1",
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
   };
 }
@@ -500,7 +636,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     platform,
     geminiHome,
     acpDirectory,
-    tokenPath: path.join(acpDirectory, "acp_token.json"),
+    tokenPath: path.join(acpDirectory, ANTIGRAVITY_OAUTH_TOKEN_FILENAME),
     browserCommand,
     ...(caBundlePath === undefined ? {} : { caBundlePath }),
   };

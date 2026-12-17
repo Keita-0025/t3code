@@ -142,6 +142,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     name: string,
     options: {
       readonly loginRequired?: boolean;
+      readonly authInternalError?: string;
       /** `data` of the agent's "Internal error" response to `session/new`. */
       readonly newSessionErrorData?: unknown;
       readonly initialMode?: string;
@@ -163,6 +164,9 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         ...(options.loginRequired
           ? [`printf '%s\\n' ${shellQuote(ANTIGRAVITY_AUTH_STDOUT_PREFIX + authorizationUrl)}`]
           : []),
+        ...(options.authInternalError === undefined
+          ? []
+          : [`export T3_ACP_AUTH_INTERNAL_ERROR=${shellQuote(options.authInternalError)}`]),
         ...(options.newSessionErrorData === undefined
           ? []
           : [
@@ -721,6 +725,108 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(snapshot.supportsTextGeneration).toBe(false);
         expect(h.acquisitions).toHaveLength(2);
         expect(h.releases).toEqual([h.first.version, h.signedOut.version]);
+        yield* h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "does not clear auth or models on offline -32603 no-browser fallback while a valid OAuth token file exists, and classifies openSession as a transport failure",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({ signedIn: true });
+        yield* h.refresh();
+        const before = yield* h.instance.snapshot.getSnapshot;
+        expect(before.auth.status).toBe("authenticated");
+        expect(before.models.length).toBeGreaterThan(0);
+        for (const launch of h.launches.filter((entry) => entry.agent)) {
+          expect(launch.environment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+          expect(launch.environment.AGY_ACP_FORCE_FILE_STORAGE).toBe("1");
+        }
+
+        h.controls.selected = yield* h.makeExecutable("runtime offline-no-browser", {
+          authInternalError:
+            "No browser is available here (no graphical display is available to open a browser). Run `agy acp --login` in a terminal on this machine, then retry; or use a Gemini API key.",
+        });
+        const refreshError = yield* h.refresh().pipe(Effect.flip);
+        expect(refreshError.detail).not.toContain("Sign in to Antigravity");
+        const afterOfflineRefresh = yield* h.instance.snapshot.getSnapshot;
+        expect(afterOfflineRefresh.auth.status).toBe("authenticated");
+        expect(afterOfflineRefresh.models).toEqual(before.models);
+
+        const openError = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const workspace = yield* fs.makeTempDirectoryScoped({
+              prefix: "t3-antigravity-offline-workspace-",
+            });
+            return yield* h.instance.orchestrationAdapter.openSession({
+              threadId: ThreadId.make("thread-antigravity-offline-refresh"),
+              providerSessionId: ProviderSessionId.make("provider-session-antigravity-offline"),
+              modelSelection: {
+                instanceId: h.instance.instanceId,
+                model: "gemini-test-low",
+              },
+              runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                runtimeMode: "approval-required",
+                interactionMode: "default",
+                cwd: workspace,
+              }),
+            });
+          }),
+        ).pipe(Effect.flip);
+        expect(openError._tag).toBe("ProviderAdapterOpenSessionError");
+        if (openError._tag === "ProviderAdapterOpenSessionError") {
+          expect(openError.requiresSignIn).toBeUndefined();
+          expect((openError.cause as { _tag?: string } | undefined)?._tag).toBe(
+            "AcpTransportError",
+          );
+        }
+        expect((yield* h.instance.snapshot.getSnapshot).auth.status).toBe("authenticated");
+        expect((yield* h.instance.snapshot.getSnapshot).models).toEqual(before.models);
+
+        // Stdout browser-login fallback while a valid token file exists is also treated as a
+        // transient network refresh failure and preserves authenticated metadata.
+        h.controls.selected = h.signedOut;
+        const stdoutFallbackError = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const workspace = yield* fs.makeTempDirectoryScoped({
+              prefix: "t3-antigravity-offline-stdout-",
+            });
+            return yield* h.instance.orchestrationAdapter.openSession({
+              threadId: ThreadId.make("thread-antigravity-offline-stdout"),
+              providerSessionId: ProviderSessionId.make("provider-session-antigravity-stdout"),
+              modelSelection: {
+                instanceId: h.instance.instanceId,
+                model: "gemini-test-low",
+              },
+              runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                runtimeMode: "approval-required",
+                interactionMode: "default",
+                cwd: workspace,
+              }),
+            });
+          }),
+        ).pipe(Effect.flip);
+        expect(stdoutFallbackError._tag).toBe("ProviderAdapterOpenSessionError");
+        if (stdoutFallbackError._tag === "ProviderAdapterOpenSessionError") {
+          expect(stdoutFallbackError.requiresSignIn).toBeUndefined();
+          expect((stdoutFallbackError.cause as { _tag?: string } | undefined)?._tag).toBe(
+            "AcpTransportError",
+          );
+        }
+        expect((yield* h.instance.snapshot.getSnapshot).auth.status).toBe("authenticated");
+        expect((yield* h.instance.snapshot.getSnapshot).models).toEqual(before.models);
+
+        // Explicit token revocation (invalid_grant) still clears auth even when the token file exists.
+        h.controls.selected = yield* h.makeExecutable("runtime revoked-token", {
+          authInternalError: 'oauth2: "invalid_grant" "Token has been expired or revoked."',
+        });
+        const revokedError = yield* h.refresh().pipe(Effect.flip);
+        expect(revokedError.detail).toContain("Sign in to Antigravity");
+        const afterRevoked = yield* h.instance.snapshot.getSnapshot;
+        expect(afterRevoked.auth.status).toBe("unauthenticated");
+        expect(afterRevoked.models).toEqual([]);
         yield* h.assertClosed;
       }),
   );

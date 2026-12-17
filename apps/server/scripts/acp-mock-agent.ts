@@ -69,6 +69,7 @@ const floodStderr = process.env.T3_ACP_FLOOD_STDERR === "1";
 const hangPromptForever = process.env.T3_ACP_HANG_PROMPT_FOREVER === "1";
 const agentVersion = process.env.T3_ACP_AGENT_VERSION ?? "0.0.0";
 const geminiApiKey = process.env.GEMINI_API_KEY;
+const authInternalError = process.env.T3_ACP_AUTH_INTERNAL_ERROR;
 const idleError = process.env.T3_ACP_IDLE_ERROR;
 const emitTrackedToolCallKindThenHang = process.env.T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG;
 const trackedCommandField = process.env.T3_ACP_TRACKED_COMMAND_FIELD ?? "command";
@@ -567,6 +568,9 @@ const program = Effect.gen(function* () {
   // Antigravity requires GEMINI_API_KEY for API key authentication.
   yield* agent.handleAuthenticate((request) =>
     Effect.gen(function* () {
+      if (authInternalError) {
+        return yield* AcpError.AcpRequestError.internalError(authInternalError);
+      }
       if (antigravityProfile) {
         if (
           request.methodId !== "oauth-personal" &&

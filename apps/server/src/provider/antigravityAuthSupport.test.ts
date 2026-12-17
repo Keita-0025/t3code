@@ -13,10 +13,15 @@ import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import {
   ANTIGRAVITY_AUTH_BROWSER_MARKER,
   ANTIGRAVITY_AUTH_STDOUT_PREFIX,
+  ANTIGRAVITY_OAUTH_TOKEN_FILENAME,
   ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
   type AntigravityAuthConfig,
   type AntigravityProfile,
+  antigravityUsageEnvironment,
   buildAntigravityAcpSpawnInput,
+  hasValidAntigravityOAuthTokenJson,
+  isAntigravityNetworkError,
+  isAntigravityRevokedTokenError,
   isAntigravitySignInRequiredError,
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
@@ -40,7 +45,7 @@ describe("Antigravity process environment", () => {
     platform: "linux",
     geminiHome: "/t3/userdata/providers/antigravity/profile",
     acpDirectory: "/t3/userdata/providers/antigravity/profile/antigravity-acp",
-    tokenPath: "/t3/userdata/providers/antigravity/profile/antigravity-acp/acp_token.json",
+    tokenPath: `/t3/userdata/providers/antigravity/profile/antigravity-acp/${ANTIGRAVITY_OAUTH_TOKEN_FILENAME}`,
     browserCommand: "managed-browser-helper",
   };
 
@@ -61,6 +66,8 @@ describe("Antigravity process environment", () => {
       GEMINI_HOME: "/shared-gemini-home",
       gemini_home: "/alias-shared-home",
       AGY_ACP_FORCE_FILE_STORAGE: "0",
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "0",
+      agy_cli_force_file_token_storage: "0",
       agy_cli_disable_auto_update: "0",
       BROWSER: "open-real-browser",
       browser: "another-real-browser",
@@ -92,12 +99,30 @@ describe("Antigravity process environment", () => {
         SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
         GEMINI_HOME: profile.geminiHome,
         AGY_ACP_FORCE_FILE_STORAGE: "1",
+        AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
         AGY_CLI_DISABLE_AUTO_UPDATE: "true",
         BROWSER: profile.browserCommand,
         PYTHONUNBUFFERED: "1",
         ELECTRON_RUN_AS_NODE: "1",
       },
     });
+  });
+
+  it("forces file-based token storage in `agy usage` environment without losing overrides", () => {
+    const usageEnv = antigravityUsageEnvironment(
+      {
+        PATH: "/usr/bin",
+        AGY_ACP_FORCE_FILE_STORAGE: "0",
+        AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "0",
+        agy_cli_force_file_token_storage: "0",
+      },
+      "/t3/usage-home",
+      undefined,
+    );
+    expect(usageEnv.AGY_ACP_FORCE_FILE_STORAGE).toBe("1");
+    expect(usageEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+    expect("agy_cli_force_file_token_storage" in usageEnv).toBe(false);
+    expect(usageEnv.HOME).toBe("/t3/usage-home");
   });
 
   it("passes only the configured method's credential and keeps the GCP pair out of the environment", () => {
@@ -224,16 +249,14 @@ describe("Antigravity code sign-in", () => {
 });
 
 describe("Antigravity sign-in errors", () => {
+  const noBrowserError = AcpErrors.AcpRequestError.internalError(
+    "No browser is available here (no graphical display is available to open a browser). Run `agy acp --login` in a terminal on this machine, then retry; or use a Gemini API key.",
+  );
+
   it("recognizes native auth-required errors and the blocked-login transport error", () => {
     expect(isAntigravitySignInRequiredError(AcpErrors.AcpRequestError.authRequired())).toBe(true);
     // The 1.5 CLI's `authenticate` answer when it has no sign-in and no display to open a browser on.
-    expect(
-      isAntigravitySignInRequiredError(
-        AcpErrors.AcpRequestError.internalError(
-          "No browser is available here (no graphical display is available to open a browser). Run `agy acp --login` in a terminal on this machine, then retry; or use a Gemini API key.",
-        ),
-      ),
-    ).toBe(true);
+    expect(isAntigravitySignInRequiredError(noBrowserError)).toBe(true);
     expect(
       isAntigravitySignInRequiredError(
         new AcpErrors.AcpTransportError({
@@ -242,6 +265,106 @@ describe("Antigravity sign-in errors", () => {
         }),
       ),
     ).toBe(true);
+  });
+
+  it("does not treat -32603 no-browser fallback as sign-in required when a valid OAuth token exists on disk", () => {
+    expect(isAntigravitySignInRequiredError(noBrowserError, { hasStoredOAuthToken: true })).toBe(
+      false,
+    );
+    expect(isAntigravitySignInRequiredError(noBrowserError, { hasStoredOAuthToken: false })).toBe(
+      true,
+    );
+    expect(
+      isAntigravitySignInRequiredError(
+        new AcpErrors.AcpTransportError({
+          detail: ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
+          cause: undefined,
+        }),
+        { hasStoredOAuthToken: true },
+      ),
+    ).toBe(false);
+  });
+
+  it("treats network/DNS refresh failures as transient transport failures rather than sign-in required", () => {
+    const networkSamples = [
+      AcpErrors.AcpRequestError.internalError(
+        "No browser is available here: dial tcp: lookup oauth2.googleapis.com: no such host",
+      ),
+      AcpErrors.AcpRequestError.internalError("No browser is available here", {
+        details: "token validation failed due to network error",
+      }),
+      AcpErrors.AcpRequestError.internalError("No browser is available here", undefined, {
+        cause: new Error("getaddrinfo ENOTFOUND oauth2.googleapis.com"),
+      }),
+      AcpErrors.AcpRequestError.internalError("No browser is available here", undefined, {
+        cause: new AggregateError([new Error("connect ECONNREFUSED 127.0.0.1:443")], ""),
+      }),
+      AcpErrors.AcpRequestError.internalError("No browser is available here", {
+        details: "read tcp: connection reset by peer",
+      }),
+    ];
+    for (const error of networkSamples) {
+      expect(isAntigravityNetworkError(error)).toBe(true);
+      expect(isAntigravitySignInRequiredError(error)).toBe(false);
+    }
+    expect(
+      isAntigravitySignInRequiredError(noBrowserError, {
+        diagnosticText: "Post https://oauth2.googleapis.com/token: dial tcp: no such host",
+      }),
+    ).toBe(false);
+  });
+
+  it("still treats explicit token revocation (invalid_grant) as sign-in required even when a token file exists", () => {
+    const revokedErrors = [
+      AcpErrors.AcpRequestError.internalError(
+        'oauth2: "invalid_grant" "Token has been expired or revoked."',
+      ),
+      AcpErrors.AcpRequestError.internalError("No browser is available here", {
+        details: "invalid_grant",
+      }),
+    ];
+    for (const error of revokedErrors) {
+      expect(isAntigravityRevokedTokenError(error)).toBe(true);
+      expect(isAntigravitySignInRequiredError(error, { hasStoredOAuthToken: true })).toBe(true);
+    }
+  });
+
+  it("validates stored antigravity-oauth-token JSON for non-empty refresh_token", () => {
+    expect(
+      hasValidAntigravityOAuthTokenJson(
+        JSON.stringify({
+          token: { access_token: "a", refresh_token: "1//valid-refresh" },
+          auth_method: "oauth-personal",
+        }),
+      ),
+    ).toBe(true);
+    expect(hasValidAntigravityOAuthTokenJson(JSON.stringify({ refresh_token: "1//flat" }))).toBe(
+      true,
+    );
+    expect(
+      hasValidAntigravityOAuthTokenJson(
+        JSON.stringify({ refresh_token: null, token: { refresh_token: "1//nested-ok" } }),
+      ),
+    ).toBe(true);
+    expect(
+      hasValidAntigravityOAuthTokenJson(
+        JSON.stringify({ token: null, refresh_token: "1//flat-ok" }),
+      ),
+    ).toBe(true);
+    for (const invalid of [
+      "",
+      "   ",
+      "{",
+      "null",
+      "[]",
+      "{}",
+      JSON.stringify({ token: null, refresh_token: null }),
+      JSON.stringify({ token: { access_token: "a" } }),
+      JSON.stringify({ token: { access_token: "a", refresh_token: "   " } }),
+      JSON.stringify({ refresh_token: "" }),
+    ]) {
+      expect(hasValidAntigravityOAuthTokenJson(invalid)).toBe(false);
+    }
   });
 });
 
@@ -396,6 +519,9 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       });
 
       expect(profile.geminiHome).toBe(path.join(temporaryDirectory, "profile"));
+      expect(profile.tokenPath).toBe(
+        path.join(profile.acpDirectory, ANTIGRAVITY_OAUTH_TOKEN_FILENAME),
+      );
       expect(yield* fs.exists(profile.acpDirectory)).toBe(true);
       expect(yield* fs.exists(profile.tokenPath)).toBe(false);
       if ((yield* HostProcess.Platform) !== "win32") {
