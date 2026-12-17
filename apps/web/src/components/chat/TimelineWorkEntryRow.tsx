@@ -92,6 +92,7 @@ import {
   thoughtPreviewMarkdown,
 } from "./TimelineWorkEntryRow.logic";
 import { inspectorHasDetail, inspectorRepeatsLabel } from "./V2ItemInspector.logic";
+import { k3CommandDetailOpener } from "../../k3/commandDetail";
 
 const NO_TARGET_ENVIRONMENT = Atom.make(null);
 const readThreadTitles = (result: AsyncResult.AsyncResult<Record<ThreadId, string>, unknown>) =>
@@ -428,6 +429,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const labelRef = useRef<HTMLSpanElement>(null);
   const [labelCutOff, setLabelCutOff] = useState(false);
   const toggleExpanded = () => {
+    const openK3Detail = k3CommandDetailOpener(workEntry, ctx);
+    if (openK3Detail) {
+      openK3Detail();
+      return;
+    }
     const next = !expanded;
     if (groupView) groupView.onToggleEntry();
     else if (groupAnchorKey !== undefined) ctx.onToggleWorkEntry(groupAnchorKey);

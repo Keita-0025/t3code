@@ -177,7 +177,7 @@ VIOLATIONS=()
 while IFS= read -r file; do
   [[ -z "$file" ]] && continue
   case "$file" in
-    "apps/web/src/components/chat/MessagesTimeline.tsx"|apps/web/src/k3/*|scripts/k3/*)
+    "apps/web/src/components/chat/MessagesTimeline.tsx"|"apps/web/src/components/chat/RightPanelSurfaceContent.tsx"|"apps/web/src/components/chat/TimelineWorkEntryRow.tsx"|"apps/web/src/components/RightPanelTabs.tsx"|"apps/web/src/components/Sidebar.tsx"|"apps/web/src/reopenClosedView.ts"|"apps/web/src/rightPanelStore.ts"|apps/web/src/k3/*|scripts/k3/*)
       ;;
     *)
       VIOLATIONS+=("$file")
@@ -190,7 +190,7 @@ if [[ ${#VIOLATIONS[@]} -gt 0 ]]; then
   for v in "${VIOLATIONS[@]}"; do
     echo "  - $v" >&2
   done
-  echo "Allowed paths: apps/web/src/components/chat/MessagesTimeline.tsx, apps/web/src/k3/*, scripts/k3/*" >&2
+  echo "Allowed paths: apps/web/src/components/chat/MessagesTimeline.tsx, apps/web/src/components/chat/RightPanelSurfaceContent.tsx, apps/web/src/components/chat/TimelineWorkEntryRow.tsx, apps/web/src/components/RightPanelTabs.tsx, apps/web/src/components/Sidebar.tsx, apps/web/src/reopenClosedView.ts, apps/web/src/rightPanelStore.ts, apps/web/src/k3/*, scripts/k3/*" >&2
   exit 1
 fi
 
@@ -198,7 +198,7 @@ echo "  Diff surface OK (all changed files are within allowed K3 paths)."
 
 echo "==> [6/6] Running K3 regression tests, apps/web typecheck, and apps/web production build..."
 if [[ "$DRY_RUN" == true ]]; then
-  echo "  [dry-run] Would run: pnpm --filter @t3tools/web exec vp test run src/k3/commandSpotlight/__tests__"
+  echo "  [dry-run] Would run: pnpm --filter @t3tools/web exec vp test run src/k3/commandSpotlight/__tests__ src/k3/commandDetail/__tests__"
   echo "  [dry-run] Would run: node --test scripts/k3/__tests__/apply-web-patch.test.mjs"
   echo "  [dry-run] Would run: pnpm exec effect-tsgo vp check --no-fmt --no-error-on-unmatched-pattern apps/web"
   echo "  [dry-run] Would run: pnpm --filter @t3tools/web build"
@@ -213,7 +213,7 @@ if [[ ! -d "apps/web/src/k3/commandSpotlight/__tests__" ]]; then
 fi
 
 echo "  -> Running K3 commandSpotlight tests..."
-pnpm --filter @t3tools/web exec vp test run src/k3/commandSpotlight/__tests__
+pnpm --filter @t3tools/web exec vp test run src/k3/commandSpotlight/__tests__ src/k3/commandDetail/__tests__
 
 echo "  -> Running K3 ASAR patcher unit tests..."
 node --test scripts/k3/__tests__/apply-web-patch.test.mjs
