@@ -428,8 +428,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const syncLayout = useSyncLayout();
   const labelRef = useRef<HTMLSpanElement>(null);
   const [labelCutOff, setLabelCutOff] = useState(false);
+  const openK3Detail = k3CommandDetailOpener(workEntry, ctx);
   const toggleExpanded = () => {
-    const openK3Detail = k3CommandDetailOpener(workEntry, ctx);
     if (openK3Detail) {
       openK3Detail();
       return;
@@ -698,7 +698,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         role: "button" as const,
         tabIndex: 0 as const,
         "aria-label": accessibleDisplayText,
-        "aria-expanded": expanded,
+        "aria-expanded": openK3Detail ? undefined : expanded,
         onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => {
           if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
             e.preventDefault();

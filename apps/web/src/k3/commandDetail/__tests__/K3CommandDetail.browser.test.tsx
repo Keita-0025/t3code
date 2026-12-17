@@ -228,7 +228,7 @@ describe("K3 command detail panel", () => {
     expect(k3Surfaces()).toHaveLength(1);
     await expect.element(screen.getByText("all-green-output")).toBeInTheDocument();
     expect(
-      screen.container.querySelector('[data-work-entry-id="cmd-row"] [aria-expanded="true"]'),
+      screen.container.querySelector('[data-work-entry-id="cmd-row"] [aria-expanded]'),
     ).toBeNull();
     expect(onToggleWorkEntry).not.toHaveBeenCalled();
   });
