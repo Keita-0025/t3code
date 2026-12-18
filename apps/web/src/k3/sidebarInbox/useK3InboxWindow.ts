@@ -26,6 +26,23 @@ function findScrollContainer(element: HTMLElement | null): HTMLElement | null {
   return null;
 }
 
+function resolveUngroupedStartTopInScroll(anchor: HTMLElement, scroller: HTMLElement): number {
+  const list = anchor.parentElement;
+  const firstUngrouped =
+    list?.querySelector<HTMLElement>(
+      ':scope > li[data-k3-inbox-row="true"], :scope > li[data-k3-inbox-spacer]',
+    ) ?? null;
+  const scrollerTop = scroller.getBoundingClientRect().top;
+  if (firstUngrouped !== null) {
+    const rowTop =
+      list !== null && firstUngrouped.offsetParent === list
+        ? list.getBoundingClientRect().top + firstUngrouped.offsetTop
+        : firstUngrouped.getBoundingClientRect().top;
+    return rowTop - scrollerTop + scroller.scrollTop;
+  }
+  return anchor.getBoundingClientRect().bottom - scrollerTop + scroller.scrollTop;
+}
+
 function computeWindow(
   anchor: HTMLElement | null,
   scroller: HTMLElement | null,
@@ -37,11 +54,8 @@ function computeWindow(
   const viewportHeight = Math.min(Math.max(rawHeight, 320), maxViewport);
   let relativeScrollTop = scroller?.scrollTop ?? 0;
   if (anchor !== null && scroller !== null) {
-    const anchorTopInScroll =
-      anchor.getBoundingClientRect().bottom -
-      scroller.getBoundingClientRect().top +
-      scroller.scrollTop;
-    relativeScrollTop = Math.max(0, scroller.scrollTop - anchorTopInScroll);
+    const startTopInScroll = resolveUngroupedStartTopInScroll(anchor, scroller);
+    relativeScrollTop = Math.max(0, scroller.scrollTop - startTopInScroll);
   }
   const firstVisible = Math.min(
     Math.max(0, itemCount - 1),
@@ -71,13 +85,17 @@ export function useK3InboxWindow(input: {
     endIndex: 40,
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to scroll/resize of the sidebar viewport only when >80 inbox rows are open
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to scroll/resize of the sidebar viewport and list only when >80 inbox rows are open
   useEffect(() => {
     if (!shouldWindow) return;
     const scroller = findScrollContainer(input.anchorElement);
+    const list = input.anchorElement?.parentElement ?? null;
     let frameId: number | null = null;
     const update = () => {
-      frameId = null;
+      if (frameId !== null) {
+        cancelAnimationFrame(frameId);
+        frameId = null;
+      }
       const next = computeWindow(input.anchorElement, scroller, input.ungroupedCount);
       setRange((current) =>
         current.startIndex === next.startIndex && current.endIndex === next.endIndex
@@ -94,7 +112,10 @@ export function useK3InboxWindow(input: {
     if (scroller !== null) {
       scroller.addEventListener("scroll", schedule, { passive: true });
     }
-    const stopResize = scroller !== null ? observeResize(scroller, schedule) : null;
+    const resizeTargets: HTMLElement[] = [];
+    if (scroller !== null) resizeTargets.push(scroller);
+    if (list !== null && list !== scroller) resizeTargets.push(list);
+    const stopResize = resizeTargets.length > 0 ? observeResize(resizeTargets, update) : null;
     return () => {
       if (frameId !== null) cancelAnimationFrame(frameId);
       if (scroller !== null) {

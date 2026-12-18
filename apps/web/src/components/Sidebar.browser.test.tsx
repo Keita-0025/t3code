@@ -1695,4 +1695,152 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
     expect(remountedCount).toBeGreaterThan(0);
     expect(remountedCount).toBeLessThan(65);
   });
+
+  it("anchors windowed ungrouped rows after a tall Active group (>600px) and recalculates when the group collapses", async () => {
+    using stack = new DisposableStack();
+    const prevExpanded = window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+    const prevCollapsedGroups = window.localStorage.getItem("t3code:sidebar:collapsed-groups");
+    window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+    window.localStorage.removeItem("t3code:sidebar:collapsed-groups");
+    setK3SidebarInboxEnabled(true);
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => {
+      style.remove();
+      if (prevExpanded === null) window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+      else window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, prevExpanded);
+      if (prevCollapsedGroups === null)
+        window.localStorage.removeItem("t3code:sidebar:collapsed-groups");
+      else window.localStorage.setItem("t3code:sidebar:collapsed-groups", prevCollapsedGroups);
+    });
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
+
+    const proj = project("inbox-tall-group");
+    const groupThreads = Array.from({ length: 16 }, (_, i) =>
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(`grp-${i}`),
+        projectId: proj.id,
+        title: `Grouped item ${i}`,
+        group: { id: "g-tall" as never, name: "Tall Active Group" },
+        lastVisitedAt: new Date(Date.parse("2026-01-01T00:59:00.000Z") - i * 1000).toISOString(),
+      }),
+    );
+    const ungroupedThreads = Array.from({ length: 100 }, (_, i) =>
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(`ungrouped-${i}`),
+        projectId: proj.id,
+        title: `Ungrouped thread ${i}`,
+        createdAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + i * 1000).toISOString(),
+        updatedAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + i * 1000).toISOString(),
+        // Reverse so ungrouped-0 is most recently viewed (first ungrouped item)
+        lastVisitedAt: new Date(Date.parse("2026-01-01T00:50:00.000Z") - i * 1000).toISOString(),
+      }),
+    );
+
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([...groupThreads, ...ungroupedThreads]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          proj.environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(useNowMinute).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useThreadRouteTarget).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+    });
+
+    await using screen = await render(
+      <SidebarProvider className="!min-h-0 h-[600px] w-64">
+        <div
+          style={{
+            height: "600px",
+            width: "256px",
+            display: "flex",
+            flexDirection: "column",
+            overflow: "hidden",
+          }}
+        >
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+
+    const firstKey = scopedThreadKey(
+      scopeThreadRef(ungroupedThreads[0]!.environmentId, ungroupedThreads[0]!.id),
+    );
+    const deeperKey = scopedThreadKey(
+      scopeThreadRef(ungroupedThreads[30]!.environmentId, ungroupedThreads[30]!.id),
+    );
+    const scroller = screen.container.querySelector<HTMLElement>(
+      '[data-slot="scroll-area-viewport"]',
+    )!;
+    expect(scroller).not.toBeNull();
+    expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
+    const firstRowBefore = screen.container.querySelector<HTMLElement>(
+      `[data-sidebar-row="${firstKey}"]`,
+    )!;
+    expect(firstRowBefore).not.toBeNull();
+    const ungroupedStartOffset =
+      firstRowBefore.getBoundingClientRect().top -
+      scroller.getBoundingClientRect().top +
+      scroller.scrollTop;
+    // Confirm the expanded group pushes ungrouped-0 past 600px (> 400px overscan).
+    expect(ungroupedStartOffset).toBeGreaterThanOrEqual(600);
+
+    // Scroll deep into ungrouped items so top spacer mounts, then scroll back to the exact
+    // 1st ungrouped item and verify ungrouped-0 re-mounts with no blank topSpacer gap.
+    scroller.scrollTop = ungroupedStartOffset + 1200;
+    scroller.dispatchEvent(new Event("scroll"));
+    await expect
+      .poll(() => screen.container.querySelector('[data-k3-inbox-spacer="top"]') !== null)
+      .toBe(true);
+
+    scroller.scrollTop = ungroupedStartOffset;
+    expect(scroller.scrollTop).toBeGreaterThanOrEqual(600);
+    scroller.dispatchEvent(new Event("scroll"));
+    await expect
+      .poll(() => screen.container.querySelector(`[data-sidebar-row="${firstKey}"]`) !== null)
+      .toBe(true);
+    expect(screen.container.querySelector('[data-k3-inbox-spacer="top"]')).toBeNull();
+    expect(screen.container.querySelector(`[data-sidebar-row="${deeperKey}"]`)).toBeNull();
+
+    // Collapse the tall group while scrolled at ~ungroupedStartOffset -> list resize recalculates
+    // immediately so a top spacer appears and deeperKey (previously offscreen) mounts.
+    const groupHeading = screen.container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-row="group:active:g-tall"]',
+    )!;
+    await act(() => groupHeading.click());
+    await expect
+      .element(page.elementLocator(groupHeading))
+      .toHaveAttribute("aria-expanded", "false");
+    await expect
+      .poll(() => screen.container.querySelector('[data-k3-inbox-spacer="top"]') !== null)
+      .toBe(true);
+    expect(screen.container.querySelector(`[data-sidebar-row="${deeperKey}"]`)).not.toBeNull();
+
+    // Re-expanding the tall group while scrolled at the same offset recalculates back so ungrouped-0 reappears with no blank gap.
+    await act(() => groupHeading.click());
+    await expect
+      .element(page.elementLocator(groupHeading))
+      .toHaveAttribute("aria-expanded", "true");
+    await expect
+      .poll(() => screen.container.querySelector(`[data-sidebar-row="${firstKey}"]`) !== null)
+      .toBe(true);
+    expect(screen.container.querySelector('[data-k3-inbox-spacer="top"]')).toBeNull();
+  });
 });
