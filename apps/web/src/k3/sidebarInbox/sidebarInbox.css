@@ -1,0 +1,281 @@
+/*
+ * K3 Sidebar Inbox theme styles.
+ * Uses data-k3-inbox-* attribute selectors so components stay on standard Tailwind tokens,
+ * light/dark themes both work, and external K3 theme CSS never produces double borders.
+ */
+
+:root {
+  --k3-inbox-border: rgba(124, 58, 237, 0.28);
+  --k3-inbox-surface: rgba(139, 92, 246, 0.055);
+  --k3-inbox-header-hover: rgba(139, 92, 246, 0.08);
+  --k3-inbox-divider: rgba(124, 58, 237, 0.14);
+  --k3-inbox-band-bg: rgba(139, 92, 246, 0.115);
+  --k3-inbox-band-hover: rgba(139, 92, 246, 0.17);
+  --k3-inbox-row-hover: rgba(139, 92, 246, 0.08);
+  --k3-inbox-active-bg: rgba(139, 92, 246, 0.19);
+  --k3-inbox-selected-bg: rgba(139, 92, 246, 0.14);
+  --k3-inbox-accent: #7c3aed;
+  --k3-inbox-accent-soft: #6d28d9;
+  --k3-inbox-dot: #8b5cf6;
+  --k3-inbox-focus-ring: #7c3aed;
+  --k3-inbox-title: var(--sidebar-foreground, #18181b);
+  --k3-inbox-viewed-title: color-mix(in srgb, var(--sidebar-foreground, #18181b) 66%, transparent);
+  --k3-inbox-viewed-meta: color-mix(in srgb, var(--sidebar-foreground, #18181b) 50%, transparent);
+  --k3-working-border: rgba(56, 189, 248, 0.34);
+  --k3-working-surface: rgba(56, 189, 248, 0.075);
+  --k3-working-accent: #0284c7;
+  --k3-settled-border: rgba(52, 211, 153, 0.32);
+  --k3-settled-surface: rgba(16, 185, 129, 0.065);
+  --k3-settled-accent: #059669;
+}
+
+.dark {
+  --k3-inbox-border: rgba(167, 139, 250, 0.34);
+  --k3-inbox-surface: rgba(139, 92, 246, 0.09);
+  --k3-inbox-header-hover: rgba(167, 139, 250, 0.1);
+  --k3-inbox-divider: rgba(167, 139, 250, 0.16);
+  --k3-inbox-band-bg: rgba(139, 92, 246, 0.18);
+  --k3-inbox-band-hover: rgba(139, 92, 246, 0.25);
+  --k3-inbox-row-hover: rgba(167, 139, 250, 0.1);
+  --k3-inbox-active-bg: rgba(167, 139, 250, 0.24);
+  --k3-inbox-selected-bg: rgba(167, 139, 250, 0.16);
+  --k3-inbox-accent: #c4b5fd;
+  --k3-inbox-accent-soft: #ddd6fe;
+  --k3-inbox-dot: #a855f7;
+  --k3-inbox-focus-ring: #c4b5fd;
+  --k3-inbox-title: var(--sidebar-foreground, #f4f4f5);
+  --k3-inbox-viewed-title: color-mix(in srgb, var(--sidebar-foreground, #f4f4f5) 60%, transparent);
+  --k3-inbox-viewed-meta: color-mix(in srgb, var(--sidebar-foreground, #f4f4f5) 45%, transparent);
+  --k3-working-border: rgba(56, 189, 248, 0.34);
+  --k3-working-surface: rgba(14, 165, 233, 0.09);
+  --k3-working-accent: #7dd3fc;
+  --k3-settled-border: rgba(52, 211, 153, 0.3);
+  --k3-settled-surface: rgba(16, 185, 129, 0.08);
+  --k3-settled-accent: #6ee7b7;
+}
+
+/* Single rounded purple box housing inbox header + rows without double borders */
+[data-k3-inbox-box="header"] {
+  border-style: solid;
+  border-color: var(--k3-inbox-border);
+  border-width: 1px 1px 0 1px;
+  border-radius: 10px 10px 0 0;
+  background: var(--k3-inbox-surface);
+  box-shadow: none;
+  margin-top: 2px;
+  overflow: hidden;
+}
+
+[data-k3-inbox-box="header"][data-k3-inbox-closed="true"] {
+  border-width: 1px;
+  border-radius: 10px;
+  margin-bottom: 10px;
+}
+
+[data-k3-inbox-part="header-button"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 42px;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--k3-inbox-title);
+  text-align: left;
+  cursor: pointer;
+}
+
+[data-k3-inbox-part="header-button"]:hover {
+  background: var(--k3-inbox-header-hover);
+}
+
+[data-k3-inbox-part="header-button"]:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--k3-inbox-focus-ring);
+  border-radius: 9px;
+}
+
+[data-k3-inbox-part="header-title"] {
+  font-size: 13px;
+}
+
+[data-k3-inbox-part="header-total"],
+[data-k3-inbox-part="header-report"] {
+  color: var(--k3-inbox-accent);
+}
+
+[data-k3-inbox-part="header-decision"] {
+  color: var(--k3-inbox-accent-soft);
+}
+
+/* Neutralize external K3 theme card borders/shadows on inbox rows to avoid double framing */
+[data-k3-inbox-row="true"] {
+  border-style: solid !important;
+  border-color: var(--k3-inbox-border) !important;
+  border-width: 0 1px !important;
+  border-radius: 0 !important;
+  background: var(--k3-inbox-surface) !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  margin: -1px 0 0 0 !important;
+}
+
+[data-k3-inbox-row="true"][data-k3-inbox-last="true"] {
+  border-bottom-width: 1px !important;
+  border-radius: 0 0 10px 10px !important;
+  margin-bottom: 10px !important;
+  overflow: hidden;
+}
+
+[data-k3-inbox-part="row-surface"] {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  height: 40px;
+  padding: 0 10px 0 12px;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: transparent;
+  color: var(--k3-inbox-title);
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+}
+
+[data-k3-inbox-part="row-surface"][data-k3-inbox-band="true"] {
+  background: var(--k3-inbox-band-bg);
+}
+
+[data-k3-inbox-part="row-surface"][data-k3-inbox-band="true"]:hover {
+  background: var(--k3-inbox-band-hover);
+}
+
+[data-k3-inbox-part="row-surface"][data-k3-inbox-band="false"]:hover {
+  background: var(--k3-inbox-row-hover);
+}
+
+[data-k3-inbox-part="row-surface"][data-k3-inbox-band-end="true"]::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 1px;
+  background: var(--k3-inbox-divider);
+  pointer-events: none;
+}
+
+/* Selected (active route or multi-select) is visually distinct from keyboard focus */
+[data-k3-inbox-part="row-surface"][data-k3-inbox-selected="true"] {
+  background: var(--k3-inbox-selected-bg) !important;
+  box-shadow: inset 0 0 0 1px var(--k3-inbox-border) !important;
+}
+
+[data-k3-inbox-part="row-surface"][data-k3-inbox-active="true"] {
+  background: var(--k3-inbox-active-bg) !important;
+}
+
+[data-k3-inbox-part="row-surface"][data-k3-inbox-active="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--k3-inbox-dot);
+  pointer-events: none;
+}
+
+[data-k3-inbox-part="row-surface"]:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--k3-inbox-focus-ring) !important;
+  z-index: 2;
+}
+
+[data-k3-inbox-part="row-surface"][data-k3-inbox-file-drag="true"] {
+  box-shadow: inset 0 0 0 1.5px var(--k3-inbox-focus-ring) !important;
+}
+
+[data-k3-inbox-part="row-title"] {
+  font-size: 13.5px;
+  color: var(--k3-inbox-title);
+}
+
+[data-k3-inbox-part="row-title"][data-k3-inbox-muted="true"] {
+  color: var(--k3-inbox-viewed-title);
+}
+
+[data-k3-inbox-part="row-status"] {
+  font-size: 11.5px;
+  color: var(--k3-inbox-viewed-meta);
+}
+
+[data-k3-inbox-part="row-status"][data-k3-inbox-tone="decision"] {
+  color: var(--k3-inbox-accent-soft);
+}
+
+[data-k3-inbox-part="row-status"][data-k3-inbox-tone="report"] {
+  color: var(--k3-inbox-accent);
+}
+
+[data-k3-inbox-part="unread-dot"] {
+  width: 7px;
+  height: 7px;
+  background: var(--k3-inbox-dot);
+}
+
+[data-k3-inbox-box="empty"] {
+  border-style: solid;
+  border-color: var(--k3-inbox-border);
+  border-width: 0 1px 1px 1px;
+  border-radius: 0 0 10px 10px;
+  background: var(--k3-inbox-surface);
+  color: var(--k3-inbox-viewed-meta);
+  min-height: 40px;
+  margin-top: -1px;
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+/* Low-specificity shelf accents & ~10px spacing so external K3 theme CSS never double-frames */
+:where([data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-working-header"]) {
+  border: 1px solid var(--k3-working-border);
+  border-radius: 10px;
+  background: var(--k3-working-surface);
+  padding: 0 6px;
+}
+
+:where([data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-working-header"] button) {
+  color: var(--k3-working-accent);
+}
+
+:where(
+  [data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-working-header"]:not(.mt-auto),
+  [data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-snoozed-header"]:not(.mt-auto),
+  [data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-settled-header"]:not(.mt-auto)
+) {
+  margin-top: 10px;
+}
+
+:where([data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-settled-header"]) {
+  border: 1px solid var(--k3-settled-border);
+  border-radius: 10px;
+  background: var(--k3-settled-surface);
+  padding: 0 6px;
+}
+
+:where([data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-settled-header"] button) {
+  color: var(--k3-settled-accent);
+}

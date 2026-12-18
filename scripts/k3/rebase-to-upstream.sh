@@ -198,7 +198,7 @@ echo "  Diff surface OK (all changed files are within allowed K3 paths)."
 
 echo "==> [6/6] Running K3 regression tests, apps/web typecheck, and apps/web production build..."
 if [[ "$DRY_RUN" == true ]]; then
-  echo "  [dry-run] Would run: pnpm --filter @t3tools/web exec vp test run src/k3/commandSpotlight/__tests__ src/k3/commandDetail/__tests__"
+  echo "  [dry-run] Would run: pnpm --filter @t3tools/web exec vp test run src/k3/commandSpotlight/__tests__ src/k3/commandDetail/__tests__ src/k3/sidebarInbox/__tests__"
   echo "  [dry-run] Would run: node --test scripts/k3/__tests__/apply-web-patch.test.mjs"
   echo "  [dry-run] Would run: pnpm exec effect-tsgo vp check --no-fmt --no-error-on-unmatched-pattern apps/web"
   echo "  [dry-run] Would run: pnpm --filter @t3tools/web build"
@@ -212,8 +212,8 @@ if [[ ! -d "apps/web/src/k3/commandSpotlight/__tests__" ]]; then
   exit 1
 fi
 
-echo "  -> Running K3 commandSpotlight tests..."
-pnpm --filter @t3tools/web exec vp test run src/k3/commandSpotlight/__tests__ src/k3/commandDetail/__tests__
+echo "  -> Running K3 unit and browser tests..."
+pnpm --filter @t3tools/web exec vp test run src/k3/commandSpotlight/__tests__ src/k3/commandDetail/__tests__ src/k3/sidebarInbox/__tests__
 
 echo "  -> Running K3 ASAR patcher unit tests..."
 node --test scripts/k3/__tests__/apply-web-patch.test.mjs
