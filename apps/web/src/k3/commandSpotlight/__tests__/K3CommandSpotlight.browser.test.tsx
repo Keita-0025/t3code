@@ -256,7 +256,7 @@ describe("K3LiveCommandDecorator", () => {
 });
 
 describe("K3TurnSpotlightHost", () => {
-  it("renders collapsed toggle with count, expands command details with exitCode, opens skill files, and exposes external URL links", async () => {
+  it("renders collapsed toggle with count, opens command details in the right panel, expands items without a live projection inline, opens skill files, and exposes external URL links", async () => {
     using _panelReset = resetRightPanelStore();
     const runId = RunId.make("run-main");
     const cmdProjected = makeProjectedCommandItem(
@@ -445,13 +445,16 @@ describe("K3TurnSpotlightHost", () => {
     await toggle.click();
     await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
 
-    // 1. Expand AWS command item (V2ItemInspector + exitCode)
+    // 1. AWS command item opens the right panel detail instead of expanding inline
     const awsBtn = screen.getByRole("button", { name: /AWS.*aws s3 ls s3:\/\/prod-logs/ });
     await awsBtn.click();
-    const awsDetail = screen.container.querySelector('[data-k3-spotlight-detail="w-cmd"]');
-    expect(awsDetail?.textContent).toContain("exit 2");
-    expect(awsDetail?.textContent).toContain("aws s3 ls s3://prod-logs");
-    expect(awsDetail?.textContent).toContain("2026-12-15 logs.gz");
+    expect(screen.container.querySelector('[data-k3-spotlight-detail="w-cmd"]')).toBeNull();
+    expect(
+      selectThreadRightPanelState(
+        useRightPanelStore.getState().byThreadKey,
+        THREAD_REF,
+      ).surfaces.find((surface) => surface.kind === "k3-command-detail"),
+    ).toMatchObject({ itemId: "cmd-item-1" });
 
     // 2. Expand fallback query item (args JSON + detail output)
     const queryBtn = screen.getByRole("button", { name: /QUERY.*mcp__postgres__query/ });

@@ -5,69 +5,27 @@ import {
   ChevronRightIcon,
   ExternalLinkIcon,
   FileTextIcon,
+  PanelRightOpenIcon,
   TerminalIcon,
 } from "lucide-react";
 import { use, useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { TimelineRowCtx } from "../../components/chat/timelineRowContext";
-import { V2ItemInspector } from "../../components/chat/V2ItemInspector";
-import { cn } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
-  adaptTurnFoldRow,
-  resolveSkillOpenPath,
-  type K3SpotlightItem,
-  type MessagesTimelineRow,
-} from "./adapter";
-import { sanitizeExternalUrl } from "./classifier";
+  K3BadgeChip,
+  K3CommandItemDetail,
+  K3SkillDetail,
+  K3UrlDetail,
+  type K3InspectorProps,
+} from "../commandDetail/K3SpotlightDetailBody";
+import { classifyK3Selection, k3UrlLinks } from "../commandDetail/selection";
+import { adaptTurnFoldRow, type K3SpotlightItem, type MessagesTimelineRow } from "./adapter";
 import { K3CommandSpotlightCtx } from "./K3CommandSpotlightProvider";
-import { k3SpotlightBadgeClassName } from "./K3LiveCommandDecorator";
 import { normalizeSingleLine } from "./liveLabel";
 
 const EMPTY_ITEMS: ReadonlyArray<K3SpotlightItem> = [];
-
-function formatFallbackArgs(item: K3SpotlightItem): string | null {
-  if (item.input === undefined || item.input === null) return null;
-  if (typeof item.input === "string") {
-    const trimmed = item.input.trim();
-    if (!trimmed || trimmed === item.rawCommand?.trim() || trimmed === item.commandText?.trim()) {
-      return null;
-    }
-    return trimmed;
-  }
-  try {
-    return JSON.stringify(item.input, null, 2);
-  } catch {
-    return String(item.input);
-  }
-}
-
-function K3SpotlightItemFallbackDetail({ item }: { readonly item: K3SpotlightItem }) {
-  const commandText = item.rawCommand ?? item.commandText;
-  const argsText = formatFallbackArgs(item);
-  const outputText = item.outputText ?? item.detailText;
-
-  return (
-    <div className="space-y-1.5 font-mono text-2xs leading-relaxed">
-      {commandText ? (
-        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/40 px-2 py-1 text-foreground select-text">
-          {commandText}
-        </pre>
-      ) : null}
-      {argsText ? (
-        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/30 px-2 py-1 text-foreground/85 select-text">
-          {argsText}
-        </pre>
-      ) : null}
-      {outputText ? (
-        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/20 px-2 py-1 text-muted-foreground select-text">
-          {outputText}
-        </pre>
-      ) : null}
-    </div>
-  );
-}
 
 function K3SpotlightRowItem({
   item,
@@ -79,212 +37,96 @@ function K3SpotlightRowItem({
   readonly onToggle: () => void;
 }) {
   const ctx = use(TimelineRowCtx);
-  const badgeClass = cn(
-    "shrink-0 rounded border px-1 py-px font-mono text-3xs leading-tight font-semibold tracking-wide",
-    k3SpotlightBadgeClassName(item.badge),
-  );
+  const action = classifyK3Selection(item, ctx);
   const summaryLine = normalizeSingleLine(item.summary);
 
-  if (item.category === "skill") {
-    const skillPath = resolveSkillOpenPath(item, ctx.skills);
-    const canOpenFile = ctx.threadRef !== null && skillPath !== null;
-    const handleSkillClick = () => {
-      if (ctx.threadRef && skillPath) {
-        useRightPanelStore.getState().openFile(ctx.threadRef, skillPath);
-        return;
-      }
+  if (action.kind === "external-link") {
+    const directLink = k3UrlLinks(item).safeLinks[0]!;
+    return (
+      <li data-k3-spotlight-item={item.id} data-k3-spotlight-category={item.category}>
+        <a
+          href={directLink.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-xs text-foreground/90 transition-colors hover:bg-muted/50 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+        >
+          <K3BadgeChip badge={item.badge} />
+          <code className="min-w-0 flex-1 truncate font-mono text-2xs">
+            {directLink.title ?? directLink.url}
+          </code>
+          <ExternalLinkIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+        </a>
+      </li>
+    );
+  }
+
+  const opensElsewhere = action.kind === "open-file" || action.kind === "detail-panel";
+  const handleClick = () => {
+    if (action.kind === "open-file" && ctx.threadRef) {
+      useRightPanelStore.getState().openFile(ctx.threadRef, action.path);
+    } else if (action.kind === "detail-panel") {
+      useRightPanelStore.getState().openK3CommandDetail(action.ref, action.surface);
+    } else {
       onToggle();
-    };
-
-    return (
-      <li data-k3-spotlight-item={item.id} data-k3-spotlight-category={item.category}>
-        <button
-          type="button"
-          aria-expanded={canOpenFile ? undefined : expanded}
-          onClick={handleSkillClick}
-          className="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs text-foreground/90 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
-        >
-          <span className={badgeClass}>{item.badge}</span>
-          <code className="min-w-0 flex-1 truncate font-mono text-2xs">{summaryLine}</code>
-          {canOpenFile ? (
-            <FileTextIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
-          ) : expanded ? (
-            <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
-          ) : (
-            <ChevronRightIcon
-              aria-hidden="true"
-              className="size-3 shrink-0 text-muted-foreground"
-            />
-          )}
-        </button>
-        {!canOpenFile && expanded ? (
-          <div
-            data-k3-spotlight-detail={item.id}
-            className="ms-4 mt-1 rounded border border-border/50 bg-background/80 p-2 font-mono text-2xs text-foreground/85"
-          >
-            <div>{item.skillName ?? summaryLine}</div>
-            {item.skillArgs ? (
-              <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words text-muted-foreground select-text">
-                {item.skillArgs}
-              </pre>
-            ) : null}
-          </div>
-        ) : null}
-      </li>
-    );
-  }
-
-  if (item.category === "url") {
-    const safeLinks = item.links.flatMap((link) => {
-      const safeHref = sanitizeExternalUrl(link.url);
-      return safeHref ? [{ ...link, url: safeHref }] : [];
-    });
-    const isSingleDirectUrl =
-      safeLinks.length === 1 &&
-      item.itemType !== "web_search" &&
-      (!item.queryText || item.queryText === safeLinks[0]!.url);
-
-    if (isSingleDirectUrl) {
-      const directLink = safeLinks[0]!;
-      return (
-        <li data-k3-spotlight-item={item.id} data-k3-spotlight-category={item.category}>
-          <a
-            href={directLink.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-xs text-foreground/90 transition-colors hover:bg-muted/50 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
-          >
-            <span className={badgeClass}>{item.badge}</span>
-            <code className="min-w-0 flex-1 truncate font-mono text-2xs">
-              {directLink.title ?? directLink.url}
-            </code>
-            <ExternalLinkIcon
-              aria-hidden="true"
-              className="size-3 shrink-0 text-muted-foreground"
-            />
-          </a>
-        </li>
-      );
     }
-
-    return (
-      <li data-k3-spotlight-item={item.id} data-k3-spotlight-category={item.category}>
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={onToggle}
-          className="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs text-foreground/90 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
-        >
-          <span className={badgeClass}>{item.badge}</span>
-          <code className="min-w-0 flex-1 truncate font-mono text-2xs">{summaryLine}</code>
-          {expanded ? (
-            <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
-          ) : (
-            <ChevronRightIcon
-              aria-hidden="true"
-              className="size-3 shrink-0 text-muted-foreground"
-            />
-          )}
-        </button>
-        {expanded ? (
-          <div
-            data-k3-spotlight-detail={item.id}
-            className="ms-4 mt-1 space-y-1.5 rounded border border-border/50 bg-background/80 p-2 text-xs"
-          >
-            {safeLinks.length > 0 ? (
-              <ul className="space-y-1">
-                {safeLinks.map((link) => (
-                  <li key={link.url} className="min-w-0">
-                    <a
-                      href={link.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex max-w-full items-center gap-1 font-medium text-foreground hover:underline"
-                    >
-                      <span className="truncate">{link.title ?? link.url}</span>
-                      <ExternalLinkIcon aria-hidden="true" className="size-3 shrink-0" />
-                    </a>
-                    {link.snippet ? (
-                      <p className="mt-0.5 text-2xs text-muted-foreground">{link.snippet}</p>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-            {item.projectedItem && safeLinks.length === 0 ? (
-              <V2ItemInspector
-                projectedItem={item.projectedItem}
-                environmentId={ctx.activeThreadEnvironmentId}
-                cwd={ctx.markdownCwd}
-                workspaceRoot={ctx.workspaceRoot}
-                source={ctx.turnItemSource}
-                onImageExpand={ctx.onImageExpand}
-                onOpenToolDiff={ctx.onOpenToolDiff}
-              />
-            ) : null}
-            {!item.projectedItem && safeLinks.length === 0 ? (
-              <K3SpotlightItemFallbackDetail item={item} />
-            ) : null}
-          </div>
-        ) : null}
-      </li>
-    );
-  }
+  };
+  const inspector: K3InspectorProps = {
+    environmentId: ctx.activeThreadEnvironmentId,
+    cwd: ctx.markdownCwd,
+    workspaceRoot: ctx.workspaceRoot,
+    source: ctx.turnItemSource,
+    onImageExpand: ctx.onImageExpand,
+    onOpenToolDiff: ctx.onOpenToolDiff,
+  };
 
   return (
     <li data-k3-spotlight-item={item.id} data-k3-spotlight-category={item.category}>
       <button
         type="button"
-        aria-expanded={expanded}
-        onClick={onToggle}
+        aria-expanded={opensElsewhere ? undefined : expanded}
+        onClick={handleClick}
         className="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs text-foreground/90 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       >
-        <span className={badgeClass}>{item.badge}</span>
+        <K3BadgeChip badge={item.badge} />
         <code className="min-w-0 flex-1 truncate font-mono text-2xs">{summaryLine}</code>
         {item.exitCode !== undefined && item.exitCode !== 0 ? (
           <code className="shrink-0 rounded bg-destructive/15 px-1 py-px font-mono text-3xs text-destructive">
             {`exit ${item.exitCode}`}
           </code>
         ) : null}
-        {expanded ? (
+        {action.kind === "open-file" ? (
+          <FileTextIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+        ) : action.kind === "detail-panel" ? (
+          <PanelRightOpenIcon
+            aria-hidden="true"
+            className="size-3 shrink-0 text-muted-foreground"
+          />
+        ) : expanded ? (
           <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
         ) : (
           <ChevronRightIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
         )}
       </button>
-      {expanded ? (
-        <div
-          data-k3-spotlight-detail={item.id}
-          className="ms-4 mt-1 space-y-1.5 rounded border border-border/50 bg-background/80 p-2 text-xs"
-        >
-          {item.exitCode !== undefined && (!item.projectedItem || item.exitCode === 0) ? (
-            <div className="flex items-center gap-1.5">
-              <code
-                className={cn(
-                  "rounded px-1.5 py-0.5 font-mono text-3xs font-medium",
-                  item.exitCode === 0
-                    ? "bg-success/15 text-success"
-                    : "bg-destructive/15 text-destructive",
-                )}
-              >
-                {`exit ${item.exitCode}`}
-              </code>
-            </div>
-          ) : null}
-          {item.projectedItem ? (
-            <V2ItemInspector
-              projectedItem={item.projectedItem}
-              environmentId={ctx.activeThreadEnvironmentId}
-              cwd={ctx.markdownCwd}
-              workspaceRoot={ctx.workspaceRoot}
-              source={ctx.turnItemSource}
-              onImageExpand={ctx.onImageExpand}
-              onOpenToolDiff={ctx.onOpenToolDiff}
-            />
-          ) : (
-            <K3SpotlightItemFallbackDetail item={item} />
-          )}
-        </div>
+      {!opensElsewhere && expanded ? (
+        item.category === "skill" ? (
+          <div
+            data-k3-spotlight-detail={item.id}
+            className="ms-4 mt-1 rounded border border-border/50 bg-background/80 p-2 font-mono text-2xs text-foreground/85"
+          >
+            <K3SkillDetail item={item} />
+          </div>
+        ) : (
+          <div
+            data-k3-spotlight-detail={item.id}
+            className="ms-4 mt-1 space-y-1.5 rounded border border-border/50 bg-background/80 p-2 text-xs"
+          >
+            {item.category === "url" ? (
+              <K3UrlDetail item={item} inspector={inspector} />
+            ) : (
+              <K3CommandItemDetail item={item} inspector={inspector} />
+            )}
+          </div>
+        )
       ) : null}
     </li>
   );
