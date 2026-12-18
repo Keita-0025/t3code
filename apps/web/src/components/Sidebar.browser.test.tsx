@@ -60,6 +60,7 @@ import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SidebarProvider } from "./ui/sidebar";
+import { setK3SidebarInboxEnabled } from "../k3/sidebarInbox/config";
 
 vi.mock(import("../state/olderSettledShelf"), async (original) => {
   const actual = await original();
@@ -234,6 +235,8 @@ describe("sidebar render isolation", () => {
   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads
   it("does not re-render thread rows when a quick Mod shortcut opens and focuses the terminal", async () => {
     using stack = new DisposableStack();
+    setK3SidebarInboxEnabled(false);
+    stack.defer(() => setK3SidebarInboxEnabled(true));
     const activeProject = project("active");
     const threads = Array.from({ length: 5 }, (_, index) => threadShell(activeProject.id, index));
     const routeThreadRef: ScopedThreadRef = {
@@ -469,6 +472,8 @@ describe("sidebar render isolation", () => {
     // Keep visibility subscriptions fixed while counting route-driven renders.
     using _observer = stubGlobal("IntersectionObserver", undefined);
     using stack = new DisposableStack();
+    setK3SidebarInboxEnabled(false);
+    stack.defer(() => setK3SidebarInboxEnabled(true));
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
@@ -1001,6 +1006,8 @@ describe("sidebar thread card layout", () => {
     stack.defer(() => style.remove());
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
+    setK3SidebarInboxEnabled(false);
+    stack.defer(() => setK3SidebarInboxEnabled(true));
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarRowLayout: layout });
     const shortProject = project("web");
     const longName = "a-project-name-long-enough-to-crowd-any-line-it-is-placed-on";

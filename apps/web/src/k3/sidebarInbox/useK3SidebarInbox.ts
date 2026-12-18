@@ -3,6 +3,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import * as Schema from "effect/Schema";
 import { useState } from "react";
 
+import { resolveThreadLastVisitedAt } from "../../components/Sidebar.logic";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useUiStateStore } from "../../uiStateStore";
 import { K3_SIDEBAR_INBOX_EXPANDED_KEY, useK3SidebarInboxEnabled } from "./config";
@@ -10,6 +11,7 @@ import {
   buildK3SidebarInboxModel,
   isCandidateUnreadCompletion,
   type K3InboxReadHold,
+  type K3InboxSessionView,
   type K3SidebarInboxModel,
 } from "./model";
 
@@ -31,7 +33,7 @@ export interface UseK3SidebarInboxResult<TThread extends EnvironmentThreadShell>
   readonly notifyMarkThreadUnread: (threadKey: string) => void;
 }
 
-const EMPTY_SESSION_VIEWS: ReadonlyMap<string, string> = new Map();
+const EMPTY_SESSION_VIEWS: ReadonlyMap<string, K3InboxSessionView> = new Map();
 
 function threadKeyOf(thread: Pick<EnvironmentThreadShell, "environmentId" | "id">): string {
   return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
@@ -50,7 +52,7 @@ export function useK3SidebarInbox<TThread extends EnvironmentThreadShell>(
   const localLastVisitedAtByKey = useUiStateStore((state) => state.threadLastVisitedAtById);
   const [readHold, setReadHold] = useState<K3InboxReadHold | null>(null);
   const [sessionViewedAtByKey, setSessionViewedAtByKey] =
-    useState<ReadonlyMap<string, string>>(EMPTY_SESSION_VIEWS);
+    useState<ReadonlyMap<string, K3InboxSessionView>>(EMPTY_SESSION_VIEWS);
   const [lastObservedRouteKey, setLastObservedRouteKey] = useState<string | null>(
     input.routeRowThreadKey,
   );
@@ -77,14 +79,20 @@ export function useK3SidebarInbox<TThread extends EnvironmentThreadShell>(
     ) {
       // oxlint-disable-next-line react/purity -- Captures the exact visit timestamp when switching onto an unread completion.
       const viewedAtIso = new Date().toISOString();
+      const baseVisitedAtWhenOpened =
+        resolveThreadLastVisitedAt(
+          nextThread.lastVisitedAt,
+          localLastVisitedAtByKey[nextRouteKey],
+        ) ?? null;
       setReadHold({
         threadKey: nextRouteKey,
         completedAt: nextThread.latestRun.completedAt,
         viewedAtIso,
+        baseVisitedAtWhenOpened,
       });
       setSessionViewedAtByKey((current) => {
         const next = new Map(current);
-        next.set(nextRouteKey, viewedAtIso);
+        next.set(nextRouteKey, { viewedAtIso, baseVisitedAtWhenOpened });
         return next;
       });
     } else if (readHold !== null) {

@@ -2,6 +2,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import {
   AuthOrchestrationOperateScope,
   type ContextMenuSource,
@@ -220,6 +221,7 @@ function K3InboxSnoozeButton(props: {
 
 export interface K3SidebarInboxRowProps {
   readonly item: K3InboxItem;
+  readonly isFirstDetached?: boolean;
   readonly isLastInInbox: boolean;
   readonly isBandEnd: boolean;
   readonly sortableId: string;
@@ -227,6 +229,7 @@ export interface K3SidebarInboxRowProps {
   readonly contextDrag: boolean;
   readonly settlementSupported: boolean;
   readonly snoozeSupported: boolean;
+  readonly snoozeNow: string;
   readonly dropVerb: SidebarDropVerb | null;
   readonly sweepAction: SidebarSweepAction | null;
   readonly isActive: boolean;
@@ -301,7 +304,7 @@ export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3Sideba
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
   const hasUnsentDraft = useThreadHasUnsentDraft(props.isRouteThread ? null : threadRef);
   const intentPrefetch = useThreadIntentPrefetch(threadRef);
-  const [snoozeMenuOpen, setSnoozeMenuOpen] = useState(false);
+  const [snoozeMenuOpenRaw, setSnoozeMenuOpen] = useState(false);
   const [isFileDragOver, setIsFileDragOver] = useState(false);
 
   const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -341,7 +344,10 @@ export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3Sideba
     isActive: props.isActive,
   });
 
-  const showSnoozeButton = canTriageThread && props.snoozeSupported && statusKind !== "approval";
+  const showSnoozeButton =
+    canTriageThread && props.snoozeSupported && canSnooze(thread, { now: props.snoozeNow });
+  if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
+  const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
   const showControls = props.settlementSupported || showSnoozeButton;
   const jumpHintLabel = snoozeMenuOpen ? null : props.jumpLabel;
   const isViewedMuted =
@@ -422,7 +428,9 @@ export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3Sideba
       data-k3-inbox-row="true"
       data-k3-inbox-category={item.category}
       data-k3-inbox-status={statusKind}
+      data-k3-inbox-first-detached={props.isFirstDetached ? "true" : "false"}
       data-k3-inbox-last={props.isLastInInbox ? "true" : "false"}
+      data-k3-inbox-dragging={dragging ? "true" : "false"}
       style={{
         transform: CSS.Translate.toString(effectiveTransform),
         transition: effectiveTransition,
@@ -497,7 +505,7 @@ export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3Sideba
         ) : (
           <span
             className={cn(
-              "relative ml-auto flex shrink-0 items-center justify-end",
+              "group/k3-inbox-status-slot relative ml-auto flex shrink-0 items-center justify-end",
               jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
             )}
           >
@@ -509,7 +517,7 @@ export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3Sideba
                 "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs tabular-nums transition-opacity",
                 statusClassName(statusKind),
                 showControls &&
-                  "group-hover/k3-inbox-row:opacity-0 group-focus-within/k3-inbox-row:opacity-0",
+                  "group-hover/k3-inbox-row:opacity-0 group-has-[:focus-visible]/k3-inbox-status-slot:opacity-0",
                 snoozeMenuOpen && "opacity-0",
               )}
             >
@@ -531,7 +539,7 @@ export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3Sideba
             {showControls ? (
               <span
                 className={cn(
-                  "pointer-events-none absolute right-0 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/k3-inbox-row:pointer-events-auto group-hover/k3-inbox-row:opacity-100 group-focus-within/k3-inbox-row:pointer-events-auto group-focus-within/k3-inbox-row:opacity-100",
+                  "pointer-events-none absolute right-0 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/k3-inbox-row:pointer-events-auto group-hover/k3-inbox-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
                   snoozeMenuOpen && "pointer-events-auto opacity-100",
                 )}
               >

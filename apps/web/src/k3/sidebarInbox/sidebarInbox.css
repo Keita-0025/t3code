@@ -118,9 +118,19 @@
   border-width: 0 1px !important;
   border-radius: 0 !important;
   background: var(--k3-inbox-surface) !important;
-  box-shadow: none !important;
   padding: 0 !important;
   margin: -1px 0 0 0 !important;
+}
+
+[data-k3-inbox-row="true"]:not([data-k3-inbox-dragging="true"]) {
+  box-shadow: none !important;
+}
+
+[data-k3-inbox-row="true"][data-k3-inbox-first-detached="true"] {
+  border-top-width: 1px !important;
+  border-radius: 10px 10px 0 0 !important;
+  margin-top: 4px !important;
+  overflow: hidden;
 }
 
 [data-k3-inbox-row="true"][data-k3-inbox-last="true"] {
@@ -128,6 +138,10 @@
   border-radius: 0 0 10px 10px !important;
   margin-bottom: 10px !important;
   overflow: hidden;
+}
+
+[data-k3-inbox-row="true"][data-k3-inbox-first-detached="true"][data-k3-inbox-last="true"] {
+  border-radius: 10px !important;
 }
 
 [data-k3-inbox-part="row-surface"] {

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-export const K3_SIDEBAR_INBOX_ENABLED_KEY = "k3:sidebar-inbox:enabled";
+const K3_SIDEBAR_INBOX_ENABLED_KEY = "k3:sidebar-inbox:enabled";
 export const K3_SIDEBAR_INBOX_EXPANDED_KEY = "k3:sidebar-inbox:expanded";
 const K3_SIDEBAR_INBOX_TOGGLE_EVENT = "k3:sidebar-inbox:enabled-change";
 
@@ -10,7 +10,7 @@ declare global {
   }
 }
 
-export function isK3SidebarInboxEnabled(): boolean {
+function isK3SidebarInboxEnabled(): boolean {
   if (typeof window === "undefined") return true;
   if (window.__K3_DISABLE_SIDEBAR_INBOX__ === true) return false;
   try {

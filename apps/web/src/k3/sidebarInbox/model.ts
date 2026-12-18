@@ -28,10 +28,16 @@ export type K3InboxStatusKind =
   | "offline"
   | "woke";
 
+export interface K3InboxSessionView {
+  readonly viewedAtIso: string;
+  readonly baseVisitedAtWhenOpened: string | null;
+}
+
 export interface K3InboxReadHold {
   readonly threadKey: string;
   readonly completedAt: string;
   readonly viewedAtIso: string;
+  readonly baseVisitedAtWhenOpened: string | null;
 }
 
 export interface K3InboxItem<TThread extends EnvironmentThreadShell = EnvironmentThreadShell> {
@@ -80,7 +86,7 @@ export interface BuildK3SidebarInboxModelInput<
   /** All shells (including subagents/side chats) used only to read explicit child wait timestamps. */
   readonly allThreads?: readonly EnvironmentThreadShell[] | undefined;
   readonly localLastVisitedAtByKey: Readonly<Record<string, string | undefined>>;
-  readonly sessionViewedAtByKey?: ReadonlyMap<string, string> | undefined;
+  readonly sessionViewedAtByKey?: ReadonlyMap<string, K3InboxSessionView> | undefined;
   readonly readHold?: K3InboxReadHold | null | undefined;
   readonly routeRowThreadKey?: string | null | undefined;
   readonly snoozeNow: string;
@@ -119,31 +125,51 @@ function isExplicitlyMarkedUnread(
   return completedAtMs !== null && visitedAtMs !== null && visitedAtMs === completedAtMs - 1;
 }
 
+function isStalePreOpenMarkUnread(
+  baseVisitedAt: string | undefined,
+  openedAtBaseVisitedAt: string | null | undefined,
+): boolean {
+  return (
+    baseVisitedAt !== undefined &&
+    openedAtBaseVisitedAt != null &&
+    baseVisitedAt === openedAtBaseVisitedAt
+  );
+}
+
 function resolveEffectiveLastVisitedAt(input: {
   readonly thread: EnvironmentThreadShell;
   readonly threadKey: string;
   readonly localLastVisitedAt: string | undefined;
-  readonly sessionViewedAt: string | undefined;
-}): { readonly iso: string | null; readonly ms: number | null } {
+  readonly sessionView: K3InboxSessionView | undefined;
+}): {
+  readonly iso: string | null;
+  readonly ms: number | null;
+  readonly newlyMarkedUnread: boolean;
+} {
   const baseVisited = resolveThreadLastVisitedAt(
     input.thread.lastVisitedAt,
     input.localLastVisitedAt,
   );
   const baseMs = parseIsoMs(baseVisited);
-  if (isExplicitlyMarkedUnread(input.thread, baseVisited)) {
-    return { iso: baseVisited ?? null, ms: baseMs };
+  const markedUnread = isExplicitlyMarkedUnread(input.thread, baseVisited);
+  if (
+    markedUnread &&
+    !isStalePreOpenMarkUnread(baseVisited, input.sessionView?.baseVisitedAtWhenOpened)
+  ) {
+    return { iso: baseVisited ?? null, ms: baseMs, newlyMarkedUnread: true };
   }
-  const sessionMs = parseIsoMs(input.sessionViewedAt);
+  const sessionMs = parseIsoMs(input.sessionView?.viewedAtIso);
   const completedAtMs = parseIsoMs(input.thread.latestRun?.completedAt);
-  // Session view bridges visit-RPC latency, but never hides a newer completion.
+  // Session view bridges visit-RPC latency (including after opening a marked-unread thread),
+  // but never hides a newer completion.
   if (
     sessionMs !== null &&
     (completedAtMs === null || sessionMs >= completedAtMs) &&
     (baseMs === null || sessionMs > baseMs)
   ) {
-    return { iso: input.sessionViewedAt ?? null, ms: sessionMs };
+    return { iso: input.sessionView?.viewedAtIso ?? null, ms: sessionMs, newlyMarkedUnread: false };
   }
-  return { iso: baseVisited ?? null, ms: baseMs };
+  return { iso: baseVisited ?? null, ms: baseMs, newlyMarkedUnread: false };
 }
 
 /** Collects earliest explicit wait-start timestamps rolled up from child subagents/side chats. */
@@ -170,6 +196,7 @@ function buildChildWaitTimestamps(allThreads: readonly EnvironmentThreadShell[] 
   };
 
   for (const thread of allThreads) {
+    if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
     const parentId = thread.lineage.parentThreadId;
     if (parentId === null) continue;
     if (thread.lineage.relationshipToParent !== "subagent" && thread.lineage.sideChat !== true) {
@@ -191,11 +218,11 @@ function buildChildWaitTimestamps(allThreads: readonly EnvironmentThreadShell[] 
     }
     if (approvalMs === null && inputMs === null) continue;
 
-    let cursorParentId: string | null = parentId;
+    let cursorParentId: typeof thread.lineage.parentThreadId = parentId;
     const seen = new Set<string>([thread.id]);
     while (cursorParentId !== null && !seen.has(cursorParentId)) {
       seen.add(cursorParentId);
-      const parentKey = `${thread.environmentId}:${cursorParentId}`;
+      const parentKey = scopedThreadKey(scopeThreadRef(thread.environmentId, cursorParentId));
       if (approvalMs !== null) recordEarliest(approvalMsByParentKey, parentKey, approvalMs);
       if (inputMs !== null) recordEarliest(inputMsByParentKey, parentKey, inputMs);
       const parent = byKey.get(parentKey);
@@ -293,7 +320,12 @@ function isReadHoldActive(
   if (thread.latestRun?.status !== "completed") return false;
   if (thread.latestRun.completedAt !== readHold.completedAt) return false;
   if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return false;
-  if (isExplicitlyMarkedUnread(thread, baseLastVisitedAt)) return false;
+  if (
+    isExplicitlyMarkedUnread(thread, baseLastVisitedAt) &&
+    !isStalePreOpenMarkUnread(baseLastVisitedAt, readHold.baseVisitedAtWhenOpened)
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -373,7 +405,7 @@ export function buildK3SidebarInboxModel<TThread extends EnvironmentThreadShell>
       thread,
       threadKey,
       localLastVisitedAt: input.localLastVisitedAtByKey[threadKey],
-      sessionViewedAt: input.sessionViewedAtByKey?.get(threadKey),
+      sessionView: input.sessionViewedAtByKey?.get(threadKey),
     });
 
     const listStatus = resolveThreadListRowStatus({
@@ -388,7 +420,16 @@ export function buildK3SidebarInboxModel<TThread extends EnvironmentThreadShell>
     let waitStartedAtMs: number | null = null;
     let isDeferredDemotion = false;
     let effectiveLastVisitedAt = effectiveVisit.iso;
-    let viewedAtMs = effectiveVisit.ms ?? thread.opens?.openedAt ?? null;
+    const openedAtMs =
+      !effectiveVisit.newlyMarkedUnread &&
+      thread.opens?.openedAt != null &&
+      Number.isFinite(thread.opens.openedAt)
+        ? thread.opens.openedAt
+        : null;
+    let viewedAtMs =
+      effectiveVisit.ms !== null && openedAtMs !== null
+        ? Math.max(effectiveVisit.ms, openedAtMs)
+        : (effectiveVisit.ms ?? openedAtMs);
 
     if (listStatus === "approval") {
       category = "approval";
@@ -573,13 +614,13 @@ export function resolveK3InboxStatusText(
 export function isCandidateUnreadCompletion(
   thread: EnvironmentThreadShell,
   localLastVisitedAt: string | undefined,
-  sessionViewedAt: string | undefined,
+  sessionView: K3InboxSessionView | undefined,
 ): boolean {
   const effectiveVisit = resolveEffectiveLastVisitedAt({
     thread,
     threadKey: threadKeyOf(thread),
     localLastVisitedAt,
-    sessionViewedAt,
+    sessionView,
   });
   const listStatus = resolveThreadListRowStatus({
     ...thread,

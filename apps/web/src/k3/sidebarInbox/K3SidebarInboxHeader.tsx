@@ -6,15 +6,16 @@ import type { K3InboxCounts } from "./model";
 export interface K3SidebarInboxHeaderProps {
   readonly counts: K3InboxCounts;
   readonly expanded: boolean;
+  readonly hasBodyRows?: boolean;
   readonly onToggle: () => void;
 }
 
 export const K3_SIDEBAR_INBOX_HEADER_ROW_ID = "k3:inbox-header";
 
 export function K3SidebarInboxHeader(props: K3SidebarInboxHeaderProps) {
-  const { counts, expanded, onToggle } = props;
+  const { counts, expanded, hasBodyRows = true, onToggle } = props;
   const showEmptyFooter = expanded && counts.total === 0;
-  const closedVisual = !expanded;
+  const closedVisual = !expanded || !hasBodyRows;
 
   return (
     <li

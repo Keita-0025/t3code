@@ -3759,13 +3759,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   {(() => {
                     const inboxModel =
                       k3Inbox.enabled && projectFolders === null ? k3Inbox.model : null;
+                    let hasGroupedInboxItems = false;
+                    let firstInboxRowKey: string | null = null;
                     let lastInboxRowKey: string | null = null;
                     let bandEndRowKey: string | null = null;
                     if (inboxModel !== null) {
                       let lastAttentionKey: string | null = null;
                       let hasFollowingNonBand = false;
                       for (const entry of inboxModel.items) {
-                        if (outlines.has(entry.threadKey)) continue;
+                        if (outlines.has(entry.threadKey)) {
+                          hasGroupedInboxItems = true;
+                          continue;
+                        }
+                        if (firstInboxRowKey === null) {
+                          firstInboxRowKey = entry.threadKey;
+                        }
                         lastInboxRowKey = entry.threadKey;
                         if (entry.isAttentionBand) {
                           lastAttentionKey = entry.threadKey;
@@ -3801,6 +3809,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             <K3SidebarInboxRow
                               key={threadKey}
                               item={inboxItem}
+                              isFirstDetached={
+                                hasGroupedInboxItems && threadKey === firstInboxRowKey
+                              }
                               isLastInInbox={threadKey === lastInboxRowKey}
                               isBandEnd={threadKey === bandEndRowKey}
                               sortableId={threadKey}
@@ -3812,6 +3823,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               }
                               settlementSupported={serverConfigs.has(thread.environmentId)}
                               snoozeSupported={serverConfigs.has(thread.environmentId)}
+                              snoozeNow={snoozeNow}
                               dropVerb={
                                 dragState?.activeKey === threadKey
                                   ? resolveSidebarDropVerb(
@@ -4161,11 +4173,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           break;
                         case "active-placeholder":
                           if (inboxModel !== null) {
+                            const showEmptyRow =
+                              k3Inbox.expanded && inboxModel.counts.total === 0 && from === null;
                             items.push(
                               <K3SidebarInboxHeader
                                 key="k3-sidebar-inbox-header"
                                 counts={inboxModel.counts}
                                 expanded={k3Inbox.expanded}
+                                hasBodyRows={
+                                  !hasGroupedInboxItems &&
+                                  k3Inbox.expanded &&
+                                  (lastInboxRowKey !== null || showEmptyRow)
+                                }
                                 onToggle={k3Inbox.toggleExpanded}
                               />,
                             );
@@ -4189,7 +4208,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           if (
                             inboxModel !== null &&
                             k3Inbox.expanded &&
-                            inboxModel.counts.total === 0
+                            inboxModel.counts.total === 0 &&
+                            from === null
                           ) {
                             items.push(<K3SidebarInboxEmptyRow key="k3-sidebar-inbox-empty" />);
                           }

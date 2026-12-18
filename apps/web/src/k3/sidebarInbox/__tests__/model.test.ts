@@ -321,12 +321,17 @@ describe("K3 sidebar inbox model", () => {
       threadKey: keyA,
       completedAt: "2026-12-18T11:30:00.000Z",
       viewedAtIso: "2026-12-18T11:59:00.000Z",
+      baseVisitedAtWhenOpened: "2026-12-18T10:00:00.000Z",
+    };
+    const sessionViewA = {
+      viewedAtIso: hold.viewedAtIso,
+      baseVisitedAtWhenOpened: hold.baseVisitedAtWhenOpened,
     };
 
     const whileViewingA = buildK3SidebarInboxModel({
       activeThreads: [viewed, reportB, reportA],
       localLastVisitedAtByKey: {},
-      sessionViewedAtByKey: new Map([[keyA, hold.viewedAtIso]]),
+      sessionViewedAtByKey: new Map([[keyA, sessionViewA]]),
       readHold: hold,
       routeRowThreadKey: keyA,
       snoozeNow: NOW,
@@ -346,7 +351,7 @@ describe("K3 sidebar inbox model", () => {
     const afterLeavingA = buildK3SidebarInboxModel({
       activeThreads: [viewed, reportB, reportA],
       localLastVisitedAtByKey: {},
-      sessionViewedAtByKey: new Map([[keyA, hold.viewedAtIso]]),
+      sessionViewedAtByKey: new Map([[keyA, sessionViewA]]),
       readHold: null,
       routeRowThreadKey: keyOf(viewed),
       snoozeNow: NOW,
@@ -359,22 +364,56 @@ describe("K3 sidebar inbox model", () => {
     expect(afterLeavingA.counts.unreadReport).toBe(1);
 
     // Mark unread rewinds lastVisitedAt to completedAt - 1ms and restores unread report immediately.
+    const markedUnreadAt = "2026-12-18T11:29:59.999Z";
     const markedUnreadA = makeShell("report-a", {
       latestRunId: RunId.make("run-a"),
       status: "completed",
       latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:30:00.000Z"),
-      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:29:59.999Z"),
+      lastVisitedAt: DateTime.makeUnsafe(markedUnreadAt),
     });
     const afterMarkUnread = buildK3SidebarInboxModel({
       activeThreads: [viewed, reportB, markedUnreadA],
       localLastVisitedAtByKey: {},
-      sessionViewedAtByKey: new Map([[keyA, hold.viewedAtIso]]),
+      sessionViewedAtByKey: new Map([[keyA, sessionViewA]]),
       readHold: hold,
       routeRowThreadKey: keyA,
       snoozeNow: NOW,
     });
     expect(afterMarkUnread.itemByKey.get(keyA)?.category).toBe("unread_report");
     expect(afterMarkUnread.counts.unreadReport).toBe(2);
+
+    // Re-opening a thread that was already marked unread (completedAt - 1ms) clears dot/count immediately
+    // and holds position even before the server visit RPC updates lastVisitedAt.
+    const reopenedHold = {
+      threadKey: keyA,
+      completedAt: "2026-12-18T11:30:00.000Z",
+      viewedAtIso: "2026-12-18T11:59:30.000Z",
+      baseVisitedAtWhenOpened: markedUnreadAt,
+    };
+    const reopenedMarkedUnread = buildK3SidebarInboxModel({
+      activeThreads: [viewed, reportB, markedUnreadA],
+      localLastVisitedAtByKey: {},
+      sessionViewedAtByKey: new Map([
+        [
+          keyA,
+          {
+            viewedAtIso: reopenedHold.viewedAtIso,
+            baseVisitedAtWhenOpened: markedUnreadAt,
+          },
+        ],
+      ]),
+      readHold: reopenedHold,
+      routeRowThreadKey: keyA,
+      snoozeNow: NOW,
+    });
+    expect(reopenedMarkedUnread.items.map((item) => item.thread.id)).toEqual([
+      "report-a",
+      "report-b",
+      "viewed-c",
+    ]);
+    expect(reopenedMarkedUnread.itemByKey.get(keyA)?.category).toBe("viewed");
+    expect(reopenedMarkedUnread.itemByKey.get(keyA)?.isDeferredDemotion).toBe(true);
+    expect(reopenedMarkedUnread.counts.unreadReport).toBe(1);
   });
 
   it("reuses local visit timestamps when server lastVisitedAt is undefined and respects server override otherwise", () => {
@@ -461,5 +500,96 @@ describe("K3 sidebar inbox model", () => {
     expect(model.items[100]?.thread.id).toBe("t-1");
     expect(model.items[200]?.thread.id).toBe("t-992");
     expect(model.items[300]?.thread.id).toBe("t-999");
+  });
+
+  it("re-classifies re-runs as unread reports, promotes new requests immediately, and keeps approval/decision active when visited", () => {
+    const previouslyViewed = makeShell("rerun-thread", {
+      latestRunId: RunId.make("run-2"),
+      status: "completed",
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:50:00.000Z"),
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:10:00.000Z"),
+    });
+    const rerunKey = keyOf(previouslyViewed);
+
+    // Earlier session visit timestamp must never hide a newer run completion.
+    const afterRerun = buildK3SidebarInboxModel({
+      activeThreads: [previouslyViewed],
+      localLastVisitedAtByKey: { [rerunKey]: "2026-12-18T11:20:00.000Z" },
+      sessionViewedAtByKey: new Map([
+        [
+          rerunKey,
+          {
+            viewedAtIso: "2026-12-18T11:30:00.000Z",
+            baseVisitedAtWhenOpened: "2026-12-18T11:10:00.000Z",
+          },
+        ],
+      ]),
+      snoozeNow: NOW,
+    });
+    expect(afterRerun.itemByKey.get(rerunKey)?.category).toBe("unread_report");
+    expect(afterRerun.counts.unreadReport).toBe(1);
+
+    // Opening / visiting an approval or decision thread does NOT clear its pending category.
+    const visitedApproval = makeShell("visited-approval", {
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("req-open-a"),
+        kind: "command",
+        createdAt: DateTime.makeUnsafe("2026-12-18T11:05:00.000Z"),
+      },
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:59:00.000Z"),
+    });
+    const visitedPlanDecision = makeShell("visited-plan", {
+      interactionMode: "plan",
+      latestRunId: RunId.make("run-plan"),
+      status: "completed",
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:15:00.000Z"),
+      hasActionableProposedPlan: true,
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:59:00.000Z"),
+    });
+    // A thread with an active readHold that receives a new user_input request promotes immediately.
+    const heldPromotedToInput = makeShell("held-to-input", {
+      latestRunId: RunId.make("run-hold"),
+      status: "completed",
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:30:00.000Z"),
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("req-new-input"),
+        kind: "user_input",
+        createdAt: DateTime.makeUnsafe("2026-12-18T11:40:00.000Z"),
+      },
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:31:00.000Z"),
+    });
+    const heldKey = keyOf(heldPromotedToInput);
+
+    const promoted = buildK3SidebarInboxModel({
+      activeThreads: [heldPromotedToInput, visitedPlanDecision, visitedApproval],
+      localLastVisitedAtByKey: {
+        [keyOf(visitedApproval)]: "2026-12-18T11:59:30.000Z",
+        [keyOf(visitedPlanDecision)]: "2026-12-18T11:59:30.000Z",
+      },
+      readHold: {
+        threadKey: heldKey,
+        completedAt: "2026-12-18T11:30:00.000Z",
+        viewedAtIso: "2026-12-18T11:31:00.000Z",
+        baseVisitedAtWhenOpened: "2026-12-18T10:00:00.000Z",
+      },
+      routeRowThreadKey: heldKey,
+      snoozeNow: NOW,
+    });
+
+    expect(promoted.items.map((item) => item.thread.id)).toEqual([
+      "visited-approval",
+      "visited-plan",
+      "held-to-input",
+    ]);
+    expect(promoted.counts).toEqual({
+      total: 3,
+      approval: 1,
+      decisionOnly: 2,
+      decision: 3,
+      unreadReport: 0,
+      viewed: 0,
+    });
+    expect(promoted.itemByKey.get(heldKey)?.category).toBe("decision");
+    expect(promoted.itemByKey.get(heldKey)?.isDeferredDemotion).toBe(false);
   });
 });

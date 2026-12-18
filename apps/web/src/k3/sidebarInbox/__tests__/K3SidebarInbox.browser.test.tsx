@@ -233,6 +233,7 @@ function InboxHarness(props: {
                           contextDrag={false}
                           settlementSupported
                           snoozeSupported
+                          snoozeNow={NOW}
                           dropVerb={null}
                           sweepAction={null}
                           isActive={routeKey === item.threadKey}
@@ -356,6 +357,13 @@ describe("K3 sidebar inbox browser behavior", () => {
     expect(rows[1]!.dataset.k3InboxBandEnd).toBe("true");
     expect(rows[2]!.dataset.k3InboxBand).toBe("false");
     expect(rows[2]!.querySelector('[data-testid="k3-sidebar-inbox-unread-dot"]')).not.toBeNull();
+
+    // Focusing a row via keyboard keeps its right-side Japanese status visible (only hover or focusing action buttons swaps in controls)
+    rows[0]!.focus();
+    const focusedStatus = rows[0]!.querySelector<HTMLElement>(
+      '[data-testid="k3-sidebar-inbox-row-status"]',
+    )!;
+    expect(getComputedStyle(focusedStatus).opacity).toBe("1");
 
     // Opening approval does not clear approval status or decision count
     await userEvent.click(page.elementLocator(rows[0]!));
