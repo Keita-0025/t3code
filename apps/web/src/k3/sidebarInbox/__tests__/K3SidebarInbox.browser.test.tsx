@@ -225,7 +225,13 @@ function InboxHarness(props: {
                     ? model.items.map((item) => (
                         <K3SidebarInboxRow
                           key={item.threadKey}
-                          item={item}
+                          thread={item.thread}
+                          threadKey={item.threadKey}
+                          category={item.category}
+                          statusKind={item.statusKind}
+                          isAttentionBand={item.isAttentionBand}
+                          viewedAtMs={item.viewedAtMs}
+                          canSnoozeRow={item.canSnoozeRow}
                           isLastInInbox={item.threadKey === lastKey}
                           isBandEnd={item.threadKey === bandEndKey}
                           sortableId={item.threadKey}
@@ -233,7 +239,6 @@ function InboxHarness(props: {
                           contextDrag={false}
                           settlementSupported
                           snoozeSupported
-                          snoozeNow={NOW}
                           dropVerb={null}
                           sweepAction={null}
                           isActive={routeKey === item.threadKey}
@@ -492,5 +497,112 @@ describe("K3 sidebar inbox browser behavior", () => {
     await expect
       .element(screen.getByTestId("k3-sidebar-inbox-empty"))
       .toHaveTextContent("受信箱は空です");
+  });
+
+  it("updates viewed order on revisit, clears stale mark-unread suppression after visit sync, and holds direct-link/late-arrival unread reports", async () => {
+    using _env = setupEnvironment();
+    const olderViewed = makeShell("t-old-viewed", "古い閲覧済み", {
+      latestRunId: RunId.make("run-old"),
+      status: "completed",
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T09:30:00.000Z"),
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
+    });
+    const newerViewed = makeShell("t-new-viewed", "新しい閲覧済み", {
+      latestRunId: RunId.make("run-new"),
+      status: "completed",
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T09:40:00.000Z"),
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:30:00.000Z"),
+    });
+    const report = makeShell("t-reread", "再未読テスト", {
+      latestRunId: RunId.make("run-reread"),
+      status: "completed",
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:40:00.000Z"),
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
+    });
+    const reportKey = keyOf(report);
+    const olderKey = keyOf(olderViewed);
+    const newerKey = keyOf(newerViewed);
+
+    // Direct-link / late-arrival: mount with route already on report before report shell arrives
+    await using screen = await render(
+      <InboxHarness activeThreads={[olderViewed, newerViewed]} initialRouteKey={reportKey} />,
+    );
+    // Before report arrives, viewed order is newerViewed -> olderViewed
+    const initialRows = Array.from(
+      screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]'),
+    );
+    expect(initialRows.map((el) => el.dataset.sidebarRow)).toEqual([newerKey, olderKey]);
+
+    // Late-arriving unread report matching current route establishes readHold immediately
+    await screen.rerender(
+      <InboxHarness
+        activeThreads={[olderViewed, newerViewed, report]}
+        initialRouteKey={reportKey}
+      />,
+    );
+    expect(
+      screen.container.querySelector('[data-testid="k3-sidebar-inbox-report-count"]'),
+    ).toBeNull();
+    const afterLateArrival = Array.from(
+      screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]'),
+    );
+    // Held in the report slot (index 0) while active on route, without unread dot
+    expect(afterLateArrival[0]!.dataset.sidebarRow).toBe(reportKey);
+    expect(
+      afterLateArrival[0]!.querySelector('[data-testid="k3-sidebar-inbox-unread-dot"]'),
+    ).toBeNull();
+
+    // Finding ①: clicking olderViewed moves away from report (releasing hold) AND promotes olderViewed after revisit dwell
+    const olderRow = screen.container.querySelector<HTMLElement>(
+      `[data-sidebar-row="${olderKey}"]`,
+    )!;
+    await userEvent.click(page.elementLocator(olderRow));
+    await expect.element(screen.getByTestId("harness-route")).toHaveTextContent(olderKey);
+    await expect
+      .poll(
+        () =>
+          screen.container
+            .querySelector<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]')
+            ?.getAttribute("data-sidebar-row"),
+        { timeout: 3500 },
+      )
+      .toBe(olderKey);
+
+    // Finding ③: visit sync advances report.lastVisitedAt, then a second mark-unread (completedAt - 1ms)
+    // from chat header or another device must restore unread_report rather than being suppressed
+    const syncedReport = makeShell("t-reread", "再未読テスト", {
+      latestRunId: RunId.make("run-reread"),
+      status: "completed",
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:40:00.000Z"),
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:45:00.000Z"),
+    });
+    await screen.rerender(
+      <InboxHarness
+        activeThreads={[olderViewed, newerViewed, syncedReport]}
+        initialRouteKey={reportKey}
+      />,
+    );
+    const markedUnreadAgain = makeShell("t-reread", "再未読テスト", {
+      latestRunId: RunId.make("run-reread"),
+      status: "completed",
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:40:00.000Z"),
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:39:59.999Z"),
+    });
+    await screen.rerender(
+      <InboxHarness
+        activeThreads={[olderViewed, newerViewed, markedUnreadAgain]}
+        initialRouteKey={reportKey}
+      />,
+    );
+    await expect
+      .element(screen.getByTestId("k3-sidebar-inbox-report-count"))
+      .toHaveTextContent("報告1");
+    const afterReUnread = Array.from(
+      screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]'),
+    );
+    expect(afterReUnread[0]!.dataset.sidebarRow).toBe(reportKey);
+    expect(
+      afterReUnread[0]!.querySelector('[data-testid="k3-sidebar-inbox-unread-dot"]'),
+    ).not.toBeNull();
   });
 });

@@ -592,4 +592,41 @@ describe("K3 sidebar inbox model", () => {
     expect(promoted.itemByKey.get(heldKey)?.category).toBe("decision");
     expect(promoted.itemByKey.get(heldKey)?.isDeferredDemotion).toBe(false);
   });
+
+  it("prioritizes Woke over pre-wake unread completion while surfacing newer post-wake completions as unread reports", () => {
+    const preWakeUnread = makeShell("woke-pre", {
+      latestRunId: RunId.make("run-pre"),
+      status: "completed",
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T10:30:00.000Z"),
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
+      snoozedAt: DateTime.makeUnsafe("2026-12-18T10:40:00.000Z"),
+      snoozedUntil: DateTime.makeUnsafe("2026-12-18T11:30:00.000Z"),
+    });
+    const postWakeUnread = makeShell("woke-post", {
+      latestRunId: RunId.make("run-post"),
+      status: "completed",
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:45:00.000Z"),
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
+      snoozedAt: DateTime.makeUnsafe("2026-12-18T10:40:00.000Z"),
+      snoozedUntil: DateTime.makeUnsafe("2026-12-18T11:30:00.000Z"),
+    });
+
+    const model = buildK3SidebarInboxModel({
+      activeThreads: [preWakeUnread, postWakeUnread],
+      localLastVisitedAtByKey: {},
+      snoozeNow: NOW,
+    });
+
+    const preItem = model.itemByKey.get(keyOf(preWakeUnread))!;
+    const postItem = model.itemByKey.get(keyOf(postWakeUnread))!;
+    expect(preItem.category).toBe("viewed");
+    expect(preItem.statusKind).toBe("woke");
+    expect(resolveK3InboxStatusText(preItem, Date.parse(NOW))).toBe("再通知");
+    expect(postItem.category).toBe("unread_report");
+    expect(postItem.statusKind).toBe("unread_report");
+    expect(model.counts.unreadReport).toBe(1);
+    expect(model.counts.viewed).toBe(1);
+    expect(preItem.canSnoozeRow).toBe(true);
+    expect(postItem.canSnoozeRow).toBe(true);
+  });
 });

@@ -2,7 +2,6 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import {
   AuthOrchestrationOperateScope,
   type ContextMenuSource,
@@ -71,7 +70,12 @@ import {
 } from "../../components/ui/menu";
 import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
 import { K3_SIDEBAR_INBOX_HEADER_ROW_ID } from "./K3SidebarInboxHeader";
-import { formatK3InboxViewedLabel, resolveK3InboxStatusText, type K3InboxItem } from "./model";
+import {
+  formatK3InboxViewedLabel,
+  resolveK3InboxStatusText,
+  type K3InboxCategory,
+  type K3InboxStatusKind,
+} from "./model";
 
 const DROP_VERB_LABELS: Record<SidebarDropVerb, ReactNode> = {
   pin: (
@@ -220,8 +224,13 @@ function K3InboxSnoozeButton(props: {
 }
 
 export interface K3SidebarInboxRowProps {
-  readonly item: K3InboxItem;
-  readonly isFirstDetached?: boolean;
+  readonly thread: EnvironmentThreadShell;
+  readonly threadKey: string;
+  readonly category: K3InboxCategory;
+  readonly statusKind: K3InboxStatusKind;
+  readonly isAttentionBand: boolean;
+  readonly viewedAtMs: number | null;
+  readonly canSnoozeRow: boolean;
   readonly isLastInInbox: boolean;
   readonly isBandEnd: boolean;
   readonly sortableId: string;
@@ -229,7 +238,6 @@ export interface K3SidebarInboxRowProps {
   readonly contextDrag: boolean;
   readonly settlementSupported: boolean;
   readonly snoozeSupported: boolean;
-  readonly snoozeNow: string;
   readonly dropVerb: SidebarDropVerb | null;
   readonly sweepAction: SidebarSweepAction | null;
   readonly isActive: boolean;
@@ -266,13 +274,14 @@ export interface K3SidebarInboxRowProps {
   readonly onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
 }
 
-function statusTone(statusKind: K3InboxItem["statusKind"]): "decision" | "report" | undefined {
+function statusTone(statusKind: K3InboxStatusKind): "decision" | "report" | "muted" | undefined {
   if (statusKind === "approval" || statusKind === "decision") return "decision";
   if (statusKind === "unread_report") return "report";
+  if (statusKind === "viewed" || statusKind === "waiting") return "muted";
   return undefined;
 }
 
-function statusClassName(statusKind: K3InboxItem["statusKind"]): string {
+function statusClassName(statusKind: K3InboxStatusKind): string {
   switch (statusKind) {
     case "approval":
     case "decision":
@@ -291,12 +300,70 @@ function statusClassName(statusKind: K3InboxItem["statusKind"]): string {
   }
 }
 
+type K3SortableRowProps = {
+  readonly listeners: ReturnType<typeof useSortable>["listeners"];
+  readonly setNodeRef: ReturnType<typeof useSortable>["setNodeRef"];
+  readonly effectiveTransform: ReturnType<typeof useSortable>["transform"];
+  readonly effectiveTransition: ReturnType<typeof useSortable>["transition"];
+  readonly dragging: boolean;
+};
+
+type K3SidebarInboxRowContentProps = Omit<
+  K3SidebarInboxRowProps,
+  "sortableId" | "sortableDisabled" | "contextDrag"
+> &
+  K3SortableRowProps;
+
 export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3SidebarInboxRowProps) {
-  const { item } = props;
-  const { thread, threadKey, statusKind } = item;
+  const { sortableId, sortableDisabled, contextDrag, ...contentProps } = props;
+  const canOperateThread = useEnvironmentScope(
+    contentProps.thread.environmentId,
+    AuthOrchestrationOperateScope,
+  );
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: sortableId,
+    disabled:
+      sortableDisabled || !canOperateThread
+        ? SIDEBAR_SORTABLE_DRAG_DISABLED
+        : SIDEBAR_SORTABLE_DRAG_ENABLED,
+    animateLayoutChanges: animateSidebarLayoutChanges,
+  });
+
+  const dragging = isDragging && !contextDrag;
+  const effectiveTransform =
+    contextDrag || !transform || (transform.x === 0 && transform.y === 0) ? null : transform;
+  const effectiveTransition = contextDrag && isDragging ? "transform 150ms ease-out" : transition;
+
+  return (
+    <K3SidebarInboxRowContent
+      {...contentProps}
+      listeners={listeners}
+      setNodeRef={setNodeRef}
+      effectiveTransform={effectiveTransform}
+      effectiveTransition={effectiveTransition}
+      dragging={dragging}
+    />
+  );
+});
+
+const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
+  props: K3SidebarInboxRowContentProps,
+) {
+  const {
+    thread,
+    threadKey,
+    category,
+    statusKind,
+    isAttentionBand,
+    viewedAtMs,
+    listeners,
+    setNodeRef,
+    effectiveTransform,
+    effectiveTransition,
+    dragging,
+  } = props;
   const gt = useGT();
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
-  const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const canTriageThread = !useEnvironmentScopeDenied(
     thread.environmentId,
     AuthOrchestrationOperateScope,
@@ -305,22 +372,8 @@ export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3Sideba
   const hasUnsentDraft = useThreadHasUnsentDraft(props.isRouteThread ? null : threadRef);
   const intentPrefetch = useThreadIntentPrefetch(threadRef);
   const [snoozeMenuOpenRaw, setSnoozeMenuOpen] = useState(false);
+  const [controlsMounted, setControlsMounted] = useState(false);
   const [isFileDragOver, setIsFileDragOver] = useState(false);
-
-  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: props.sortableId,
-    disabled:
-      props.sortableDisabled || !canOperateThread
-        ? SIDEBAR_SORTABLE_DRAG_DISABLED
-        : SIDEBAR_SORTABLE_DRAG_ENABLED,
-    animateLayoutChanges: animateSidebarLayoutChanges,
-  });
-
-  const dragging = isDragging && !props.contextDrag;
-  const effectiveTransform =
-    props.contextDrag || (transform?.y === 0 && transform.scaleY === 1) ? null : transform;
-  const effectiveTransition =
-    props.contextDrag && isDragging ? "transform 150ms ease-out" : transition;
 
   const { revealRef } = props;
   const rowRef = (node: HTMLElement | null) =>
@@ -335,7 +388,7 @@ export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3Sideba
     : null;
 
   const staticStatusLabel =
-    statusKind === "viewed" ? "閲覧済み" : resolveK3InboxStatusText(item, 0);
+    statusKind === "viewed" ? "閲覧済み" : resolveK3InboxStatusText({ statusKind, viewedAtMs }, 0);
 
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
@@ -344,8 +397,7 @@ export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3Sideba
     isActive: props.isActive,
   });
 
-  const showSnoozeButton =
-    canTriageThread && props.snoozeSupported && canSnooze(thread, { now: props.snoozeNow });
+  const showSnoozeButton = canTriageThread && props.snoozeSupported && props.canSnoozeRow;
   if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
   const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
   const showControls = props.settlementSupported || showSnoozeButton;
@@ -426,9 +478,8 @@ export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3Sideba
       data-thread-item={threadKey}
       data-sidebar-section="active"
       data-k3-inbox-row="true"
-      data-k3-inbox-category={item.category}
+      data-k3-inbox-category={category}
       data-k3-inbox-status={statusKind}
-      data-k3-inbox-first-detached={props.isFirstDetached ? "true" : "false"}
       data-k3-inbox-last={props.isLastInInbox ? "true" : "false"}
       data-k3-inbox-dragging={dragging ? "true" : "false"}
       style={{
@@ -451,7 +502,7 @@ export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3Sideba
         data-sidebar-parent={K3_SIDEBAR_INBOX_HEADER_ROW_ID}
         data-testid="k3-sidebar-inbox-row"
         data-k3-inbox-part="row-surface"
-        data-k3-inbox-band={item.isAttentionBand ? "true" : "false"}
+        data-k3-inbox-band={isAttentionBand ? "true" : "false"}
         data-k3-inbox-band-end={props.isBandEnd ? "true" : "false"}
         data-k3-inbox-active={props.isActive ? "true" : "false"}
         data-k3-inbox-selected={isSelected || props.sweepAction !== null ? "true" : "false"}
@@ -460,7 +511,13 @@ export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3Sideba
         aria-current={accessibility.current}
         className="group/k3-inbox-row"
         onClick={handleClick}
-        onPointerEnter={intentPrefetch.onPointerEnter}
+        onPointerEnter={(event) => {
+          if (showControls && !controlsMounted) setControlsMounted(true);
+          intentPrefetch.onPointerEnter(event);
+        }}
+        onFocus={() => {
+          if (showControls && !controlsMounted) setControlsMounted(true);
+        }}
         onPointerLeave={intentPrefetch.onPointerLeave}
         onPointerDown={intentPrefetch.onPointerDown}
         onDoubleClick={handleDoubleClick}
@@ -530,7 +587,7 @@ export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3Sideba
                 />
               ) : null}
               {statusKind === "viewed" ? (
-                <K3InboxViewedTimeText viewedAtMs={item.viewedAtMs} />
+                <K3InboxViewedTimeText viewedAtMs={viewedAtMs} />
               ) : (
                 staticStatusLabel
               )}
@@ -543,7 +600,7 @@ export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3Sideba
                   snoozeMenuOpen && "pointer-events-auto opacity-100",
                 )}
               >
-                {showSnoozeButton ? (
+                {showSnoozeButton && (controlsMounted || snoozeMenuOpen) ? (
                   <K3InboxSnoozeButton
                     open={snoozeMenuOpen}
                     onOpenChange={setSnoozeMenuOpen}
@@ -553,21 +610,33 @@ export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3Sideba
                   />
                 ) : null}
                 {props.settlementSupported ? (
-                  <SharedTooltipTrigger
-                    side="right"
-                    render={
-                      <button
-                        type="button"
-                        aria-label={gt`Settle thread`}
-                        onClick={handleSettleClick}
-                        onPointerDown={handleActionPointerDown}
-                        className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground hover:text-foreground"
-                      />
-                    }
-                    label={<T>Settle thread</T>}
-                  >
-                    <CheckIcon className="size-3" />
-                  </SharedTooltipTrigger>
+                  controlsMounted ? (
+                    <SharedTooltipTrigger
+                      side="right"
+                      render={
+                        <button
+                          type="button"
+                          aria-label={gt`Settle thread`}
+                          onClick={handleSettleClick}
+                          onPointerDown={handleActionPointerDown}
+                          className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground hover:text-foreground"
+                        />
+                      }
+                      label={<T>Settle thread</T>}
+                    >
+                      <CheckIcon className="size-3" />
+                    </SharedTooltipTrigger>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label={gt`Settle thread`}
+                      onClick={handleSettleClick}
+                      onPointerDown={handleActionPointerDown}
+                      className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground hover:text-foreground"
+                    >
+                      <CheckIcon className="size-3" />
+                    </button>
+                  )
                 ) : null}
               </span>
             ) : null}

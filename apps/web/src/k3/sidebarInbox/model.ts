@@ -5,7 +5,7 @@ import {
   resolveThreadListRowStatus,
   type ThreadListStatus,
 } from "@t3tools/client-runtime/state/thread-status";
-import { threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
+import { canSnooze, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 
@@ -52,6 +52,7 @@ export interface K3InboxItem<TThread extends EnvironmentThreadShell = Environmen
   readonly isUnreadReport: boolean;
   readonly isAttentionBand: boolean;
   readonly isDeferredDemotion: boolean;
+  readonly canSnoozeRow: boolean;
   readonly effectiveLastVisitedAt: string | null;
   readonly viewedAtMs: number | null;
   readonly waitStartedAtMs: number | null;
@@ -431,6 +432,15 @@ export function buildK3SidebarInboxModel<TThread extends EnvironmentThreadShell>
         ? Math.max(effectiveVisit.ms, openedAtMs)
         : (effectiveVisit.ms ?? openedAtMs);
 
+    const wokeAtIso = threadWokeAt(thread, { now: input.snoozeNow });
+    const wokeAtMs = parseIsoMs(wokeAtIso);
+    const isWoke =
+      wokeAtMs !== null &&
+      (effectiveVisit.ms === null || effectiveVisit.ms < wokeAtMs) &&
+      thread.settledOverride !== "settled";
+    const wokeOverridesUnread =
+      isWoke && (completedAtMs === null || wokeAtMs === null || completedAtMs <= wokeAtMs);
+
     if (listStatus === "approval") {
       category = "approval";
       sortCategory = "approval";
@@ -459,6 +469,7 @@ export function buildK3SidebarInboxModel<TThread extends EnvironmentThreadShell>
       waitStartedAtMs = completedAtMs;
       decisionOnlyCount += 1;
     } else if (
+      !wokeOverridesUnread &&
       isReadHoldActive(
         input.readHold,
         input.routeRowThreadKey,
@@ -480,7 +491,10 @@ export function buildK3SidebarInboxModel<TThread extends EnvironmentThreadShell>
         viewedAtMs = holdVisitedMs;
       }
       viewedCount += 1;
-    } else if (isSuccessfulUnreadReport(thread, listStatus, effectiveVisit.iso)) {
+    } else if (
+      !wokeOverridesUnread &&
+      isSuccessfulUnreadReport(thread, listStatus, effectiveVisit.iso)
+    ) {
       category = "unread_report";
       sortCategory = "unread_report";
       statusKind = "unread_report";
@@ -489,12 +503,6 @@ export function buildK3SidebarInboxModel<TThread extends EnvironmentThreadShell>
       category = "viewed";
       sortCategory = "viewed";
       viewedCount += 1;
-      const wokeAtIso = threadWokeAt(thread, { now: input.snoozeNow });
-      const wokeAtMs = parseIsoMs(wokeAtIso);
-      const isWoke =
-        wokeAtMs !== null &&
-        (effectiveVisit.ms === null || effectiveVisit.ms < wokeAtMs) &&
-        thread.settledOverride !== "settled";
       if (listStatus === "failed") statusKind = "failed";
       else if (listStatus === "limited") statusKind = "limited";
       else if (listStatus === "connecting") statusKind = "connecting";
@@ -516,6 +524,7 @@ export function buildK3SidebarInboxModel<TThread extends EnvironmentThreadShell>
       isUnreadReport: category === "unread_report",
       isAttentionBand: category === "approval" || category === "decision",
       isDeferredDemotion,
+      canSnoozeRow: canSnooze(thread, { now: input.snoozeNow }),
       effectiveLastVisitedAt,
       viewedAtMs,
       waitStartedAtMs,
@@ -615,6 +624,7 @@ export function isCandidateUnreadCompletion(
   thread: EnvironmentThreadShell,
   localLastVisitedAt: string | undefined,
   sessionView: K3InboxSessionView | undefined,
+  snoozeNow: string,
 ): boolean {
   const effectiveVisit = resolveEffectiveLastVisitedAt({
     thread,
@@ -626,5 +636,38 @@ export function isCandidateUnreadCompletion(
     ...thread,
     lastVisitedAt: effectiveVisit.iso,
   });
+  const wokeAtIso = threadWokeAt(thread, { now: snoozeNow });
+  const wokeAtMs = parseIsoMs(wokeAtIso);
+  const completedAtMs = parseIsoMs(thread.latestRun?.completedAt);
+  const isWoke =
+    wokeAtMs !== null &&
+    (effectiveVisit.ms === null || effectiveVisit.ms < wokeAtMs) &&
+    thread.settledOverride !== "settled";
+  if (isWoke && (completedAtMs === null || completedAtMs <= wokeAtMs)) {
+    return false;
+  }
   return isSuccessfulUnreadReport(thread, listStatus, effectiveVisit.iso);
+}
+
+export function isInboxPendingAttention(
+  thread: EnvironmentThreadShell,
+  localLastVisitedAt: string | undefined,
+  sessionView: K3InboxSessionView | undefined,
+): boolean {
+  const effectiveVisit = resolveEffectiveLastVisitedAt({
+    thread,
+    threadKey: threadKeyOf(thread),
+    localLastVisitedAt,
+    sessionView,
+  });
+  const listStatus = resolveThreadListRowStatus({
+    ...thread,
+    lastVisitedAt: effectiveVisit.iso,
+  });
+  return (
+    listStatus === "approval" ||
+    listStatus === "input" ||
+    listStatus === "request" ||
+    isPlanReadyDecision(thread, listStatus)
+  );
 }

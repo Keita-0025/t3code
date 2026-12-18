@@ -1,4 +1,5 @@
 import { ChevronDownIcon } from "lucide-react";
+import { useLayoutEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
 import type { K3InboxCounts } from "./model";
@@ -7,18 +8,49 @@ export interface K3SidebarInboxHeaderProps {
   readonly counts: K3InboxCounts;
   readonly expanded: boolean;
   readonly hasBodyRows?: boolean;
+  readonly activeGroupIdsKey?: string;
+  readonly headerRef?: (node: HTMLElement | null) => void;
   readonly onToggle: () => void;
 }
 
 export const K3_SIDEBAR_INBOX_HEADER_ROW_ID = "k3:inbox-header";
 
 export function K3SidebarInboxHeader(props: K3SidebarInboxHeaderProps) {
-  const { counts, expanded, hasBodyRows = true, onToggle } = props;
+  const { counts, expanded, hasBodyRows = true, activeGroupIdsKey = "", onToggle } = props;
   const showEmptyFooter = expanded && counts.total === 0;
   const closedVisual = !expanded || !hasBodyRows;
+  const liRef = useRef<HTMLLIElement | null>(null);
+
+  // Link Active thread-group headings as direct children of the inbox header in the DOM tree
+  // so sidebarTree's ArrowRight enters the first group instead of skipping over groups, and
+  // ArrowLeft from a collapsed Active group returns to the inbox header.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- links DOM data-sidebar-parent for upstream sidebarTree keyboard navigation without patching SidebarThreadGroup
+  useLayoutEffect(() => {
+    const list = liRef.current?.parentElement;
+    if (!list) return;
+    const activeGroupButtons = Array.from(
+      list.querySelectorAll<HTMLElement>('button[data-sidebar-row^="group:active:"]'),
+    );
+    if (expanded && activeGroupIdsKey.length > 0) {
+      for (const button of activeGroupButtons) {
+        button.dataset.sidebarParent = K3_SIDEBAR_INBOX_HEADER_ROW_ID;
+      }
+    }
+    return () => {
+      for (const button of activeGroupButtons) {
+        if (button.dataset.sidebarParent === K3_SIDEBAR_INBOX_HEADER_ROW_ID) {
+          delete button.dataset.sidebarParent;
+        }
+      }
+    };
+  }, [expanded, activeGroupIdsKey]);
 
   return (
     <li
+      ref={(node) => {
+        liRef.current = node;
+        props.headerRef?.(node);
+      }}
       data-thread-selection-safe
       data-testid="k3-sidebar-inbox-header"
       data-k3-inbox-box="header"
@@ -99,5 +131,22 @@ export function K3SidebarInboxEmptyRow() {
       {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese sidebar inbox empty label */}
       <span>受信箱は空です</span>
     </li>
+  );
+}
+
+export function K3SidebarInboxSpacer(props: {
+  readonly position: "top" | "bottom";
+  readonly heightPx: number;
+  readonly isLast?: boolean;
+}) {
+  if (props.heightPx <= 0) return null;
+  return (
+    <li
+      aria-hidden
+      data-k3-inbox-spacer={props.position}
+      data-k3-inbox-last={props.isLast ? "true" : "false"}
+      style={{ height: `${props.heightPx}px` }}
+      className="pointer-events-none list-none"
+    />
   );
 }
