@@ -1366,6 +1366,32 @@ function copyDirectoryRecursive(srcDir, destDir) {
   }
 }
 
+export const K3_SYNC_ARTIFACT_KIND = "k3-sync-artifact";
+
+function isGenuineK3SyncReportFile(reportPath) {
+  let stat;
+  try {
+    stat = NodeFS.lstatSync(reportPath);
+  } catch {
+    return false;
+  }
+  if (!stat.isFile() || stat.isSymbolicLink()) return false;
+  try {
+    const parsed = JSON.parse(NodeFS.readFileSync(reportPath, "utf8"));
+    return (
+      isPlainObject(parsed) &&
+      parsed.artifactKind === K3_SYNC_ARTIFACT_KIND &&
+      parsed.schemaVersion === 1 &&
+      isPlainObject(parsed.upstreamBase) &&
+      typeof parsed.upstreamBase.commit === "string" &&
+      SHA40_PATTERN.test(parsed.upstreamBase.commit) &&
+      Array.isArray(parsed.includedFeatures)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function assertSafeOutDir(outDir, repoRoot) {
   const resolvedOut = NodePath.resolve(outDir);
   const resolvedRepo = NodePath.resolve(repoRoot);
@@ -1388,24 +1414,75 @@ export function assertSafeOutDir(outDir, repoRoot) {
     if (error && error.code !== "ENOENT") throw error;
   }
 
-  if (stat !== null && stat.isDirectory()) {
-    const entries = NodeFS.readdirSync(resolvedOut);
-    if (entries.length > 0) {
-      const allowedExisting = new Set(["dist", "sync-report.json", "combined.patch"]);
-      const looksLikeSyncArtifact =
-        entries.includes("sync-report.json") || entries.every((name) => allowedExisting.has(name));
-      if (!looksLikeSyncArtifact) {
-        throw new Error(
-          `Refusing to overwrite non-empty directory "${resolvedOut}" that does not look like a previous k3 sync artifact directory`,
-        );
-      }
-    }
+  if (stat === null) {
+    return resolvedOut;
+  }
+
+  // Reject symlinks (including dangling symlinks), regular files, FIFOs, sockets, etc.
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(
+      `Refusing unsafe --out-dir "${resolvedOut}": existing path must be a real directory (not a file or symlink)`,
+    );
+  }
+
+  const entries = NodeFS.readdirSync(resolvedOut);
+  if (entries.length === 0) {
+    return resolvedOut;
+  }
+
+  // Non-empty directory MUST match an exact k3 sync artifact layout with zero extraneous entries:
+  // sync-report.json (genuine k3-sync-artifact regular file) + dist/ (real directory) + combined.patch (regular file).
+  const allowedNames = new Set(["dist", "sync-report.json", "combined.patch"]);
+  const unexpected = entries.filter((name) => !allowedNames.has(name));
+  if (unexpected.length > 0) {
+    throw new Error(
+      `Refusing to overwrite --out-dir "${resolvedOut}": contains unrelated entries (${unexpected.join(", ")})`,
+    );
+  }
+  if (
+    !entries.includes("sync-report.json") ||
+    !entries.includes("dist") ||
+    !entries.includes("combined.patch")
+  ) {
+    throw new Error(
+      `Refusing to overwrite --out-dir "${resolvedOut}": directory does not contain complete k3-sync artifact (sync-report.json, dist, combined.patch)`,
+    );
+  }
+
+  const reportPath = NodePath.join(resolvedOut, "sync-report.json");
+  const distPath = NodePath.join(resolvedOut, "dist");
+  const patchPath = NodePath.join(resolvedOut, "combined.patch");
+
+  if (!isGenuineK3SyncReportFile(reportPath)) {
+    throw new Error(
+      `Refusing to overwrite --out-dir "${resolvedOut}": sync-report.json is not a verified k3-sync artifact manifest`,
+    );
+  }
+  const distStat = NodeFS.lstatSync(distPath);
+  if (distStat.isSymbolicLink() || !distStat.isDirectory()) {
+    throw new Error(
+      `Refusing to overwrite --out-dir "${resolvedOut}": dist must be a real directory (not a symlink or file)`,
+    );
+  }
+  const patchStat = NodeFS.lstatSync(patchPath);
+  if (patchStat.isSymbolicLink() || !patchStat.isFile()) {
+    throw new Error(
+      `Refusing to overwrite --out-dir "${resolvedOut}": combined.patch must be a regular file (not a symlink or directory)`,
+    );
   }
 
   return resolvedOut;
 }
 
-function publishArtifactAtomically(outDir, repoRoot, distSrcDir, report, combinedPatch) {
+export function publishArtifactAtomically(
+  outDir,
+  repoRoot,
+  distSrcDir,
+  report,
+  combinedPatch,
+  hooks = {},
+) {
+  const renameFn = hooks.renameSync ?? NodeFS.renameSync;
   const resolvedOut = assertSafeOutDir(outDir, repoRoot);
   const parentDir = NodePath.dirname(resolvedOut);
   NodeFS.mkdirSync(parentDir, { recursive: true });
@@ -1428,6 +1505,9 @@ function publishArtifactAtomically(outDir, repoRoot, distSrcDir, report, combine
     );
     NodeFS.writeFileSync(NodePath.join(stageDir, "combined.patch"), combinedPatch, "utf8");
 
+    // Re-verify immediately before swapping in case resolvedOut changed during build.
+    assertSafeOutDir(resolvedOut, repoRoot);
+
     let hadExisting = false;
     try {
       NodeFS.lstatSync(resolvedOut);
@@ -1437,19 +1517,24 @@ function publishArtifactAtomically(outDir, repoRoot, distSrcDir, report, combine
     }
 
     if (hadExisting) {
-      NodeFS.renameSync(resolvedOut, prevBackupDir);
+      renameFn(resolvedOut, prevBackupDir);
     }
     try {
-      NodeFS.renameSync(stageDir, resolvedOut);
-    } catch (error) {
+      renameFn(stageDir, resolvedOut);
+    } catch (swapError) {
       if (hadExisting) {
         try {
-          NodeFS.renameSync(prevBackupDir, resolvedOut);
-        } catch {
-          // Best-effort restore.
+          renameFn(prevBackupDir, resolvedOut);
+        } catch (restoreError) {
+          throw new Error(
+            `Failed to publish artifact to "${resolvedOut}" (${swapError instanceof Error ? swapError.message : String(swapError)}) ` +
+              `and failed to restore previous artifact (${restoreError instanceof Error ? restoreError.message : String(restoreError)}). ` +
+              `Previous artifact backup is preserved at: ${prevBackupDir}`,
+            { cause: restoreError },
+          );
         }
       }
-      throw error;
+      throw swapError;
     }
     if (hadExisting) {
       NodeFS.rmSync(prevBackupDir, { recursive: true, force: true });
@@ -1885,6 +1970,7 @@ export function runK3Sync(options = {}) {
     const patchRestoreCmd = "node scripts/k3/apply-web-patch.mjs --restore";
 
     const report = {
+      artifactKind: K3_SYNC_ARTIFACT_KIND,
       schemaVersion: 1,
       generatedAt,
       overallStatus,

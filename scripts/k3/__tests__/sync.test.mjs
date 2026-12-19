@@ -18,7 +18,9 @@ import {
   DEFAULT_MANIFEST_PATH,
   DEFAULT_REPO_ROOT,
   ensureWithinDir,
+  K3_SYNC_ARTIFACT_KIND,
   loadFeatureManifest,
+  publishArtifactAtomically,
   rewriteNoIndexDiffHeaders,
   runK3Sync,
   selectRequestedFeatures,
@@ -573,9 +575,20 @@ describe("K3 manual sync tool (scripts/k3/sync.mjs)", () => {
     const outDir = NodePath.join(repo.dir, ".out-sentinel");
     const manifestPath = NodePath.join(repo.dir, "features.json");
     try {
-      // Seed an existing verified sentinel artifact that MUST remain untouched on failure/unverifiable.
+      // Seed an existing verified k3-sync artifact that MUST remain untouched on failure/unverifiable.
       NodeFS.mkdirSync(NodePath.join(outDir, "dist"), { recursive: true });
       NodeFS.writeFileSync(NodePath.join(outDir, "dist", "sentinel.txt"), "keep-me", "utf8");
+      NodeFS.writeFileSync(NodePath.join(outDir, "combined.patch"), "", "utf8");
+      NodeFS.writeFileSync(
+        NodePath.join(outDir, "sync-report.json"),
+        JSON.stringify({
+          artifactKind: K3_SYNC_ARTIFACT_KIND,
+          schemaVersion: 1,
+          upstreamBase: { commit: repo.v16Sha },
+          includedFeatures: [],
+        }),
+        "utf8",
+      );
 
       NodeFS.writeFileSync(
         manifestPath,
@@ -742,5 +755,251 @@ describe("K3 manual sync tool (scripts/k3/sync.mjs)", () => {
     assert.equal(dryMissingDep.overallStatus, "failed");
     assert.equal(dryMissingDep.exitCode, 1);
     assert.deepEqual(dryMissingDep.selectedFeatures[0].missingDependencies, ["command-spotlight"]);
+  });
+
+  it("7. prevents data loss on foreign dist-only dirs, mixed files, fake reports, files/symlinks, concurrent tampering, and restore failure", () => {
+    const tmpBase = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "k3-outdir-guard-"));
+    const fakeRepo = NodePath.join(tmpBase, "repo");
+    const distSrc = NodePath.join(tmpBase, "src-dist");
+    NodeFS.mkdirSync(fakeRepo, { recursive: true });
+    NodeFS.mkdirSync(distSrc, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(distSrc, "index.html"), "<!doctype html>new\n", "utf8");
+
+    const validSha = "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff";
+    const genuineReport = {
+      artifactKind: K3_SYNC_ARTIFACT_KIND,
+      schemaVersion: 1,
+      upstreamBase: { commit: validSha },
+      includedFeatures: [{ id: "project-last-thread" }],
+    };
+
+    const seedGenuineArtifact = (dir, markerText) => {
+      NodeFS.mkdirSync(NodePath.join(dir, "dist"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dir, "dist", "index.html"), markerText, "utf8");
+      NodeFS.writeFileSync(NodePath.join(dir, "combined.patch"), "diff\n", "utf8");
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "sync-report.json"),
+        JSON.stringify(genuineReport),
+        "utf8",
+      );
+    };
+
+    try {
+      // 1. Foreign project with only dist/ -> MUST be rejected, original file preserved!
+      const foreignDistOnly = NodePath.join(tmpBase, "foreign-dist-only");
+      NodeFS.mkdirSync(NodePath.join(foreignDistOnly, "dist"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(foreignDistOnly, "dist", "app.js"), "foreign-app", "utf8");
+      assert.throws(
+        () => publishArtifactAtomically(foreignDistOnly, fakeRepo, distSrc, genuineReport, ""),
+        /does not contain complete k3-sync artifact/i,
+      );
+      assert.equal(
+        NodeFS.readFileSync(NodePath.join(foreignDistOnly, "dist", "app.js"), "utf8"),
+        "foreign-app",
+      );
+
+      // 2. Genuine sync-report.json MIXED with an unrelated user file -> MUST be rejected, both preserved!
+      const mixedDir = NodePath.join(tmpBase, "mixed-dir");
+      seedGenuineArtifact(mixedDir, "prev-good-build");
+      NodeFS.writeFileSync(NodePath.join(mixedDir, "notes.txt"), "important-user-notes", "utf8");
+      assert.throws(
+        () => publishArtifactAtomically(mixedDir, fakeRepo, distSrc, genuineReport, ""),
+        /unrelated entries.*notes\.txt/i,
+      );
+      assert.equal(
+        NodeFS.readFileSync(NodePath.join(mixedDir, "notes.txt"), "utf8"),
+        "important-user-notes",
+      );
+      assert.equal(
+        NodeFS.readFileSync(NodePath.join(mixedDir, "dist", "index.html"), "utf8"),
+        "prev-good-build",
+      );
+
+      // 3. Fake/unverified sync-report.json (missing artifactKind) -> MUST be rejected, preserved!
+      const fakeReportDir = NodePath.join(tmpBase, "fake-report");
+      NodeFS.mkdirSync(NodePath.join(fakeReportDir, "dist"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(fakeReportDir, "dist", "index.html"),
+        "other-dist",
+        "utf8",
+      );
+      NodeFS.writeFileSync(NodePath.join(fakeReportDir, "combined.patch"), "other", "utf8");
+      NodeFS.writeFileSync(
+        NodePath.join(fakeReportDir, "sync-report.json"),
+        JSON.stringify({ schemaVersion: 1, other: true }),
+        "utf8",
+      );
+      assert.throws(
+        () => publishArtifactAtomically(fakeReportDir, fakeRepo, distSrc, genuineReport, ""),
+        /not a verified k3-sync artifact manifest/i,
+      );
+      assert.equal(
+        NodeFS.readFileSync(NodePath.join(fakeReportDir, "dist", "index.html"), "utf8"),
+        "other-dist",
+      );
+
+      // 4. Regular file at --out-dir -> MUST be rejected, file intact!
+      const regularFile = NodePath.join(tmpBase, "important.txt");
+      NodeFS.writeFileSync(regularFile, "do-not-delete", "utf8");
+      assert.throws(
+        () => publishArtifactAtomically(regularFile, fakeRepo, distSrc, genuineReport, ""),
+        /real directory \(not a file or symlink\)/i,
+      );
+      assert.equal(NodeFS.readFileSync(regularFile, "utf8"), "do-not-delete");
+
+      // 5. Symlink (both valid and dangling) at --out-dir -> MUST be rejected, symlink & target intact!
+      const targetDir = NodePath.join(tmpBase, "real-target");
+      seedGenuineArtifact(targetDir, "target-good");
+      const validLink = NodePath.join(tmpBase, "link-to-dir");
+      NodeFS.symlinkSync(targetDir, validLink, "dir");
+      assert.throws(
+        () => publishArtifactAtomically(validLink, fakeRepo, distSrc, genuineReport, ""),
+        /real directory \(not a file or symlink\)/i,
+      );
+      assert.ok(NodeFS.lstatSync(validLink).isSymbolicLink());
+      assert.equal(
+        NodeFS.readFileSync(NodePath.join(targetDir, "dist", "index.html"), "utf8"),
+        "target-good",
+      );
+
+      const danglingLink = NodePath.join(tmpBase, "dangling-link");
+      NodeFS.symlinkSync(NodePath.join(tmpBase, "nonexistent-target"), danglingLink);
+      assert.throws(
+        () => publishArtifactAtomically(danglingLink, fakeRepo, distSrc, genuineReport, ""),
+        /real directory \(not a file or symlink\)/i,
+      );
+      assert.ok(NodeFS.lstatSync(danglingLink).isSymbolicLink());
+
+      // 6. Symlink inside outDir (dist is a symlink) -> MUST be rejected!
+      const symlinkInsideDir = NodePath.join(tmpBase, "symlink-inside");
+      const externalDist = NodePath.join(tmpBase, "external-dist");
+      NodeFS.mkdirSync(symlinkInsideDir, { recursive: true });
+      NodeFS.mkdirSync(externalDist, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(externalDist, "keep.txt"), "external-keep", "utf8");
+      NodeFS.symlinkSync(externalDist, NodePath.join(symlinkInsideDir, "dist"), "dir");
+      NodeFS.writeFileSync(NodePath.join(symlinkInsideDir, "combined.patch"), "diff\n", "utf8");
+      NodeFS.writeFileSync(
+        NodePath.join(symlinkInsideDir, "sync-report.json"),
+        JSON.stringify(genuineReport),
+        "utf8",
+      );
+      assert.throws(
+        () => publishArtifactAtomically(symlinkInsideDir, fakeRepo, distSrc, genuineReport, ""),
+        /dist must be a real directory/i,
+      );
+      assert.equal(
+        NodeFS.readFileSync(NodePath.join(externalDist, "keep.txt"), "utf8"),
+        "external-keep",
+      );
+
+      // 7. Genuine previous artifact IS safely replaced; if swap fails and restore succeeds, previous artifact stays!
+      const goodOut = NodePath.join(tmpBase, "good-out");
+      seedGenuineArtifact(goodOut, "previous-verified-build");
+      let renameCall = 0;
+      assert.throws(() => {
+        publishArtifactAtomically(goodOut, fakeRepo, distSrc, genuineReport, "new-patch\n", {
+          renameSync(src, dst) {
+            renameCall += 1;
+            if (renameCall === 2) {
+              throw new Error("Simulated EACCES during stage->out swap");
+            }
+            NodeFS.renameSync(src, dst);
+          },
+        });
+      }, /Simulated EACCES/);
+      assert.equal(
+        NodeFS.readFileSync(NodePath.join(goodOut, "dist", "index.html"), "utf8"),
+        "previous-verified-build",
+      );
+
+      // 8. If BOTH swap AND restore fail, error MUST explicitly include prevBackupDir path and backup MUST remain!
+      let callCount = 0;
+      let capturedBackupPath = null;
+      assert.throws(
+        () => {
+          publishArtifactAtomically(goodOut, fakeRepo, distSrc, genuineReport, "new-patch\n", {
+            renameSync(src, dst) {
+              callCount += 1;
+              if (callCount === 1) {
+                capturedBackupPath = dst;
+                NodeFS.renameSync(src, dst);
+                return;
+              }
+              throw new Error(`Simulated rename failure #${callCount}`);
+            },
+          });
+        },
+        (error) => {
+          assert.ok(capturedBackupPath !== null);
+          assert.ok(error.message.includes(capturedBackupPath));
+          assert.ok(error.message.includes("Previous artifact backup is preserved at:"));
+          return true;
+        },
+      );
+      assert.equal(
+        NodeFS.readFileSync(NodePath.join(capturedBackupPath, "dist", "index.html"), "utf8"),
+        "previous-verified-build",
+      );
+
+      // 9. Concurrent tampering during build: user drops a file into outDir mid-sync -> re-check right before swap rejects & preserves both!
+      const repo = createSyntheticRepo();
+      try {
+        const liveOut = NodePath.join(tmpBase, "live-tamper-out");
+        seedGenuineArtifact(liveOut, "prev-artifact-before-tamper");
+        const manifestPath = NodePath.join(repo.dir, "tamper-features.json");
+        NodeFS.writeFileSync(
+          manifestPath,
+          JSON.stringify({
+            schemaVersion: 1,
+            defaultUpstreamBase: { ref: "v0.1.16", commit: repo.v16Sha },
+            features: [
+              {
+                id: "feat-follow",
+                name: "Follow",
+                branch: "k3/feat-follow",
+                originUpstreamSha: repo.v16Sha,
+                baseSha: repo.v16Sha,
+                pinnedSha: repo.featFollowSha,
+                dependsOn: [],
+                allowedPaths: ["apps/web/src/components/Sidebar.tsx", "apps/web/src/k3/follow/**"],
+                exclusiveMarkers: ["k3/follow"],
+                tests: [],
+              },
+            ],
+          }),
+        );
+        assert.throws(() => {
+          runK3Sync({
+            repoRoot: repo.dir,
+            manifestPath,
+            base: "v0.1.16",
+            outDir: liveOut,
+            _ensureWorktreeDependencies: makeFakeDepsOk(),
+            _runFeatureTests: makeFakePassTests(),
+            _runCombinedVerification: (wt, features) => {
+              // Simulate user creating an unrelated file in outDir while the build is running!
+              NodeFS.writeFileSync(
+                NodePath.join(liveOut, "mid-build-note.txt"),
+                "keep-mid-build",
+                "utf8",
+              );
+              return makeFakePassCombined()(wt, features);
+            },
+          });
+        }, /unrelated entries.*mid-build-note\.txt/i);
+        assert.equal(
+          NodeFS.readFileSync(NodePath.join(liveOut, "mid-build-note.txt"), "utf8"),
+          "keep-mid-build",
+        );
+        assert.equal(
+          NodeFS.readFileSync(NodePath.join(liveOut, "dist", "index.html"), "utf8"),
+          "prev-artifact-before-tamper",
+        );
+      } finally {
+        NodeFS.rmSync(repo.dir, { recursive: true, force: true });
+      }
+    } finally {
+      NodeFS.rmSync(tmpBase, { recursive: true, force: true });
+    }
   });
 });
