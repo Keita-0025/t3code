@@ -252,10 +252,13 @@ import {
 } from "./sidebar/routeReveal";
 import { resolveFollowScope } from "../k3/projectScopeFollow/resolveFollowScope";
 import {
+  K3_INBOX_ROW_PITCH_PX,
   K3SidebarInboxEmptyRow,
   K3SidebarInboxHeader,
   K3SidebarInboxRow,
   K3SidebarInboxSpacer,
+  K3SidebarShelf,
+  K3SidebarShelfHeader,
   useK3InboxWindow,
   useK3SidebarInbox,
 } from "../k3/sidebarInbox";
@@ -3860,7 +3863,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   k3Inbox.enabled && projectFolders === null
                     ? inboxHeaderEl && inboxHeaderEl.offsetHeight > 0
                       ? inboxHeaderEl.offsetHeight + 1
-                      : 44
+                      : 37
                     : 0
                 }
               >
@@ -3887,6 +3890,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   {(() => {
                     const inboxModel =
                       k3Inbox.enabled && projectFolders === null ? k3Inbox.model : null;
+                    const k3ShelvesActive = inboxModel !== null;
                     const activeGroupIds: string[] = [];
                     const seenActiveGroupIds = new Set<string>();
                     let lastInboxRowKey: string | null = null;
@@ -3954,23 +3958,39 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const isCard =
                         section === "active" || section === "pinned" || section === "working";
                       const outline = outlines.get(threadKey);
-                      if (section === "active" && inboxModel !== null && !outline && !folderRow) {
-                        const inboxItem = inboxModel.itemByKey.get(threadKey);
-                        if (inboxItem !== undefined) {
+                      if (
+                        k3ShelvesActive &&
+                        !outline &&
+                        !folderRow &&
+                        (section === "active" || section === "working" || section === "settled")
+                      ) {
+                        const inboxItem =
+                          section === "active" ? inboxModel.itemByKey.get(threadKey) : undefined;
+                        if (section !== "active" || inboxItem !== undefined) {
+                          const shelfKind = section === "active" ? "inbox" : section;
                           return (
                             <K3SidebarInboxRow
                               key={threadKey}
                               thread={thread}
                               threadKey={threadKey}
-                              category={inboxItem.category}
-                              statusKind={inboxItem.statusKind}
-                              isAttentionBand={inboxItem.isAttentionBand}
-                              viewedAtMs={inboxItem.viewedAtMs}
-                              canSnoozeRow={inboxItem.canSnoozeRow}
-                              isLastInInbox={
-                                threadKey === lastInboxRowKey && !hasTrailingBottomSpacer
+                              shelf={shelfKind}
+                              category={inboxItem?.category}
+                              statusKind={inboxItem?.statusKind}
+                              isAttentionBand={inboxItem?.isAttentionBand}
+                              viewedAtMs={inboxItem?.viewedAtMs}
+                              canSnoozeRow={
+                                section === "active"
+                                  ? (inboxItem?.canSnoozeRow ?? false)
+                                  : section === "working"
+                                    ? canSnooze(thread, { now: snoozeNow })
+                                    : false
                               }
-                              isBandEnd={threadKey === bandEndRowKey}
+                              isLastInInbox={
+                                section === "active" &&
+                                threadKey === lastInboxRowKey &&
+                                !hasTrailingBottomSpacer
+                              }
+                              isBandEnd={section === "active" && threadKey === bandEndRowKey}
                               sortableId={threadKey}
                               contextDrag={isContextDrag}
                               sortableDisabled={
@@ -4004,6 +4024,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   `${thread.environmentId}:${thread.projectId}`,
                                 ) ?? null
                               }
+                              environmentLabel={
+                                environmentLabelById.get(thread.environmentId) ?? null
+                              }
+                              providerEntryByInstanceId={
+                                providerEntriesByEnvironment.get(thread.environmentId) ??
+                                EMPTY_PROVIDER_ENTRIES
+                              }
                               timestampFormat={timestampFormat}
                               isRenaming={renamingThreadKey === threadKey}
                               renamingTitle={renamingThreadKey === threadKey ? renamingTitle : ""}
@@ -4015,6 +4042,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               onCancelRename={cancelThreadRename}
                               onContextMenu={handleThreadContextMenu}
                               onSettle={attemptSettleStable}
+                              onUnsettle={section === "settled" ? attemptUnsettle : undefined}
                               onActionSweepStart={startActionSweep}
                               onSnooze={attemptSnooze}
                               onFileDropThreads={handleThreadFileDrop}
@@ -4143,6 +4171,44 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     };
                     const from =
                       isContextDrag || draggedOutline ? null : (dragState?.activeSection ?? null);
+                    const settledMoreNode =
+                      settledShelfExpanded && hiddenSettledCount > 0 ? (
+                        <li key="settled-more-row" className="list-none">
+                          <button
+                            type="button"
+                            data-sidebar-row="settled:more"
+                            data-sidebar-parent="shelf:settled"
+                            aria-disabled={olderSettledShelf.loading}
+                            onClick={() => {
+                              if (olderSettledShelf.loading) return;
+                              olderSettledShelf.retry();
+                              // A failed page was already counted when it was first asked for.
+                              if (!olderSettledShelf.failed) showMoreSettled();
+                            }}
+                            className={REVEAL_ROW_CLASS_NAME}
+                          >
+                            {/* Plus means "add", so revealing more uses a chevron. */}
+                            <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
+                            {olderSettledShelf.loading
+                              ? gt`Loading`
+                              : olderSettledShelf.failed
+                                ? gt`Could not load older threads. Retry`
+                                : gt`${plural(
+                                    {
+                                      count: Math.min(
+                                        hiddenSettledCount,
+                                        THREAD_LIST_SETTLED_PAGE_COUNT,
+                                      ),
+                                    },
+                                    {
+                                      one: part`Show ${{ count: Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT) }} more`,
+                                      other: part`Show ${{ count: Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT) }} more`,
+                                    },
+                                  )}`}
+                          </button>
+                        </li>
+                      ) : null;
+
                     const items: ReactNode[] = [
                       <SidebarDraftBlock
                         key="draft-sessions"
@@ -4159,13 +4225,33 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         onDraftContextMenu={handleDraftContextMenu}
                       />,
                     ];
+
+                    const inboxBodyItems: ReactNode[] = [];
+                    const workingBodyItems: ReactNode[] = [];
+                    const settledBodyItems: ReactNode[] = [];
+                    const snoozedOuterItems: ReactNode[] = [];
+                    let hasInboxMarker = false;
+                    let hasWorkingMarker = false;
+                    let hasSettledMarker = false;
+                    let activePlaceholderNode: ReactNode = null;
+                    let settledPlaceholderNode: ReactNode = null;
+
+                    const targetBucketFor = (section: SidebarSection): ReactNode[] => {
+                      if (!k3ShelvesActive) return items;
+                      if (section === "active") return inboxBodyItems;
+                      if (section === "working") return workingBodyItems;
+                      if (section === "settled") return settledBodyItems;
+                      if (section === "snoozed") return snoozedOuterItems;
+                      return items;
+                    };
+
                     let prevRenderedUngroupedIdx = -1;
                     for (const item of sidebarListItems) {
                       if (item.kind === "group") {
                         const outline = groupOutlines.get(item.key);
                         if (!outline) continue;
                         const pinTargets = groupPinTargets(outline);
-                        items.push(
+                        targetBucketFor(item.section).push(
                           <SidebarThreadGroup
                             key={outline.id}
                             outline={outline}
@@ -4249,6 +4335,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         // Folders draw active rows in their own place below.
                         if (projectFolders !== null && item.section === "active") continue;
                         if (!item.hidden) {
+                          const bucket = targetBucketFor(item.section);
                           if (inboxWindow.windowed && item.section === "active") {
                             const ungroupedIdx = ungroupedInboxIndexByKey.get(item.key);
                             if (ungroupedIdx !== undefined) {
@@ -4264,17 +4351,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               if (inWindow || forceMount) {
                                 const skippedCount = ungroupedIdx - prevRenderedUngroupedIdx - 1;
                                 if (skippedCount > 0) {
-                                  items.push(
+                                  bucket.push(
                                     <K3SidebarInboxSpacer
                                       key={`k3-inbox-gap-${prevRenderedUngroupedIdx + 1}`}
                                       position={
                                         ungroupedIdx <= inboxWindow.startIndex ? "top" : "bottom"
                                       }
-                                      heightPx={skippedCount * 40}
+                                      heightPx={skippedCount * K3_INBOX_ROW_PITCH_PX}
                                     />,
                                   );
                                 }
-                                items.push(
+                                bucket.push(
                                   renderThreadRow(threadByKey.get(item.key)!, item.section),
                                 );
                                 prevRenderedUngroupedIdx = ungroupedIdx;
@@ -4282,11 +4369,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 isLastUngrouped &&
                                 prevRenderedUngroupedIdx < ungroupedIdx
                               ) {
-                                items.push(
+                                bucket.push(
                                   <K3SidebarInboxSpacer
                                     key="k3-inbox-gap-tail"
                                     position="bottom"
-                                    heightPx={(ungroupedIdx - prevRenderedUngroupedIdx) * 40}
+                                    heightPx={
+                                      (ungroupedIdx - prevRenderedUngroupedIdx) *
+                                      K3_INBOX_ROW_PITCH_PX
+                                    }
                                     isLast
                                   />,
                                 );
@@ -4294,7 +4384,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               continue;
                             }
                           }
-                          items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
+                          bucket.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
                         }
                         continue;
                       }
@@ -4374,25 +4464,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             />,
                           );
                           break;
-                        case "active-placeholder":
-                          if (inboxModel !== null) {
-                            const showEmptyRow =
-                              k3Inbox.expanded && inboxModel.counts.total === 0 && from === null;
-                            items.push(
-                              <K3SidebarInboxHeader
-                                key="k3-sidebar-inbox-header"
-                                counts={inboxModel.counts}
-                                expanded={k3Inbox.expanded}
-                                hasBodyRows={
-                                  k3Inbox.expanded && (inboxModel.counts.total > 0 || showEmptyRow)
-                                }
-                                activeGroupIdsKey={activeGroupIdsKey}
-                                headerRef={setInboxHeaderEl}
-                                onToggle={toggleK3InboxExpanded}
-                              />,
-                            );
-                          }
-                          items.push(
+                        case "active-placeholder": {
+                          const placeholder = (
                             <SidebarSectionPlaceholder
                               key="active-placeholder"
                               marker="active-placeholder"
@@ -4406,38 +4479,54 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                     dragTargetSection !== "active"))
                               }
                               isDropTarget={dragTargetSection === "active"}
-                            />,
+                            />
                           );
-                          if (
-                            inboxModel !== null &&
-                            k3Inbox.expanded &&
-                            inboxModel.counts.total === 0 &&
-                            from === null
-                          ) {
-                            items.push(<K3SidebarInboxEmptyRow key="k3-sidebar-inbox-empty" />);
+                          if (k3ShelvesActive) {
+                            hasInboxMarker = true;
+                            activePlaceholderNode = placeholder;
+                            if (
+                              k3Inbox.expanded &&
+                              inboxModel.counts.total === 0 &&
+                              from === null
+                            ) {
+                              inboxBodyItems.push(
+                                <K3SidebarInboxEmptyRow key="k3-sidebar-inbox-empty" />,
+                              );
+                            }
+                          } else {
+                            items.push(placeholder);
                           }
                           break;
+                        }
                         case "working-header":
-                          items.push(
-                            <SidebarSectionHeader
-                              key="working-shelf-header"
-                              marker="working-header"
-                              className="mt-auto"
-                              label={gt({ context: "sidebar section" })`Working`}
-                              count={workingThreads.length}
-                              toggle={{
-                                expanded: workingShelfExpanded,
-                                onToggle: toggleWorkingShelf,
-                              }}
-                            />,
-                          );
+                          if (k3ShelvesActive) {
+                            hasWorkingMarker = true;
+                          } else {
+                            items.push(
+                              <SidebarSectionHeader
+                                key="working-shelf-header"
+                                marker="working-header"
+                                className="mt-auto"
+                                label={gt({ context: "sidebar section" })`Working`}
+                                count={workingThreads.length}
+                                toggle={{
+                                  expanded: workingShelfExpanded,
+                                  onToggle: toggleWorkingShelf,
+                                }}
+                              />,
+                            );
+                          }
                           break;
                         case "snoozed-header":
-                          items.push(
+                          (k3ShelvesActive ? snoozedOuterItems : items).push(
                             <SidebarSectionHeader
                               key="snoozed-shelf-header"
                               marker="snoozed-header"
-                              className={cn(workingThreads.length === 0 && "mt-auto")}
+                              className={cn(
+                                k3ShelvesActive
+                                  ? workingThreads.length > 0 && "mt-2.5"
+                                  : workingThreads.length === 0 && "mt-auto",
+                              )}
                               label={gt({ context: "sidebar section" })`Snoozed`}
                               count={snoozedThreads.length}
                               toggle={{
@@ -4448,26 +4537,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           );
                           break;
                         case "settled-header":
-                          items.push(
-                            <SidebarSectionHeader
-                              key="settled-shelf-header"
-                              marker="settled-header"
-                              className={cn(
-                                workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
-                              )}
-                              label={gt({ context: "sidebar section" })`Settled`}
-                              count={settledCount}
-                              dragging={from !== null}
-                              isDropTarget={dragTargetSection === "settled"}
-                              toggle={{
-                                expanded: settledShelfExpanded,
-                                onToggle: toggleSettledShelf,
-                              }}
-                            />,
-                          );
+                          if (k3ShelvesActive) {
+                            hasSettledMarker = true;
+                          } else {
+                            items.push(
+                              <SidebarSectionHeader
+                                key="settled-shelf-header"
+                                marker="settled-header"
+                                className={cn(
+                                  workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
+                                )}
+                                label={gt({ context: "sidebar section" })`Settled`}
+                                count={settledCount}
+                                dragging={from !== null}
+                                isDropTarget={dragTargetSection === "settled"}
+                                toggle={{
+                                  expanded: settledShelfExpanded,
+                                  onToggle: toggleSettledShelf,
+                                }}
+                              />,
+                            );
+                          }
                           break;
-                        case "settled-placeholder":
-                          items.push(
+                        case "settled-placeholder": {
+                          const placeholder = (
                             <SidebarSectionPlaceholder
                               key="settled-placeholder"
                               marker="settled-placeholder"
@@ -4481,49 +4574,126 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                     dragTargetSection !== "settled"))
                               }
                               isDropTarget={dragTargetSection === "settled"}
-                            />,
+                            />
                           );
+                          if (k3ShelvesActive) {
+                            settledPlaceholderNode = placeholder;
+                          } else {
+                            items.push(placeholder);
+                          }
                           break;
+                        }
                       }
                     }
+
+                    if (k3ShelvesActive) {
+                      const handleK3ShelfSlideSettled = () => {
+                        shiftGuardRef.current?.update();
+                        listMotionRef.current?.update(false);
+                      };
+                      const anyDragActive = dragState !== null;
+
+                      if (hasInboxMarker) {
+                        items.push(
+                          <K3SidebarShelf
+                            key="k3-shelf-inbox"
+                            shelf="inbox"
+                            expanded={k3Inbox.expanded}
+                            hasBody={inboxBodyItems.length > 0}
+                            dragging={anyDragActive}
+                            onSlideSettled={handleK3ShelfSlideSettled}
+                            placeholder={activePlaceholderNode}
+                            header={
+                              <K3SidebarInboxHeader
+                                insideShelf
+                                counts={inboxModel.counts}
+                                expanded={k3Inbox.expanded}
+                                hasBodyRows={inboxBodyItems.length > 0}
+                                activeGroupIdsKey={activeGroupIdsKey}
+                                headerRef={setInboxHeaderEl}
+                                onToggle={toggleK3InboxExpanded}
+                              />
+                            }
+                          >
+                            {inboxBodyItems}
+                          </K3SidebarShelf>,
+                        );
+                      }
+
+                      if (hasWorkingMarker || snoozedOuterItems.length > 0 || hasSettledMarker) {
+                        items.push(
+                          <li
+                            key="k3-shelf-bottom-spacer"
+                            aria-hidden
+                            data-k3-shelf-spacer="true"
+                            className="min-h-2.5 flex-1 shrink-0 list-none"
+                          />,
+                        );
+                      }
+
+                      if (hasWorkingMarker) {
+                        items.push(
+                          <K3SidebarShelf
+                            key="k3-shelf-working"
+                            shelf="working"
+                            expanded={workingShelfExpanded}
+                            hasBody={workingBodyItems.length > 0}
+                            dragging={anyDragActive}
+                            onSlideSettled={handleK3ShelfSlideSettled}
+                            header={
+                              <K3SidebarShelfHeader
+                                marker="working-header"
+                                shelf="working"
+                                label={gt({ context: "sidebar section" })`Working`}
+                                count={workingThreads.length}
+                                expanded={workingShelfExpanded}
+                                onToggle={toggleWorkingShelf}
+                              />
+                            }
+                          >
+                            {workingBodyItems}
+                          </K3SidebarShelf>,
+                        );
+                      }
+
+                      if (snoozedOuterItems.length > 0) {
+                        items.push(...snoozedOuterItems);
+                      }
+
+                      if (hasSettledMarker) {
+                        if (settledMoreNode !== null) settledBodyItems.push(settledMoreNode);
+                        items.push(
+                          <K3SidebarShelf
+                            key="k3-shelf-settled"
+                            shelf="settled"
+                            expanded={settledShelfExpanded}
+                            hasBody={settledBodyItems.length > 0}
+                            dragging={anyDragActive}
+                            onSlideSettled={handleK3ShelfSlideSettled}
+                            placeholder={settledPlaceholderNode}
+                            header={
+                              <K3SidebarShelfHeader
+                                marker="settled-header"
+                                shelf="settled"
+                                label={gt({ context: "sidebar section" })`Settled`}
+                                count={settledCount}
+                                expanded={settledShelfExpanded}
+                                dragging={from !== null}
+                                isDropTarget={dragTargetSection === "settled"}
+                                onToggle={toggleSettledShelf}
+                              />
+                            }
+                          >
+                            {settledBodyItems}
+                          </K3SidebarShelf>,
+                        );
+                      }
+                    } else if (settledMoreNode !== null) {
+                      items.push(settledMoreNode);
+                    }
+
                     return items;
                   })()}
-                  {settledShelfExpanded && hiddenSettledCount > 0 ? (
-                    <li className="list-none">
-                      <button
-                        type="button"
-                        data-sidebar-row="settled:more"
-                        data-sidebar-parent="shelf:settled"
-                        aria-disabled={olderSettledShelf.loading}
-                        onClick={() => {
-                          if (olderSettledShelf.loading) return;
-                          olderSettledShelf.retry();
-                          // A failed page was already counted when it was first asked for.
-                          if (!olderSettledShelf.failed) showMoreSettled();
-                        }}
-                        className={REVEAL_ROW_CLASS_NAME}
-                      >
-                        {/* Plus means "add", so revealing more uses a chevron. */}
-                        <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
-                        {olderSettledShelf.loading
-                          ? gt`Loading`
-                          : olderSettledShelf.failed
-                            ? gt`Could not load older threads. Retry`
-                            : gt`${plural(
-                                {
-                                  count: Math.min(
-                                    hiddenSettledCount,
-                                    THREAD_LIST_SETTLED_PAGE_COUNT,
-                                  ),
-                                },
-                                {
-                                  one: part`Show ${{ count: Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT) }} more`,
-                                  other: part`Show ${{ count: Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT) }} more`,
-                                },
-                              )}`}
-                      </button>
-                    </li>
-                  ) : null}
                 </ul>
               </SidebarSortableContext>
             </DndContext>

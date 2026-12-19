@@ -1,48 +1,70 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import {
+  formatWorkingDurationLabel,
+  workingDurationShownMs,
+  type EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/models";
+import {
+  resolveSettledThreadTimestamp,
+  resolveThreadActivityTimestamp,
+} from "@t3tools/client-runtime/state/thread-sort";
+import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 import {
   AuthOrchestrationOperateScope,
   type ContextMenuSource,
+  type EnvironmentId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
   AlarmClockOffIcon,
+  BotIcon,
   CheckIcon,
+  CircleAlertIcon,
   ClockIcon,
+  FolderGit2Icon,
+  GitBranchIcon,
   PinIcon,
   PinOffIcon,
   SquarePenIcon,
+  TerminalIcon,
   Undo2Icon,
 } from "lucide-react";
 import {
   memo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { T, useGT, useMessages } from "gt-react";
+import { T, msg, n, part, plural, useGT, useMessages } from "gt-react";
 
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { useNowMinute } from "../../hooks/useNowMinute";
+import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { cn } from "~/lib/utils";
 import {
   readEnvironmentScope,
   useEnvironmentScope,
   useEnvironmentScopeDenied,
 } from "../../state/session";
+import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import { textDirection } from "~/textDirection";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
+import { formatRelativeTime } from "../../timestampFormat";
+import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
 import { makeWorkspaceFileDropHandlers } from "../../components/chat/workspaceFileDrop";
 import {
   animateSidebarLayoutChanges,
   resolveSidebarRowAccessibility,
+  resolveWorkingStartedAt,
   setFileDragActive,
   type SidebarDropVerb,
 } from "../../components/Sidebar.logic";
@@ -57,9 +79,12 @@ import {
   JumpHintBadge,
   SIDEBAR_SORTABLE_DRAG_DISABLED,
   SIDEBAR_SORTABLE_DRAG_ENABLED,
+  type SidebarProviderEntry,
   type SidebarSweepAction,
 } from "../../components/sidebar/SidebarThreadRow";
 import { useThreadIntentPrefetch } from "../../components/sidebar/useThreadIntentPrefetch";
+import { ThreadHoverCard, ThreadHoverCardTrigger } from "../../components/ThreadHoverCard";
+import { ThreadPullRequestsMiniList } from "../../components/ThreadStatusIndicators";
 import {
   Menu,
   MenuItem,
@@ -69,7 +94,9 @@ import {
   MenuTrigger,
 } from "../../components/ui/menu";
 import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
+import { K3ProviderAvatar } from "./K3ProviderAvatar";
 import { K3_SIDEBAR_INBOX_HEADER_ROW_ID } from "./K3SidebarInboxHeader";
+import type { K3ShelfKind } from "./K3SidebarShelf";
 import {
   formatK3InboxViewedLabel,
   resolveK3InboxStatusText,
@@ -114,6 +141,140 @@ const DROP_VERB_LABELS: Record<SidebarDropVerb, ReactNode> = {
 function K3InboxViewedTimeText(props: { readonly viewedAtMs: number | null }) {
   const nowMinute = useNowMinute();
   return <>{formatK3InboxViewedLabel(props.viewedAtMs, Date.parse(`${nowMinute}:00.000Z`))}</>;
+}
+
+// Subscribes to minute ticks only inside Settled rows displaying relative elapsed timestamps.
+function K3ShelfRelativeTimeText(props: { readonly timestamp: string | null }) {
+  const nowMinute = useNowMinute();
+  const messages = useMessages();
+  if (props.timestamp === null) return null;
+  const parts = formatRelativeTime(props.timestamp, Date.parse(`${nowMinute}:00.000Z`), messages);
+  if (parts === null) return null;
+  return (
+    <>{parts.suffix === null ? messages(msg({ context: "relative time" })`now`) : parts.value}</>
+  );
+}
+
+// Subscribes to the shared second clock only inside active Working rows displaying elapsed time.
+function K3WorkingDurationText(props: {
+  readonly environmentId: EnvironmentId;
+  readonly startedMs: number;
+}) {
+  const readShownMs = () =>
+    workingDurationShownMs(
+      toServerClock(props.environmentId, secondTick.getSnapshot()) - props.startedMs,
+    );
+  const shownMs = useSyncExternalStore(secondTick.subscribe, readShownMs, readShownMs);
+  const messages = useMessages();
+  return <span className="tabular-nums">{formatWorkingDurationLabel(shownMs, messages)}</span>;
+}
+
+// Mounted only while the shared hover card is open so list rows never subscribe to terminal store updates.
+function K3ShelfRowHoverCard(props: {
+  readonly thread: EnvironmentThreadShell;
+  readonly projectDisplayName: string | null;
+  readonly environmentLabel?: string | null | undefined;
+  readonly providerEntry: SidebarProviderEntry | null;
+}) {
+  const { thread, projectDisplayName, environmentLabel, providerEntry } = props;
+  const gt = useGT();
+  const messages = useMessages();
+  const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
+  const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+  const runningTerminalCount = useThreadRunningTerminalIds(threadRef).length;
+  const worktreePath = thread.worktreePath?.trim();
+
+  return (
+    <ThreadHoverCard
+      title={thread.title}
+      footer={
+        supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
+          <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
+            <ThreadPullRequestsMiniList
+              environmentId={thread.environmentId}
+              projectId={thread.projectId}
+              pullRequests={thread.pullRequests}
+            />
+          </div>
+        ) : null
+      }
+    >
+      {projectDisplayName ? (
+        <div
+          className="min-w-0 truncate text-foreground/80"
+          dir={textDirection(projectDisplayName)}
+        >
+          {projectDisplayName}
+        </div>
+      ) : null}
+      {environmentLabel ? (
+        <div className="min-w-0 truncate text-foreground/75">{environmentLabel}</div>
+      ) : null}
+      {thread.branch ? (
+        <div className="flex min-w-0 items-center gap-2">
+          <GitBranchIcon aria-hidden className="size-3 shrink-0 stroke-muted-foreground" />
+          <span className="min-w-0 truncate">{thread.branch}</span>
+        </div>
+      ) : null}
+      {worktreePath ? (
+        <div className="flex min-w-0 items-center gap-2">
+          <FolderGit2Icon aria-hidden className="size-3 shrink-0 stroke-muted-foreground" />
+          <span className="min-w-0 truncate">{formatWorktreePathForDisplay(worktreePath)}</span>
+        </div>
+      ) : null}
+      {providerEntry ? (
+        <div className="min-w-0 truncate text-foreground/75">
+          {providerEntry.displayName}
+          {thread.modelSelection.model ? ` · ${thread.modelSelection.model}` : ""}
+        </div>
+      ) : null}
+      {runningTerminalCount > 0 ? (
+        <div className="flex min-w-0 items-center gap-2">
+          <TerminalIcon aria-hidden className="size-3 shrink-0 text-success-foreground" />
+          <div className="min-w-0 truncate text-foreground/75">
+            {messages(
+              msg`${plural(
+                { count: runningTerminalCount },
+                {
+                  one: part`${{ count: runningTerminalCount }} terminal process running`,
+                  other: part`${{ count: runningTerminalCount }} terminal processes running`,
+                },
+              )}`,
+            )}
+          </div>
+        </div>
+      ) : null}
+      {(thread.runningSubagentCount ?? 0) > 0 ? (
+        <div className="flex min-w-0 items-center gap-2">
+          <BotIcon aria-hidden className="size-3 shrink-0 stroke-muted-foreground" />
+          <div className="min-w-0 truncate text-foreground/75">
+            {gt`${plural(
+              { count: thread.runningSubagentCount ?? 0 },
+              {
+                one: part`${n} subagent running`,
+                other: part`${n} subagents running`,
+              },
+            )}`}
+          </div>
+        </div>
+      ) : null}
+      {thread.runtime?.lastError ? (
+        <div
+          className={cn(
+            "flex min-w-0 items-center gap-2",
+            thread.runtime.lastErrorClass === "usage_limit" ? "text-warning" : "text-error",
+          )}
+        >
+          <CircleAlertIcon aria-hidden className="size-3 shrink-0 stroke-current" />
+          <div className="min-w-0 truncate">
+            {thread.runtime.lastErrorClass === "usage_limit"
+              ? gt`Usage limit reached`
+              : gt`Error occurred`}
+          </div>
+        </div>
+      ) : null}
+    </ThreadHoverCard>
+  );
 }
 
 function K3InboxRenameInput(props: {
@@ -226,13 +387,14 @@ function K3InboxSnoozeButton(props: {
 export interface K3SidebarInboxRowProps {
   readonly thread: EnvironmentThreadShell;
   readonly threadKey: string;
-  readonly category: K3InboxCategory;
-  readonly statusKind: K3InboxStatusKind;
-  readonly isAttentionBand: boolean;
-  readonly viewedAtMs: number | null;
+  readonly shelf?: K3ShelfKind | undefined;
+  readonly category?: K3InboxCategory | undefined;
+  readonly statusKind?: K3InboxStatusKind | undefined;
+  readonly isAttentionBand?: boolean | undefined;
+  readonly viewedAtMs?: number | null | undefined;
   readonly canSnoozeRow: boolean;
   readonly isLastInInbox: boolean;
-  readonly isBandEnd: boolean;
+  readonly isBandEnd?: boolean | undefined;
   readonly sortableId: string;
   readonly sortableDisabled: boolean;
   readonly contextDrag: boolean;
@@ -247,6 +409,8 @@ export interface K3SidebarInboxRowProps {
     | undefined;
   readonly jumpLabel: string | null;
   readonly projectDisplayName: string | null;
+  readonly environmentLabel?: string | null | undefined;
+  readonly providerEntryByInstanceId?: ReadonlyMap<string, SidebarProviderEntry> | undefined;
   readonly timestampFormat: TimestampFormat;
   readonly isRenaming: boolean;
   readonly renamingTitle: string;
@@ -262,6 +426,7 @@ export interface K3SidebarInboxRowProps {
     source: ContextMenuSource,
   ) => void;
   readonly onSettle: (threadRef: ScopedThreadRef) => void;
+  readonly onUnsettle?: ((threadRef: ScopedThreadRef) => void) | undefined;
   readonly onActionSweepStart: (
     threadRef: ScopedThreadRef,
     action: SidebarSweepAction,
@@ -274,9 +439,14 @@ export interface K3SidebarInboxRowProps {
   readonly onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
 }
 
-function statusTone(statusKind: K3InboxStatusKind): "decision" | "report" | "muted" | undefined {
+function statusTone(
+  statusKind: K3InboxStatusKind,
+): "decision" | "report" | "error" | "warning" | "info" | "muted" | undefined {
   if (statusKind === "approval" || statusKind === "decision") return "decision";
   if (statusKind === "unread_report") return "report";
+  if (statusKind === "failed") return "error";
+  if (statusKind === "limited" || statusKind === "woke") return "warning";
+  if (statusKind === "working") return "info";
   if (statusKind === "viewed" || statusKind === "waiting") return "muted";
   return undefined;
 }
@@ -352,10 +522,11 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
   const {
     thread,
     threadKey,
-    category,
-    statusKind,
-    isAttentionBand,
-    viewedAtMs,
+    shelf = "inbox",
+    category = "viewed",
+    statusKind = "viewed",
+    isAttentionBand = false,
+    viewedAtMs = null,
     listeners,
     setNodeRef,
     effectiveTransform,
@@ -387,8 +558,51 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
       })
     : null;
 
+  const section = shelf === "inbox" ? "active" : shelf;
+  const navigationParent =
+    shelf === "inbox"
+      ? K3_SIDEBAR_INBOX_HEADER_ROW_ID
+      : shelf === "working"
+        ? "shelf:working"
+        : "shelf:settled";
+  const rowTestId =
+    shelf === "inbox"
+      ? "k3-sidebar-inbox-row"
+      : shelf === "working"
+        ? "k3-sidebar-working-row"
+        : "k3-sidebar-settled-row";
+
+  const workingListStatus = shelf === "working" ? resolveThreadListRowStatus(thread) : null;
+  const workingIsWaiting = workingListStatus === "waiting";
+  const workingIsDisconnected =
+    workingListStatus === "connecting" ||
+    workingListStatus === "reconnecting" ||
+    workingListStatus === "offline";
+  const workingStartedAt = shelf === "working" ? resolveWorkingStartedAt(thread) : null;
+  const workingStartedMs = workingStartedAt !== null ? Date.parse(workingStartedAt) : Number.NaN;
+  const hasWorkingElapsed = Number.isFinite(workingStartedMs);
+
+  const settledTimestamp =
+    shelf === "settled"
+      ? (resolveSettledThreadTimestamp(thread) ?? resolveThreadActivityTimestamp(thread))
+      : null;
+
   const staticStatusLabel =
-    statusKind === "viewed" ? "閲覧済み" : resolveK3InboxStatusText({ statusKind, viewedAtMs }, 0);
+    shelf === "working"
+      ? workingIsWaiting
+        ? "待機中"
+        : workingListStatus === "connecting"
+          ? "接続中"
+          : workingListStatus === "reconnecting"
+            ? "再接続中"
+            : workingListStatus === "offline"
+              ? "オフライン"
+              : "実行中"
+      : shelf === "settled"
+        ? "完了"
+        : statusKind === "viewed"
+          ? "閲覧済み"
+          : resolveK3InboxStatusText({ statusKind, viewedAtMs }, 0);
 
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
@@ -397,17 +611,27 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
     isActive: props.isActive,
   });
 
-  const showSnoozeButton = canTriageThread && props.snoozeSupported && props.canSnoozeRow;
+  const isSettledShelf = shelf === "settled";
+  const showSnoozeButton =
+    !isSettledShelf && canTriageThread && props.snoozeSupported && props.canSnoozeRow;
   if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
   const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
-  const showControls = props.settlementSupported || showSnoozeButton;
+  const showSettleButton = !isSettledShelf && props.settlementSupported;
+  const showUnsettleButton =
+    isSettledShelf && props.settlementSupported && props.onUnsettle !== undefined;
+  const showControls = showSettleButton || showUnsettleButton || showSnoozeButton;
   const jumpHintLabel = snoozeMenuOpen ? null : props.jumpLabel;
   const isViewedMuted =
-    statusKind === "viewed" ||
-    statusKind === "waiting" ||
-    statusKind === "connecting" ||
-    statusKind === "reconnecting" ||
-    statusKind === "offline";
+    shelf === "settled" ||
+    (shelf === "inbox" &&
+      (statusKind === "viewed" ||
+        statusKind === "waiting" ||
+        statusKind === "connecting" ||
+        statusKind === "reconnecting" ||
+        statusKind === "offline"));
+
+  const providerInstanceId = thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
+  const providerEntry = props.providerEntryByInstanceId?.get(providerInstanceId) ?? null;
 
   const handleClick = (event: ReactMouseEvent) => {
     props.onThreadClick(event, threadRef);
@@ -460,10 +684,16 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
     props.onSettle(threadRef);
   };
 
+  const handleUnsettleClick = (event: ReactMouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    props.onUnsettle?.(threadRef);
+  };
+
   const handleActionPointerDown = (event: ReactPointerEvent) => {
     if (!event.isPrimary || event.button !== 0) return;
     event.stopPropagation();
-    props.onActionSweepStart(threadRef, "settle", event.nativeEvent);
+    props.onActionSweepStart(threadRef, isSettledShelf ? "unsettle" : "settle", event.nativeEvent);
   };
 
   const destinationVerb: SidebarDropVerb | null = dragging
@@ -472,14 +702,33 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
       ? "wake"
       : props.sweepAction;
 
+  const hoverCard = (
+    <K3ShelfRowHoverCard
+      thread={thread}
+      projectDisplayName={props.projectDisplayName}
+      environmentLabel={props.environmentLabel}
+      providerEntry={providerEntry}
+    />
+  );
+
   return (
     <li
       ref={setNodeRef}
       data-thread-item={threadKey}
-      data-sidebar-section="active"
-      data-k3-inbox-row="true"
-      data-k3-inbox-category={category}
-      data-k3-inbox-status={statusKind}
+      data-sidebar-section={section}
+      data-k3-inbox-row={shelf === "inbox" ? "true" : undefined}
+      data-k3-shelf-row={shelf}
+      data-k3-inbox-category={shelf === "inbox" ? category : undefined}
+      data-k3-inbox-status={shelf === "inbox" ? statusKind : undefined}
+      data-k3-working-state={
+        shelf === "working"
+          ? workingIsWaiting
+            ? "waiting"
+            : workingIsDisconnected
+              ? "disconnected"
+              : "running"
+          : undefined
+      }
       data-k3-inbox-last={props.isLastInInbox ? "true" : "false"}
       data-k3-inbox-dragging={dragging ? "true" : "false"}
       style={{
@@ -490,40 +739,52 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
       {...listeners}
       {...(fileDropHandlers ?? {})}
       className={cn(
-        "list-none [content-visibility:auto] [contain-intrinsic-size:auto_--spacing(10)]",
+        "list-none [content-visibility:auto] [contain-intrinsic-size:auto_41px]",
         dragging && "relative z-20 shadow-lg",
       )}
     >
-      <div
-        ref={rowRef}
-        role="button"
-        tabIndex={0}
-        data-sidebar-row={threadKey}
-        data-sidebar-parent={K3_SIDEBAR_INBOX_HEADER_ROW_ID}
-        data-testid="k3-sidebar-inbox-row"
-        data-k3-inbox-part="row-surface"
-        data-k3-inbox-band={isAttentionBand ? "true" : "false"}
-        data-k3-inbox-band-end={props.isBandEnd ? "true" : "false"}
-        data-k3-inbox-active={props.isActive ? "true" : "false"}
-        data-k3-inbox-selected={isSelected || props.sweepAction !== null ? "true" : "false"}
-        data-k3-inbox-file-drag={isFileDragOver ? "true" : "false"}
-        aria-label={accessibility.label}
-        aria-current={accessibility.current}
-        className="group/k3-inbox-row"
-        onClick={handleClick}
-        onPointerEnter={(event) => {
-          if (showControls && !controlsMounted) setControlsMounted(true);
-          intentPrefetch.onPointerEnter(event);
-        }}
-        onFocus={() => {
-          if (showControls && !controlsMounted) setControlsMounted(true);
-        }}
-        onPointerLeave={intentPrefetch.onPointerLeave}
-        onPointerDown={intentPrefetch.onPointerDown}
-        onDoubleClick={handleDoubleClick}
-        onKeyDown={handleKeyDown}
-        onContextMenu={handleContextMenu}
+      <ThreadHoverCardTrigger
+        card={hoverCard}
+        disabled={props.isRenaming || snoozeMenuOpen || dragging}
+        render={
+          <div
+            ref={rowRef}
+            role="button"
+            tabIndex={0}
+            data-sidebar-row={threadKey}
+            data-sidebar-parent={navigationParent}
+            data-testid={rowTestId}
+            data-k3-inbox-part="row-surface"
+            data-k3-shelf-part="row-surface"
+            data-k3-inbox-band={shelf === "inbox" && isAttentionBand ? "true" : "false"}
+            data-k3-inbox-band-end={shelf === "inbox" && props.isBandEnd ? "true" : "false"}
+            data-k3-inbox-active={props.isActive ? "true" : "false"}
+            data-k3-inbox-selected={isSelected || props.sweepAction !== null ? "true" : "false"}
+            data-k3-inbox-file-drag={isFileDragOver ? "true" : "false"}
+            aria-label={accessibility.label}
+            aria-current={accessibility.current}
+            className="group/k3-inbox-row"
+            onClick={handleClick}
+            onPointerEnter={(event) => {
+              if (showControls && !controlsMounted) setControlsMounted(true);
+              intentPrefetch.onPointerEnter(event);
+            }}
+            onFocus={() => {
+              if (showControls && !controlsMounted) setControlsMounted(true);
+            }}
+            onPointerLeave={intentPrefetch.onPointerLeave}
+            onPointerDown={intentPrefetch.onPointerDown}
+            onDoubleClick={handleDoubleClick}
+            onKeyDown={handleKeyDown}
+            onContextMenu={handleContextMenu}
+          />
+        }
       >
+        <K3ProviderAvatar
+          providerInstanceId={providerInstanceId}
+          providerEntryByInstanceId={props.providerEntryByInstanceId}
+        />
+
         {hasUnsentDraft ? (
           <SquarePenIcon
             aria-label={gt`Unsent draft`}
@@ -542,10 +803,15 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
           <span
             dir={textDirection(thread.title)}
             data-k3-inbox-part="row-title"
+            data-k3-shelf-part="row-title"
             data-k3-inbox-muted={isViewedMuted && !props.isActive && !isSelected ? "true" : "false"}
             className={cn(
-              "min-w-0 flex-1 truncate text-sm leading-5",
-              isViewedMuted && !props.isActive && !isSelected ? "font-medium" : "font-semibold",
+              "min-w-0 flex-1 truncate leading-snug",
+              props.isActive
+                ? "font-semibold"
+                : isViewedMuted && !isSelected
+                  ? "font-normal"
+                  : "font-medium",
             )}
           >
             {thread.title}
@@ -567,36 +833,98 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
             )}
           >
             <span
-              data-testid="k3-sidebar-inbox-row-status"
+              data-testid={
+                shelf === "inbox" ? "k3-sidebar-inbox-row-status" : `k3-sidebar-${shelf}-row-status`
+              }
               data-k3-inbox-part="row-status"
-              data-k3-inbox-tone={statusTone(statusKind)}
+              data-k3-shelf-part="row-status"
+              data-k3-inbox-tone={shelf === "inbox" ? statusTone(statusKind) : undefined}
+              data-k3-working-tone={
+                shelf === "working"
+                  ? workingIsWaiting
+                    ? "waiting"
+                    : workingIsDisconnected
+                      ? "muted"
+                      : "running"
+                  : undefined
+              }
               className={cn(
-                "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs tabular-nums transition-opacity",
-                statusClassName(statusKind),
+                "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap tabular-nums transition-opacity",
+                shelf === "inbox" ? statusClassName(statusKind) : "font-medium",
                 showControls &&
                   "group-hover/k3-inbox-row:opacity-0 group-has-[:focus-visible]/k3-inbox-status-slot:opacity-0",
                 snoozeMenuOpen && "opacity-0",
               )}
             >
-              {statusKind === "unread_report" ? (
-                <span
-                  aria-hidden
-                  data-testid="k3-sidebar-inbox-unread-dot"
-                  data-k3-inbox-part="unread-dot"
-                  className="shrink-0 rounded-full"
-                />
-              ) : null}
-              {statusKind === "viewed" ? (
-                <K3InboxViewedTimeText viewedAtMs={viewedAtMs} />
+              {shelf === "working" ? (
+                workingIsWaiting ? (
+                  <>
+                    <span
+                      aria-hidden
+                      data-testid="k3-working-status-dot"
+                      data-k3-working-dot="waiting"
+                      className="shrink-0 rounded-full"
+                    />
+                    {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese Working shelf waiting label */}
+                    <span>待機中</span>
+                  </>
+                ) : workingIsDisconnected ? (
+                  <>
+                    <span
+                      aria-hidden
+                      data-testid="k3-working-status-dot"
+                      data-k3-working-dot="muted"
+                      className="shrink-0 rounded-full"
+                    />
+                    <span>{staticStatusLabel}</span>
+                  </>
+                ) : (
+                  <>
+                    <span
+                      aria-hidden
+                      data-testid="k3-working-status-dot"
+                      data-k3-working-dot="running"
+                      className="shrink-0 rounded-full"
+                    />
+                    {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 screen-reader label so running state is not conveyed by color alone */}
+                    <span className="sr-only">実行中 </span>
+                    {hasWorkingElapsed ? (
+                      <K3WorkingDurationText
+                        environmentId={thread.environmentId}
+                        startedMs={workingStartedMs}
+                      />
+                    ) : (
+                      /* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese Working shelf fallback running label */
+                      <span>実行中</span>
+                    )}
+                  </>
+                )
+              ) : shelf === "settled" ? (
+                <K3ShelfRelativeTimeText timestamp={settledTimestamp} />
               ) : (
-                staticStatusLabel
+                <>
+                  {statusKind === "unread_report" ? (
+                    <span
+                      aria-hidden
+                      data-testid="k3-sidebar-inbox-unread-dot"
+                      data-k3-inbox-part="unread-dot"
+                      className="shrink-0 rounded-full"
+                    />
+                  ) : null}
+                  {statusKind === "viewed" ? (
+                    <K3InboxViewedTimeText viewedAtMs={viewedAtMs} />
+                  ) : (
+                    staticStatusLabel
+                  )}
+                </>
               )}
             </span>
 
             {showControls ? (
               <span
+                data-k3-shelf-part="row-controls"
                 className={cn(
-                  "pointer-events-none absolute right-0 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/k3-inbox-row:pointer-events-auto group-hover/k3-inbox-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
+                  "pointer-events-none absolute right-0 flex items-center gap-0.5 rounded-sm opacity-0 transition-opacity group-hover/k3-inbox-row:pointer-events-auto group-hover/k3-inbox-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
                   snoozeMenuOpen && "pointer-events-auto opacity-100",
                 )}
               >
@@ -609,7 +937,7 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
                     environmentId={thread.environmentId}
                   />
                 ) : null}
-                {props.settlementSupported ? (
+                {showSettleButton ? (
                   controlsMounted ? (
                     <SharedTooltipTrigger
                       side="right"
@@ -638,13 +966,42 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
                     </button>
                   )
                 ) : null}
+                {showUnsettleButton ? (
+                  controlsMounted ? (
+                    <SharedTooltipTrigger
+                      side="right"
+                      render={
+                        <button
+                          type="button"
+                          aria-label={gt`Un-settle thread`}
+                          onClick={handleUnsettleClick}
+                          onPointerDown={handleActionPointerDown}
+                          className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground hover:text-foreground"
+                        />
+                      }
+                      label={<T>Un-settle thread</T>}
+                    >
+                      <Undo2Icon className="size-3" />
+                    </SharedTooltipTrigger>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label={gt`Un-settle thread`}
+                      onClick={handleUnsettleClick}
+                      onPointerDown={handleActionPointerDown}
+                      className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground hover:text-foreground"
+                    >
+                      <Undo2Icon className="size-3" />
+                    </button>
+                  )
+                ) : null}
               </span>
             ) : null}
 
             {jumpHintLabel ? <JumpHintBadge label={jumpHintLabel} /> : null}
           </span>
         )}
-      </div>
+      </ThreadHoverCardTrigger>
     </li>
   );
 });
