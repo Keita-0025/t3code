@@ -1,3 +1,5 @@
+import "../k3Motion.css";
+
 export {
   K3CommandDetailPanel,
   K3CommandDetailTabIcon,

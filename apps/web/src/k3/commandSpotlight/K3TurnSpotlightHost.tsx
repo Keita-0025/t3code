@@ -1,7 +1,6 @@
 import { useSyncLayout } from "@legendapp/list/react";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
-  ChevronDownIcon,
   ChevronRightIcon,
   ExternalLinkIcon,
   FileTextIcon,
@@ -10,6 +9,7 @@ import {
 } from "lucide-react";
 import { use, useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { TimelineRowCtx } from "../../components/chat/timelineRowContext";
+import { cn } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -28,10 +28,12 @@ import { normalizeSingleLine } from "./liveLabel";
 const EMPTY_ITEMS: ReadonlyArray<K3SpotlightItem> = [];
 
 function K3SpotlightRowItem({
+  threadKey,
   item,
   expanded,
   onToggle,
 }: {
+  readonly threadKey: string;
   readonly item: K3SpotlightItem;
   readonly expanded: boolean;
   readonly onToggle: () => void;
@@ -39,6 +41,9 @@ function K3SpotlightRowItem({
   const ctx = use(TimelineRowCtx);
   const action = classifyK3Selection(item, ctx);
   const summaryLine = normalizeSingleLine(item.summary);
+  const detailInstanceKey = `${threadKey}\0${item.id}`;
+  const [animateDetailKey, setAnimateDetailKey] = useState<string | null>(null);
+  const animateDetail = animateDetailKey === detailInstanceKey;
 
   if (action.kind === "external-link") {
     const directLink = k3UrlLinks(item).safeLinks[0]!;
@@ -48,7 +53,7 @@ function K3SpotlightRowItem({
           href={directLink.url}
           target="_blank"
           rel="noopener noreferrer"
-          className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-xs text-foreground/90 transition-colors hover:bg-muted/50 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+          className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-xs text-foreground/90 transition-colors duration-150 ease-out hover:bg-muted/50 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
         >
           <K3BadgeChip badge={item.badge} />
           <code className="min-w-0 flex-1 truncate font-mono text-2xs">
@@ -67,6 +72,7 @@ function K3SpotlightRowItem({
     } else if (action.kind === "detail-panel") {
       useRightPanelStore.getState().openK3CommandDetail(action.ref, action.surface);
     } else {
+      setAnimateDetailKey(!expanded ? detailInstanceKey : null);
       onToggle();
     }
   };
@@ -85,7 +91,7 @@ function K3SpotlightRowItem({
         type="button"
         aria-expanded={opensElsewhere ? undefined : expanded}
         onClick={handleClick}
-        className="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs text-foreground/90 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+        className="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs text-foreground/90 transition-colors duration-150 ease-out hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       >
         <K3BadgeChip badge={item.badge} />
         <code className="min-w-0 flex-1 truncate font-mono text-2xs">{summaryLine}</code>
@@ -101,16 +107,21 @@ function K3SpotlightRowItem({
             aria-hidden="true"
             className="size-3 shrink-0 text-muted-foreground"
           />
-        ) : expanded ? (
-          <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
         ) : (
-          <ChevronRightIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+          <ChevronRightIcon
+            aria-hidden="true"
+            className={cn(
+              "size-3 shrink-0 text-muted-foreground transition-transform duration-150 ease-out motion-reduce:transition-none",
+              expanded && "rotate-90",
+            )}
+          />
         )}
       </button>
       {!opensElsewhere && expanded ? (
         item.category === "skill" ? (
           <div
             data-k3-spotlight-detail={item.id}
+            data-k3-fade-in={animateDetail ? "true" : undefined}
             className="ms-4 mt-1 rounded border border-border/50 bg-background/80 p-2 font-mono text-2xs text-foreground/85"
           >
             <K3SkillDetail item={item} />
@@ -118,6 +129,7 @@ function K3SpotlightRowItem({
         ) : (
           <div
             data-k3-spotlight-detail={item.id}
+            data-k3-fade-in={animateDetail ? "true" : undefined}
             className="ms-4 mt-1 space-y-1.5 rounded border border-border/50 bg-background/80 p-2 text-xs"
           >
             {item.category === "url" ? (
@@ -148,11 +160,18 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
   const foldInfo = adaptTurnFoldRow(row);
   const items = spotlight.itemsByRunKey.get(foldInfo.runKey) ?? EMPTY_ITEMS;
   const turnKey = foldInfo.runKey;
+  const instanceKey = `${spotlight.threadKey}\0${turnKey}`;
   const expanded = spotlight.expandedTurnKeys.has(turnKey);
   const wasDeferredLoaded = spotlight.loadedDeferredTurnKeys.has(turnKey);
   const anchorsKey = foldInfo.deferredWorkItemIds.join("\n");
 
-  const [failed, setFailed] = useState(false);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+  // Keyed to threadKey + turnKey so virtualized remounts/recycles never replay fades or carry stale state.
+  const [animateOpenKey, setAnimateOpenKey] = useState<string | null>(null);
+  const [animateDeferredKey, setAnimateDeferredKey] = useState<string | null>(null);
+  const failed = failedKey === instanceKey;
+  const animateOpen = animateOpenKey === instanceKey;
+  const animateDeferred = animateDeferredKey === instanceKey;
 
   const scopedRef = parseScopedThreadKey(ctx.routeThreadKey);
   const environmentId = scopedRef?.environmentId ?? ctx.threadRef?.environmentId;
@@ -161,6 +180,7 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
   const startDeferredFetch = (isCancelled?: () => boolean) => {
     if (!anchorsKey || environmentId === undefined || threadId === undefined) return;
     const requestThreadKey = spotlight.threadKey;
+    const requestInstanceKey = instanceKey;
     const loadAnchor = (workAnchorId: string) => {
       if (spotlight.loadDeferredWork) {
         return spotlight.loadDeferredWork({
@@ -181,7 +201,8 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
       .then((results) => {
         if (isCancelled?.()) return;
         const hasFailure = results.some((result) => !result.ok);
-        setFailed(hasFailure);
+        setFailedKey(hasFailure ? requestInstanceKey : null);
+        setAnimateDeferredKey(requestInstanceKey);
         if (!hasFailure) {
           spotlight.markDeferredLoaded(turnKey, requestThreadKey);
         }
@@ -189,7 +210,8 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
       })
       .catch(() => {
         if (isCancelled?.()) return;
-        setFailed(true);
+        setFailedKey(requestInstanceKey);
+        setAnimateDeferredKey(requestInstanceKey);
         syncLayout();
       });
   };
@@ -218,20 +240,23 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
     (failed || environmentId === undefined || threadId === undefined);
 
   const handleRetry = () => {
-    setFailed(false);
+    setFailedKey(null);
+    setAnimateDeferredKey(null);
     startDeferredFetch();
   };
 
   const handleToggle = () => {
     const nextExpanded = !expanded;
     ctx.onToggleWorkEntry(row.id);
-    setFailed(false);
+    setFailedKey(null);
+    setAnimateOpenKey(nextExpanded ? instanceKey : null);
+    setAnimateDeferredKey(null);
     spotlight.setTurnExpanded(turnKey, nextExpanded);
     syncLayout();
   };
 
   if (items.length === 0 && !foldInfo.hasDeferredWork && !(expanded && wasDeferredLoaded)) {
-    return <>{children}</>;
+    return <div className="min-w-0">{children}</div>;
   }
 
   const toggleLabel =
@@ -250,20 +275,23 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
           data-scroll-anchor-ignore
           data-k3-turn-spotlight-toggle={turnKey}
           onClick={handleToggle}
-          className="inline-flex cursor-pointer select-none items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground tabular-nums transition-colors hover:bg-muted/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+          className="inline-flex cursor-pointer select-none items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground tabular-nums transition-colors duration-150 ease-out hover:bg-muted/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
         >
           <TerminalIcon aria-hidden="true" className="size-3 shrink-0" />
           <span>{toggleLabel}</span>
-          {expanded ? (
-            <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0" />
-          ) : (
-            <ChevronRightIcon aria-hidden="true" className="size-3 shrink-0" />
-          )}
+          <ChevronRightIcon
+            aria-hidden="true"
+            className={cn(
+              "size-3 shrink-0 transition-transform duration-150 ease-out motion-reduce:transition-none",
+              expanded && "rotate-90",
+            )}
+          />
         </button>
 
         {expanded ? (
           <div
             data-k3-turn-spotlight-panel={turnKey}
+            data-k3-fade-in={animateOpen ? "true" : undefined}
             className="mt-1 rounded-md border border-border/60 bg-muted/20 p-1.5"
           >
             {loading ? (
@@ -276,6 +304,7 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
             {loadError ? (
               <div
                 role="status"
+                data-k3-fade-in={animateDeferred ? "true" : undefined}
                 className="flex items-center gap-2 px-1.5 py-1 text-xs text-destructive"
               >
                 {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese spotlight label */}
@@ -284,7 +313,7 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
                   <button
                     type="button"
                     onClick={handleRetry}
-                    className="cursor-pointer rounded border border-destructive/40 px-1.5 py-0.5 text-xs font-medium text-destructive hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    className="cursor-pointer rounded border border-destructive/40 px-1.5 py-0.5 text-xs font-medium text-destructive transition-colors duration-150 ease-out hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
                     {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese spotlight label */}
                     再試行
@@ -294,17 +323,21 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
             ) : null}
 
             {!loading && !loadError && !foldInfo.hasDeferredWork && items.length === 0 ? (
-              <div className="px-1.5 py-1 text-xs text-muted-foreground">
+              <div
+                data-k3-fade-in={animateDeferred ? "true" : undefined}
+                className="px-1.5 py-1 text-xs text-muted-foreground"
+              >
                 {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese spotlight label */}
                 コマンド・スキルはありません
               </div>
             ) : null}
 
             {items.length > 0 ? (
-              <ul className="space-y-0.5">
+              <ul data-k3-fade-in={animateDeferred ? "true" : undefined} className="space-y-0.5">
                 {items.map((item) => (
                   <K3SpotlightRowItem
                     key={item.id}
+                    threadKey={spotlight.threadKey}
                     item={item}
                     expanded={spotlight.expandedItemIds.has(item.id)}
                     onToggle={() => {

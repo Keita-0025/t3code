@@ -14,7 +14,7 @@ export function K3BadgeChip({ badge }: { readonly badge: K3SpotlightBadge }) {
   return (
     <span
       className={cn(
-        "shrink-0 rounded border px-1 py-px font-mono text-3xs leading-tight font-semibold tracking-wide",
+        "shrink-0 rounded border px-1 py-px font-mono text-3xs leading-tight font-semibold tracking-wide transition-colors duration-150 ease-out",
         k3SpotlightBadgeClassName(badge),
       )}
     >
@@ -96,7 +96,7 @@ export function K3UrlDetail({
                 href={link.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex max-w-full items-center gap-1 font-medium text-foreground hover:underline"
+                className="inline-flex max-w-full items-center gap-1 font-medium text-foreground transition-colors duration-150 ease-out hover:underline"
               >
                 <span className="truncate">{link.title ?? link.url}</span>
                 <ExternalLinkIcon aria-hidden="true" className="size-3 shrink-0" />
@@ -131,7 +131,7 @@ export function K3CommandItemDetail({
         <div className="flex items-center gap-1.5">
           <code
             className={cn(
-              "rounded px-1.5 py-0.5 font-mono text-3xs font-medium",
+              "rounded px-1.5 py-0.5 font-mono text-3xs font-medium transition-colors duration-150 ease-out",
               item.exitCode === 0
                 ? "bg-success/15 text-success"
                 : "bg-destructive/15 text-destructive",

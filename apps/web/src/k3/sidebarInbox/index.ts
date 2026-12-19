@@ -1,3 +1,4 @@
+import "../k3Motion.css";
 import "./sidebarInbox.css";
 
 export {

@@ -70,7 +70,7 @@ export function K3SidebarInboxHeader(props: K3SidebarInboxHeaderProps) {
           <ChevronDownIcon
             aria-hidden
             className={cn(
-              "size-3.5 shrink-0 transition-transform duration-150",
+              "size-3.5 shrink-0 transition-transform duration-150 ease-out motion-reduce:transition-none",
               !expanded && "-rotate-90",
             )}
           />
@@ -90,7 +90,7 @@ export function K3SidebarInboxHeader(props: K3SidebarInboxHeaderProps) {
           </span>
         </span>
         {counts.decision > 0 || counts.unreadReport > 0 ? (
-          <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-0.5 text-2xs font-medium tabular-nums">
+          <span className="ml-auto flex min-w-0 flex-nowrap items-center gap-x-1.5 overflow-hidden text-2xs font-medium tabular-nums">
             {counts.decision > 0 ? (
               <span
                 data-testid="k3-sidebar-inbox-decision-count"
@@ -106,7 +106,7 @@ export function K3SidebarInboxHeader(props: K3SidebarInboxHeaderProps) {
               <span
                 data-testid="k3-sidebar-inbox-report-count"
                 data-k3-inbox-part="header-report"
-                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap"
+                className="inline-flex min-w-0 shrink items-center gap-0.5 truncate whitespace-nowrap"
               >
                 {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese sidebar inbox count label */}
                 <span>報告</span>
