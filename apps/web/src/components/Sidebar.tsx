@@ -1295,6 +1295,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       chosenProjectGroups,
       chosenScopeProjectKeys,
     });
+  const [followScopeToken, setFollowScopeToken] = useState<{
+    readonly scopeKey: string | null;
+    readonly seq: number;
+  }>({ scopeKey: null, seq: 0 });
+  let activeFollowScopeSeq = followScopeToken.seq;
+  if (revealWidensScope) {
+    const targetScopeKey = persistedScopeKey ?? "__all__";
+    if (followScopeToken.scopeKey !== targetScopeKey) {
+      activeFollowScopeSeq = followScopeToken.seq + 1;
+      setFollowScopeToken({ scopeKey: targetScopeKey, seq: activeFollowScopeSeq });
+    }
+  } else if (followScopeToken.scopeKey !== null) {
+    setFollowScopeToken({ scopeKey: null, seq: followScopeToken.seq });
+  }
   const projectScopeKey = projectScopeKeys.length === 0 ? null : projectScopeKeys.join("\n");
   const toggleProjectScopeKey = useStableCallback((key: string) =>
     setProjectScopeKeys(
@@ -1481,10 +1495,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
 
   const [inboxHeaderEl, setInboxHeaderEl] = useState<HTMLElement | null>(null);
+  const [k3InboxRevealMode, setK3InboxRevealMode] = useState<"expand" | "swap" | null>(null);
   const toggleK3InboxExpanded = () => {
     if (k3Inbox.expanded && activeKeys.length > 0) {
       useThreadSelectionStore.getState().removeFromSelection(activeKeys);
     }
+    setK3InboxRevealMode(!k3Inbox.expanded ? "expand" : null);
     k3Inbox.toggleExpanded();
   };
 
@@ -1503,6 +1519,31 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       settledThreads,
     });
   const inboxModelForWindow = k3Inbox.enabled && projectFolders === null ? k3Inbox.model : null;
+  const k3InboxEmptyState =
+    inboxModelForWindow === null ? null : inboxModelForWindow.counts.total === 0;
+  const [prevK3InboxEmptyState, setPrevK3InboxEmptyState] = useState<boolean | null>(
+    k3InboxEmptyState,
+  );
+  if (prevK3InboxEmptyState !== k3InboxEmptyState) {
+    setPrevK3InboxEmptyState(k3InboxEmptyState);
+    if (prevK3InboxEmptyState === true && k3InboxEmptyState === false && k3Inbox.expanded) {
+      setK3InboxRevealMode("swap");
+    }
+  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the short inbox reveal flag after fade completion or on viewport scroll so windowed rows never animate while scrolling
+  useEffect(() => {
+    if (k3InboxRevealMode === null) return;
+    const clear = () => setK3InboxRevealMode(null);
+    const timer = window.setTimeout(clear, 180);
+    const scroller =
+      sidebarContentRef.current?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') ??
+      sidebarContentRef.current;
+    scroller?.addEventListener("scroll", clear, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      scroller?.removeEventListener("scroll", clear);
+    };
+  }, [k3InboxRevealMode]);
   let ungroupedInboxCount = 0;
   if (inboxModelForWindow !== null) {
     for (const entry of inboxModelForWindow.items) {
@@ -2505,8 +2546,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const listMotionAnimate = dragState === null && sidebarListItems.length + draftIds.length > 0;
   // Cache on both fields so layout-key changes trigger the effect even when animate is unchanged.
   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
+  const k3InboxEmptyLayoutKey =
+    k3InboxEmptyState === null ? "" : k3InboxEmptyState ? "empty" : "items";
   const shelfLayoutKey = [
     k3Inbox.expanded,
+    k3InboxEmptyLayoutKey,
+    inboxWindow.windowed ? `w:${inboxWindow.startIndex}:${inboxWindow.endIndex}` : "",
+    activeFollowScopeSeq,
     workingShelfExpanded,
     snoozedShelfExpanded,
     settledShelfExpanded,
@@ -3868,6 +3914,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   ref={attachTreeRef}
                   data-k3-sidebar-inbox-list={
                     k3Inbox.enabled && projectFolders === null ? "true" : undefined
+                  }
+                  data-k3-inbox-revealing={
+                    k3Inbox.enabled && projectFolders === null
+                      ? (k3InboxRevealMode ?? undefined)
+                      : undefined
                   }
                   // Presentation flattens VoiceOver's list interaction boundary while preserving descendant
                   // controls.

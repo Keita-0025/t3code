@@ -180,7 +180,7 @@ function K3InboxSnoozeButton(props: {
                 aria-label={gt`Snooze thread`}
                 onClick={(event) => event.stopPropagation()}
                 onDoubleClick={(event) => event.stopPropagation()}
-                className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground hover:text-foreground"
+                className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground transition-colors duration-150 ease-out hover:text-foreground"
               />
             }
           />
@@ -571,7 +571,7 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
               data-k3-inbox-part="row-status"
               data-k3-inbox-tone={statusTone(statusKind)}
               className={cn(
-                "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs tabular-nums transition-opacity",
+                "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs tabular-nums transition-opacity duration-150 ease-out",
                 statusClassName(statusKind),
                 showControls &&
                   "group-hover/k3-inbox-row:opacity-0 group-has-[:focus-visible]/k3-inbox-status-slot:opacity-0",
@@ -596,7 +596,7 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
             {showControls ? (
               <span
                 className={cn(
-                  "pointer-events-none absolute right-0 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/k3-inbox-row:pointer-events-auto group-hover/k3-inbox-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
+                  "pointer-events-none absolute right-0 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 ease-out group-hover/k3-inbox-row:pointer-events-auto group-hover/k3-inbox-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
                   snoozeMenuOpen && "pointer-events-auto opacity-100",
                 )}
               >
@@ -619,7 +619,7 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
                           aria-label={gt`Settle thread`}
                           onClick={handleSettleClick}
                           onPointerDown={handleActionPointerDown}
-                          className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground hover:text-foreground"
+                          className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground transition-colors duration-150 ease-out hover:text-foreground"
                         />
                       }
                       label={<T>Settle thread</T>}
@@ -632,7 +632,7 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
                       aria-label={gt`Settle thread`}
                       onClick={handleSettleClick}
                       onPointerDown={handleActionPointerDown}
-                      className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground hover:text-foreground"
+                      className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground transition-colors duration-150 ease-out hover:text-foreground"
                     >
                       <CheckIcon className="size-3" />
                     </button>

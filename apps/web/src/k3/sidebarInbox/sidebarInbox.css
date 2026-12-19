@@ -64,6 +64,18 @@
   box-shadow: none;
   margin-top: 2px;
   overflow: hidden;
+  transition:
+    background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 140ms cubic-bezier(0.2, 0, 0, 1),
+    border-radius 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-k3-inbox-box="header"] {
+    transition:
+      background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+      border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+  }
 }
 
 [data-k3-inbox-box="header"][data-k3-inbox-closed="true"] {
@@ -78,6 +90,7 @@
   justify-content: space-between;
   gap: 6px;
   width: 100%;
+  height: 42px;
   min-height: 42px;
   padding: 6px 10px;
   border: 0;
@@ -86,6 +99,9 @@
   color: var(--k3-inbox-title);
   text-align: left;
   cursor: pointer;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out;
 }
 
 [data-k3-inbox-part="header-button"]:hover {
@@ -105,16 +121,43 @@
 [data-k3-inbox-part="header-total"],
 [data-k3-inbox-part="header-report"] {
   color: var(--k3-inbox-accent);
+  transition: color 140ms ease-out;
 }
 
 [data-k3-inbox-part="header-decision"] {
   color: var(--k3-inbox-accent-soft);
+  transition: color 140ms ease-out;
+}
+
+[data-k3-inbox-part="header-decision"],
+[data-k3-inbox-part="header-report"] {
+  animation: k3-quiet-fade-in 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Gentle opacity reveal on explicit inbox expand (all body rows including Active groups) */
+[data-k3-sidebar-inbox-list="true"][data-k3-inbox-revealing="expand"]
+  > [data-k3-inbox-row="true"]:not([inert]),
+[data-k3-sidebar-inbox-list="true"][data-k3-inbox-revealing="expand"]
+  > [data-k3-inbox-box="empty"]:not([inert]),
+[data-k3-sidebar-inbox-list="true"][data-k3-inbox-revealing="expand"]
+  > li:not([inert]):has(> button[data-sidebar-row^="group:active:"]),
+[data-k3-sidebar-inbox-list="true"][data-k3-inbox-revealing="expand"]
+  > li[data-sidebar-section="active"]:not([data-k3-inbox-row="true"]):not([inert]) {
+  animation: k3-quiet-fade-in 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* On 0->1 swap inside an already-open box, keep outer purple frame solid and fade only inner surface */
+[data-k3-sidebar-inbox-list="true"][data-k3-inbox-revealing="swap"]
+  > [data-k3-inbox-row="true"]:not([inert])
+  > [data-k3-inbox-part="row-surface"] {
+  animation: k3-quiet-fade-in 140ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 /* Keep Active thread groups and their outline members inside the same unbroken purple box */
-[data-k3-sidebar-inbox-list="true"] > li:has(> button[data-sidebar-row^="group:active:"]),
 [data-k3-sidebar-inbox-list="true"]
-  > li[data-sidebar-section="active"]:not([data-k3-inbox-row="true"]) {
+  > li:not([inert]):has(> button[data-sidebar-row^="group:active:"]),
+[data-k3-sidebar-inbox-list="true"]
+  > li[data-sidebar-section="active"]:not([data-k3-inbox-row="true"]):not([inert]) {
   border-style: solid !important;
   border-color: var(--k3-inbox-border) !important;
   border-width: 0 1px !important;
@@ -127,13 +170,13 @@
 }
 
 [data-k3-sidebar-inbox-list="true"]
-  > li:has(> button[data-sidebar-row^="group:active:"]):not(
-    :has(~ li[data-sidebar-section="active"])
-  ):not(:has(~ li:has(> button[data-sidebar-row^="group:active:"]))),
+  > li:not([inert]):has(> button[data-sidebar-row^="group:active:"]):not(
+    :has(~ li[data-sidebar-section="active"]:not([inert]))
+  ):not(:has(~ li:not([inert]):has(> button[data-sidebar-row^="group:active:"]))),
 [data-k3-sidebar-inbox-list="true"]
-  > li[data-sidebar-section="active"]:not([data-k3-inbox-row="true"]):not(
-    :has(~ li[data-sidebar-section="active"])
-  ):not(:has(~ li:has(> button[data-sidebar-row^="group:active:"]))) {
+  > li[data-sidebar-section="active"]:not([data-k3-inbox-row="true"]):not([inert]):not(
+    :has(~ li[data-sidebar-section="active"]:not([inert]))
+  ):not(:has(~ li:not([inert]):has(> button[data-sidebar-row^="group:active:"]))) {
   border-bottom-width: 1px !important;
   border-radius: 0 0 10px 10px !important;
   margin-bottom: 10px !important;
@@ -166,6 +209,22 @@
   overflow: hidden;
 }
 
+/* Strip outer purple box chrome from Sidebar.motion exiting clones so detached frames never float outside the box */
+[data-k3-inbox-row="true"][inert],
+[data-k3-inbox-box="empty"][inert],
+[data-k3-sidebar-inbox-list="true"] > li[inert]:has(> button[data-sidebar-row^="group:active:"]),
+[data-k3-sidebar-inbox-list="true"] > li[data-sidebar-section="active"][inert] {
+  border-color: transparent !important;
+  border-width: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+}
+
+[data-k3-inbox-spacer][inert] {
+  display: none !important;
+}
+
 [data-k3-inbox-part="row-surface"] {
   position: relative;
   display: flex;
@@ -184,6 +243,9 @@
   cursor: pointer;
   user-select: none;
   outline: none;
+  transition:
+    background-color 140ms ease-out,
+    color 140ms ease-out;
 }
 
 [data-k3-inbox-part="row-surface"][data-k3-inbox-band="true"] {
@@ -198,7 +260,7 @@
   background: var(--k3-inbox-row-hover);
 }
 
-[data-k3-inbox-part="row-surface"][data-k3-inbox-band-end="true"]::after {
+[data-k3-inbox-part="row-surface"]::after {
   content: "";
   position: absolute;
   left: 10px;
@@ -206,7 +268,13 @@
   bottom: 0;
   height: 1px;
   background: var(--k3-inbox-divider);
+  opacity: 0;
   pointer-events: none;
+  transition: opacity 140ms ease-out;
+}
+
+[data-k3-inbox-part="row-surface"][data-k3-inbox-band-end="true"]::after {
+  opacity: 1;
 }
 
 /* Selected (active route or multi-select) is visually distinct from keyboard focus */
@@ -219,7 +287,7 @@
   background: var(--k3-inbox-active-bg) !important;
 }
 
-[data-k3-inbox-part="row-surface"][data-k3-inbox-active="true"]::before {
+[data-k3-inbox-part="row-surface"]::before {
   content: "";
   position: absolute;
   left: 0;
@@ -228,7 +296,13 @@
   width: 3px;
   border-radius: 0 2px 2px 0;
   background: var(--k3-inbox-dot);
+  opacity: 0;
   pointer-events: none;
+  transition: opacity 140ms ease-out;
+}
+
+[data-k3-inbox-part="row-surface"][data-k3-inbox-active="true"]::before {
+  opacity: 1;
 }
 
 [data-k3-inbox-part="row-surface"]:focus-visible {
@@ -244,6 +318,7 @@
 [data-k3-inbox-part="row-title"] {
   font-size: 13.5px;
   color: var(--k3-inbox-title);
+  transition: color 140ms ease-out;
 }
 
 [data-k3-inbox-part="row-title"][data-k3-inbox-muted="true"] {
@@ -252,6 +327,9 @@
 
 [data-k3-inbox-part="row-status"] {
   font-size: 11.5px;
+  transition:
+    color 140ms ease-out,
+    opacity 120ms ease-out;
 }
 
 [data-k3-inbox-part="row-status"][data-k3-inbox-tone="muted"] {
@@ -272,6 +350,7 @@
   background: var(--k3-inbox-dot);
 }
 
+/* Keep outer purple bottom frame solid on 1->0 empty transition; fade only the inner message */
 [data-k3-inbox-box="empty"] {
   border-style: solid;
   border-color: var(--k3-inbox-border);
@@ -279,6 +358,7 @@
   border-radius: 0 0 10px 10px;
   background: var(--k3-inbox-surface);
   color: var(--k3-inbox-viewed-meta);
+  height: 40px;
   min-height: 40px;
   margin-top: -1px;
   margin-bottom: 10px;
@@ -286,6 +366,14 @@
   align-items: center;
   padding: 0 12px;
   font-size: 12px;
+  transition:
+    background-color 140ms ease-out,
+    border-color 140ms ease-out,
+    color 140ms ease-out;
+}
+
+[data-k3-inbox-box="empty"] > span {
+  animation: k3-quiet-fade-in 140ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 /* Low-specificity shelf accents & ~10px spacing so external K3 theme CSS never double-frames */
@@ -294,10 +382,14 @@
   border-radius: 10px;
   background: var(--k3-working-surface);
   padding: 0 6px;
+  transition:
+    background-color 140ms ease-out,
+    border-color 140ms ease-out;
 }
 
 :where([data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-working-header"] button) {
   color: var(--k3-working-accent);
+  transition: color 140ms ease-out;
 }
 
 :where(
@@ -313,8 +405,12 @@
   border-radius: 10px;
   background: var(--k3-settled-surface);
   padding: 0 6px;
+  transition:
+    background-color 140ms ease-out,
+    border-color 140ms ease-out;
 }
 
 :where([data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-settled-header"] button) {
   color: var(--k3-settled-accent);
+  transition: color 140ms ease-out;
 }
