@@ -50,7 +50,7 @@ export function useK3SidebarInbox<TThread extends EnvironmentThreadShell>(
   const enabled = featureEnabled && input.active;
   const [expanded, setExpanded] = useLocalStorage(
     K3_SIDEBAR_INBOX_EXPANDED_KEY,
-    true,
+    false,
     Schema.Boolean,
   );
   const localLastVisitedAtByKey = useUiStateStore((state) => state.threadLastVisitedAtById);

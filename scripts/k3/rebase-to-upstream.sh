@@ -177,7 +177,7 @@ VIOLATIONS=()
 while IFS= read -r file; do
   [[ -z "$file" ]] && continue
   case "$file" in
-    "apps/web/src/components/chat/MessagesTimeline.tsx"|"apps/web/src/components/chat/RightPanelSurfaceContent.tsx"|"apps/web/src/components/chat/TimelineWorkEntryRow.tsx"|"apps/web/src/components/RightPanelTabs.tsx"|"apps/web/src/components/Sidebar.tsx"|"apps/web/src/components/Sidebar.browser.test.tsx"|"apps/web/src/reopenClosedView.ts"|"apps/web/src/rightPanelStore.ts"|apps/web/src/k3/*|scripts/k3/*)
+    "apps/web/src/components/chat/MessagesTimeline.tsx"|"apps/web/src/components/chat/RightPanelSurfaceContent.tsx"|"apps/web/src/components/chat/TimelineWorkEntryRow.tsx"|"apps/web/src/components/RightPanelTabs.tsx"|"apps/web/src/components/Sidebar.tsx"|"apps/web/src/components/Sidebar.browser.test.tsx"|"apps/web/src/components/Sidebar.shortcuts.browser.test.tsx"|"apps/web/src/reopenClosedView.ts"|"apps/web/src/rightPanelStore.ts"|apps/web/src/k3/*|scripts/k3/*)
       ;;
     *)
       VIOLATIONS+=("$file")
@@ -190,7 +190,7 @@ if [[ ${#VIOLATIONS[@]} -gt 0 ]]; then
   for v in "${VIOLATIONS[@]}"; do
     echo "  - $v" >&2
   done
-  echo "Allowed paths: apps/web/src/components/chat/MessagesTimeline.tsx, apps/web/src/components/chat/RightPanelSurfaceContent.tsx, apps/web/src/components/chat/TimelineWorkEntryRow.tsx, apps/web/src/components/RightPanelTabs.tsx, apps/web/src/components/Sidebar.tsx, apps/web/src/components/Sidebar.browser.test.tsx, apps/web/src/reopenClosedView.ts, apps/web/src/rightPanelStore.ts, apps/web/src/k3/*, scripts/k3/*" >&2
+  echo "Allowed paths: apps/web/src/components/chat/MessagesTimeline.tsx, apps/web/src/components/chat/RightPanelSurfaceContent.tsx, apps/web/src/components/chat/TimelineWorkEntryRow.tsx, apps/web/src/components/RightPanelTabs.tsx, apps/web/src/components/Sidebar.tsx, apps/web/src/components/Sidebar.browser.test.tsx, apps/web/src/components/Sidebar.shortcuts.browser.test.tsx, apps/web/src/reopenClosedView.ts, apps/web/src/rightPanelStore.ts, apps/web/src/k3/*, scripts/k3/*" >&2
   exit 1
 fi
 

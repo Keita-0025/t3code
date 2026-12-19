@@ -99,6 +99,20 @@ vi.mock("./sidebar/SidebarChrome", () => ({
   SidebarChromeFooter: () => null,
 }));
 
+function setScopedLocalStorageValue(
+  stack: DisposableStack,
+  key: string,
+  value: string | null,
+): void {
+  const previous = window.localStorage.getItem(key);
+  if (value === null) window.localStorage.removeItem(key);
+  else window.localStorage.setItem(key, value);
+  stack.defer(() => {
+    if (previous === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, previous);
+  });
+}
+
 function project(id: string): Project {
   return {
     id: ProjectId.make(id),
@@ -168,6 +182,7 @@ describe("sidebar numbered jumps", () => {
     const initial = useComposerDraftStore.getState();
     using stack = new DisposableStack();
     stack.defer(() => useComposerDraftStore.setState(initial, true));
+    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
     __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
@@ -310,6 +325,7 @@ describe("sidebar render isolation", () => {
 
   it("virtualizes a large projects menu, isolates thread rows, and defers offscreen and flyby favicons", async () => {
     using stack = new DisposableStack();
+    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");
     const style = document.createElement("style");
     style.textContent = appCss;
     document.head.append(style);
@@ -584,6 +600,7 @@ describe("sidebar settle sweep", () => {
   // regression: #53960 dragging off the Settle button into the chat pane settled every row the cursor's y crossed
   it("settles nothing when the press is released outside the sidebar", async () => {
     using stack = new DisposableStack();
+    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
@@ -659,6 +676,8 @@ describe("sidebar settle sweep", () => {
 describe("sidebar thread click", () => {
   // regression: #40715 macOS counts quick clicks on different rows, so the next row got detail 2 and was ignored
   it("opens another thread when the click arrives with a double-click count", async () => {
+    using stack = new DisposableStack();
+    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");
     const activeProject = project("active");
     const threads = [threadShell(activeProject.id, 0), threadShell(activeProject.id, 1)];
     const routeThreadRef: ScopedThreadRef = {
@@ -1308,16 +1327,9 @@ describe("sidebar thread group collapse", () => {
   // regression: #51884 toggling a group in Snoozed collapsed the same group in Active above it
   it("expands a group in Snoozed without collapsing it in Active", async () => {
     using stack = new DisposableStack();
-    for (const key of ["t3code:sidebar:collapsed-groups", "t3code:sidebar:snoozed-expanded"]) {
-      const previous = window.localStorage.getItem(key);
-      stack.defer(() =>
-        previous === null
-          ? window.localStorage.removeItem(key)
-          : window.localStorage.setItem(key, previous),
-      );
-    }
-    window.localStorage.removeItem("t3code:sidebar:collapsed-groups");
-    window.localStorage.setItem("t3code:sidebar:snoozed-expanded", "true");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:collapsed-groups", null);
+    setScopedLocalStorageValue(stack, "t3code:sidebar:snoozed-expanded", "true");
+    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");
 
     const proj = project("t3code");
     const group = { id: "shared-group", name: "Shared Group" };
@@ -1379,13 +1391,8 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
   it("isolates K3SidebarInboxRow renders when switching inbox threads or toggling terminal with inbox enabled", async () => {
     using _observer = stubGlobal("IntersectionObserver", undefined);
     using stack = new DisposableStack();
-    const prevExpanded = window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
-    window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");
     setK3SidebarInboxEnabled(true);
-    stack.defer(() => {
-      if (prevExpanded === null) window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
-      else window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, prevExpanded);
-    });
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
@@ -1470,15 +1477,12 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
     expect(inboxRowRenderCount() - beforeQuickMod, "inbox rows re-rendered on quick Mod+J").toBe(0);
   });
 
-  it("handles collapsed inbox navigation, selection cleanup, mixed Active groups, and 1000-row windowing on real Sidebar", async () => {
+  it("defaults inbox, Working, and Settled to collapsed when unsaved, restores saved state, and handles collapsed inbox navigation and selection cleanup on real Sidebar", async () => {
     using stack = new DisposableStack();
-    const prevExpanded = window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
-    window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, null);
+    setScopedLocalStorageValue(stack, "t3code:sidebar:working-expanded", null);
+    setScopedLocalStorageValue(stack, "t3code:sidebar:settled-expanded", null);
     setK3SidebarInboxEnabled(true);
-    stack.defer(() => {
-      if (prevExpanded === null) window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
-      else window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, prevExpanded);
-    });
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: true });
@@ -1527,6 +1531,14 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
         assistantMessageId: null,
       },
     });
+    const settledThread = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("settled-0"),
+      projectId: proj.id,
+      title: "Settled Zero",
+      settledOverride: "settled",
+      settledAt: "2026-01-01T00:00:00.000Z",
+    });
     const activeAKey = scopedThreadKey(scopeThreadRef(activeA.environmentId, activeA.id));
     const activeBKey = scopedThreadKey(scopeThreadRef(activeB.environmentId, activeB.id));
     const selection = useThreadSelectionStore.getState();
@@ -1540,6 +1552,7 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
       activeA,
       activeB,
       workingThread,
+      settledThread,
     ]);
     vi.mocked(useThreadRouteTarget).mockReset();
     vi.mocked(useServerConfigs).mockReturnValue(
@@ -1559,73 +1572,138 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
       vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
     });
 
-    const root = createRootRoute({
-      component: () => (
-        <SidebarProvider>
-          <div style={{ height: "600px", width: "256px", overflowY: "auto" }}>
-            <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
-          </div>
-        </SidebarProvider>
-      ),
-    });
-    const router = createRouter({
-      routeTree: root.addChildren([
-        createRoute({ getParentRoute: () => root, path: "/" }),
-        createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
-      ]),
-      history: createMemoryHistory({ initialEntries: ["/local/active-1"] }),
-      disableGlobalCatchBoundary: true,
-    });
-
-    await using screen = await render(
-      <I18nProvider>
-        <RouterProvider router={router} />
-      </I18nProvider>,
-      { router: false },
-    );
-
-    // Mixed grouped + ungrouped Active stays in one continuous inbox box and ArrowRight enters Active group
-    const header = screen.getByTestId("k3-sidebar-inbox-header");
-    await expect.element(header).toHaveAttribute("data-k3-inbox-closed", "false");
-    const toggle = screen.getByTestId("k3-sidebar-inbox-toggle").element() as HTMLElement;
-    toggle.focus();
-    await userEvent.keyboard("{ArrowRight}");
-    expect(document.activeElement?.getAttribute("data-sidebar-row")).toBe("group:active:g1");
-
-    // Collapsing inbox clears hidden Active multi-selection and keeps prev/next working from hidden open route
-    await act(() => {
-      useThreadSelectionStore.setState({
-        selectedThreadKeys: new Set([activeAKey, activeBKey]),
-        anchorThreadKey: activeAKey,
+    const createSidebarRouter = () => {
+      const root = createRootRoute({
+        component: () => (
+          <SidebarProvider>
+            <div style={{ height: "600px", width: "256px", overflowY: "auto" }}>
+              <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+            </div>
+          </SidebarProvider>
+        ),
       });
-    });
-    await userEvent.click(page.elementLocator(toggle));
-    await expect.element(page.elementLocator(toggle)).toHaveAttribute("aria-expanded", "false");
-    expect(useThreadSelectionStore.getState().selectedThreadKeys.size).toBe(0);
+      return createRouter({
+        routeTree: root.addChildren([
+          createRoute({ getParentRoute: () => root, path: "/" }),
+          createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
+        ]),
+        history: createMemoryHistory({ initialEntries: ["/local/active-1"] }),
+        disableGlobalCatchBoundary: true,
+      });
+    };
 
-    const modKey = isMacPlatform(navigator.platform) ? "Meta" : "Control";
-    await userEvent.keyboard(`{${modKey}>}{Shift>}{BracketRight}{/Shift}{/${modKey}}`);
-    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/local/working-0"));
+    const router = createSidebarRouter();
+    {
+      await using screen = await render(
+        <I18nProvider>
+          <RouterProvider router={router} />
+        </I18nProvider>,
+        { router: false },
+      );
 
-    await act(() =>
-      router.navigate({
-        to: "/$environmentId/$threadId",
-        params: { environmentId: "local", threadId: "active-1" },
-      }),
-    );
-    await userEvent.keyboard(`{${modKey}>}{Shift>}{BracketLeft}{/Shift}{/${modKey}}`);
-    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/local/pinned-0"));
+      // With no saved values, inbox, Working, and Settled all start collapsed
+      const header = screen.getByTestId("k3-sidebar-inbox-header");
+      const toggle = screen.getByTestId("k3-sidebar-inbox-toggle").element() as HTMLElement;
+      const workingToggle = screen.container.querySelector<HTMLElement>(
+        '[data-sidebar-row="shelf:working"]',
+      )!;
+      const settledToggle = screen.container.querySelector<HTMLElement>(
+        '[data-sidebar-row="shelf:settled"]',
+      )!;
+      await expect.element(header).toHaveAttribute("data-k3-inbox-closed", "true");
+      await expect.element(page.elementLocator(toggle)).toHaveAttribute("aria-expanded", "false");
+      await expect
+        .element(page.elementLocator(workingToggle))
+        .toHaveAttribute("aria-expanded", "false");
+      await expect
+        .element(page.elementLocator(settledToggle))
+        .toHaveAttribute("aria-expanded", "false");
+      expect(screen.container.querySelectorAll('[data-testid="k3-sidebar-inbox-row"]').length).toBe(
+        0,
+      );
+
+      // Manual expand opens inbox and persists saved state; ArrowRight enters Active group
+      await userEvent.click(page.elementLocator(toggle));
+      await expect.element(header).toHaveAttribute("data-k3-inbox-closed", "false");
+      await expect.element(page.elementLocator(toggle)).toHaveAttribute("aria-expanded", "true");
+      expect(window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY)).toBe("true");
+      toggle.focus();
+      await userEvent.keyboard("{ArrowRight}");
+      expect(document.activeElement?.getAttribute("data-sidebar-row")).toBe("group:active:g1");
+
+      // Collapsing inbox clears hidden Active multi-selection and keeps prev/next working from hidden open route
+      await act(() => {
+        useThreadSelectionStore.setState({
+          selectedThreadKeys: new Set([activeAKey, activeBKey]),
+          anchorThreadKey: activeAKey,
+        });
+      });
+      await userEvent.click(page.elementLocator(workingToggle));
+      await expect
+        .element(page.elementLocator(workingToggle))
+        .toHaveAttribute("aria-expanded", "true");
+      expect(window.localStorage.getItem("t3code:sidebar:working-expanded")).toBe("true");
+
+      await userEvent.click(page.elementLocator(toggle));
+      await expect.element(page.elementLocator(toggle)).toHaveAttribute("aria-expanded", "false");
+      expect(window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY)).toBe("false");
+      expect(useThreadSelectionStore.getState().selectedThreadKeys.size).toBe(0);
+
+      const modKey = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+      await userEvent.keyboard(`{${modKey}>}{Shift>}{BracketRight}{/Shift}{/${modKey}}`);
+      await vi.waitFor(() => expect(router.state.location.pathname).toBe("/local/working-0"));
+
+      await act(() =>
+        router.navigate({
+          to: "/$environmentId/$threadId",
+          params: { environmentId: "local", threadId: "active-1" },
+        }),
+      );
+      await userEvent.keyboard(`{${modKey}>}{Shift>}{BracketLeft}{/Shift}{/${modKey}}`);
+      await vi.waitFor(() => expect(router.state.location.pathname).toBe("/local/pinned-0"));
+
+      // Re-open inbox and collapse Working before remounting to verify saved states restore without launch reset
+      await userEvent.click(page.elementLocator(toggle));
+      await expect.element(page.elementLocator(toggle)).toHaveAttribute("aria-expanded", "true");
+      expect(window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY)).toBe("true");
+      await userEvent.click(page.elementLocator(workingToggle));
+      await expect
+        .element(page.elementLocator(workingToggle))
+        .toHaveAttribute("aria-expanded", "false");
+      expect(window.localStorage.getItem("t3code:sidebar:working-expanded")).toBe("false");
+    }
+
+    {
+      await using remounted = await render(
+        <I18nProvider>
+          <RouterProvider router={createSidebarRouter()} />
+        </I18nProvider>,
+        { router: false },
+      );
+      await expect
+        .element(remounted.getByTestId("k3-sidebar-inbox-toggle"))
+        .toHaveAttribute("aria-expanded", "true");
+      await expect
+        .element(
+          page.elementLocator(
+            remounted.container.querySelector<HTMLElement>('[data-sidebar-row="shelf:working"]')!,
+          ),
+        )
+        .toHaveAttribute("aria-expanded", "false");
+      await expect
+        .element(
+          page.elementLocator(
+            remounted.container.querySelector<HTMLElement>('[data-sidebar-row="shelf:settled"]')!,
+          ),
+        )
+        .toHaveAttribute("aria-expanded", "false");
+    }
   });
 
   it("windows 1000 Active inbox threads in real Sidebar to keep mounted DOM rows bounded", async () => {
     using stack = new DisposableStack();
-    const prevExpanded = window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
-    window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, null);
     setK3SidebarInboxEnabled(true);
-    stack.defer(() => {
-      if (prevExpanded === null) window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
-      else window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, prevExpanded);
-    });
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
@@ -1676,6 +1754,13 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
     await expect
       .element(screen.getByTestId("k3-sidebar-inbox-total-count"))
       .toHaveTextContent("1000");
+    const toggle = screen.getByTestId("k3-sidebar-inbox-toggle");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.container.querySelectorAll('[data-testid="k3-sidebar-inbox-row"]').length).toBe(
+      0,
+    );
+
+    await userEvent.click(toggle);
     const mountedCount = screen.container.querySelectorAll(
       '[data-testid="k3-sidebar-inbox-row"]',
     ).length;
@@ -1683,7 +1768,6 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
     expect(mountedCount).toBeLessThan(65);
     expect(screen.container.querySelector('[data-k3-inbox-spacer="bottom"]')).not.toBeNull();
 
-    const toggle = screen.getByTestId("k3-sidebar-inbox-toggle");
     await userEvent.click(toggle);
     expect(screen.container.querySelectorAll('[data-testid="k3-sidebar-inbox-row"]').length).toBe(
       0,
@@ -1698,21 +1782,14 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
 
   it("anchors windowed ungrouped rows after a tall Active group (>600px) and recalculates when the group collapses", async () => {
     using stack = new DisposableStack();
-    const prevExpanded = window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
-    const prevCollapsedGroups = window.localStorage.getItem("t3code:sidebar:collapsed-groups");
-    window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
-    window.localStorage.removeItem("t3code:sidebar:collapsed-groups");
+    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:collapsed-groups", null);
     setK3SidebarInboxEnabled(true);
     const style = document.createElement("style");
     style.textContent = appCss;
     document.head.append(style);
     stack.defer(() => {
       style.remove();
-      if (prevExpanded === null) window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
-      else window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, prevExpanded);
-      if (prevCollapsedGroups === null)
-        window.localStorage.removeItem("t3code:sidebar:collapsed-groups");
-      else window.localStorage.setItem("t3code:sidebar:collapsed-groups", prevCollapsedGroups);
     });
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
