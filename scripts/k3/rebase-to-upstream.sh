@@ -110,20 +110,24 @@ else
     echo "  [dry-run] Would run: git fetch --tags ${REMOTE}"
   else
     git fetch --tags "$REMOTE"
-    if ! git rev-parse --verify "${TARGET_REF}^{commit}" >/dev/null 2>&1; then
+    if ! git rev-parse --verify --end-of-options "${TARGET_REF}^{commit}" >/dev/null 2>&1; then
+      if [[ "$TARGET_REF" == *:* ]]; then
+        echo "Error: invalid target ref '${TARGET_REF}' (refspec with ':' is forbidden)." >&2
+        exit 1
+      fi
       if [[ "$TARGET_REF" == "${REMOTE}/"* ]]; then
         FETCH_SPEC="${TARGET_REF#"${REMOTE}/"}"
         if [[ -z "$FETCH_SPEC" || "$FETCH_SPEC" == -* ]]; then
           echo "Error: invalid remote tracking branch ref '${TARGET_REF}'." >&2
           exit 1
         fi
-        git fetch "$REMOTE" -- "refs/heads/${FETCH_SPEC}:refs/remotes/${REMOTE}/${FETCH_SPEC}"
+        git fetch -- "$REMOTE" "refs/heads/${FETCH_SPEC}:refs/remotes/${REMOTE}/${FETCH_SPEC}"
       else
         if [[ "$TARGET_REF" == -* ]]; then
           echo "Error: invalid target ref '${TARGET_REF}'." >&2
           exit 1
         fi
-        git fetch "$REMOTE" -- "$TARGET_REF"
+        git fetch -- "$REMOTE" "$TARGET_REF"
       fi
     fi
   fi
@@ -198,8 +202,8 @@ echo "  Diff surface OK (all changed files are within allowed K3 paths)."
 
 echo "==> [6/6] Running K3 regression tests, apps/web typecheck, and apps/web production build..."
 if [[ "$DRY_RUN" == true ]]; then
-  echo "  [dry-run] Would run: pnpm --filter @t3tools/web exec vp test run src/k3/commandSpotlight/__tests__ src/k3/commandDetail/__tests__ src/k3/sidebarInbox/__tests__"
-  echo "  [dry-run] Would run: node --test scripts/k3/__tests__/apply-web-patch.test.mjs"
+  echo "  [dry-run] Would run: pnpm --filter @t3tools/web exec vp test run src/k3/commandSpotlight/__tests__ src/k3/commandDetail/__tests__ src/k3/projectScopeFollow/__tests__ src/k3/sidebarInbox/__tests__ src/k3/projectLastThread/__tests__"
+  echo "  [dry-run] Would run: node --test scripts/k3/__tests__/apply-web-patch.test.mjs scripts/k3/__tests__/sync.test.mjs"
   echo "  [dry-run] Would run: pnpm exec effect-tsgo vp check --no-fmt --no-error-on-unmatched-pattern apps/web"
   echo "  [dry-run] Would run: pnpm --filter @t3tools/web build"
   echo ""
@@ -213,10 +217,17 @@ if [[ ! -d "apps/web/src/k3/commandSpotlight/__tests__" ]]; then
 fi
 
 echo "  -> Running K3 unit and browser tests..."
-pnpm --filter @t3tools/web exec vp test run src/k3/commandSpotlight/__tests__ src/k3/commandDetail/__tests__ src/k3/sidebarInbox/__tests__
+K3_TEST_DIRS=("src/k3/commandSpotlight/__tests__" "src/k3/commandDetail/__tests__" "src/k3/sidebarInbox/__tests__")
+if [[ -d "apps/web/src/k3/projectScopeFollow/__tests__" ]]; then
+  K3_TEST_DIRS+=("src/k3/projectScopeFollow/__tests__")
+fi
+if [[ -d "apps/web/src/k3/projectLastThread/__tests__" ]]; then
+  K3_TEST_DIRS+=("src/k3/projectLastThread/__tests__")
+fi
+pnpm --filter @t3tools/web exec vp test run "${K3_TEST_DIRS[@]}"
 
-echo "  -> Running K3 ASAR patcher unit tests..."
-node --test scripts/k3/__tests__/apply-web-patch.test.mjs
+echo "  -> Running K3 script unit tests..."
+node --test scripts/k3/__tests__/apply-web-patch.test.mjs scripts/k3/__tests__/sync.test.mjs
 
 echo "  -> Running apps/web typecheck..."
 pnpm exec effect-tsgo vp check --no-fmt --no-error-on-unmatched-pattern apps/web
