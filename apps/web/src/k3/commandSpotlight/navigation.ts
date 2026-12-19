@@ -43,6 +43,13 @@ export function stepSpotlightIndex(
   return currentIndex - 1 >= 0 ? currentIndex - 1 : null;
 }
 
+const OVERLAY_WIDGET_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+export function isInsideSpotlightOverlay(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(OVERLAY_WIDGET_SELECTOR) !== null;
+}
+
 export function isSpotlightActionActive(
   action: K3SelectionAction,
   activeSurface: RightPanelSurface | null,
@@ -58,4 +65,12 @@ export function isSpotlightActionActive(
     return activeSurface.kind === "file" && activeSurface.relativePath === action.path;
   }
   return false;
+}
+
+export function findActiveSpotlightIndex(
+  actions: ReadonlyArray<K3SelectionAction>,
+  activeSurface: RightPanelSurface | null,
+): number {
+  if (activeSurface === null) return -1;
+  return actions.findIndex((action) => isSpotlightActionActive(action, activeSurface));
 }
