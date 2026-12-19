@@ -50,6 +50,7 @@ import {
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
 import { useEnvironmentIdentities } from "../state/environments";
+import { useEnvironmentScopeDenied } from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -60,6 +61,7 @@ import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SidebarProvider } from "./ui/sidebar";
+import { K3_SIDEBAR_INBOX_EXPANDED_KEY, setK3SidebarInboxEnabled } from "../k3/sidebarInbox/config";
 
 vi.mock(import("../state/olderSettledShelf"), async (original) => {
   const actual = await original();
@@ -84,6 +86,7 @@ vi.mock(import("../state/server"), async (original) => {
     { key: "mod+1", command: "thread.jump.1" },
     { key: "mod+2", command: "thread.jump.2" },
     { key: "mod+shift+[", command: "thread.previous" },
+    { key: "mod+shift+]", command: "thread.next" },
   ]);
   return { ...(await original()), primaryServerKeybindingsAtom: Atom.make(keybindings) };
 });
@@ -234,6 +237,8 @@ describe("sidebar render isolation", () => {
   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads
   it("does not re-render thread rows when a quick Mod shortcut opens and focuses the terminal", async () => {
     using stack = new DisposableStack();
+    setK3SidebarInboxEnabled(false);
+    stack.defer(() => setK3SidebarInboxEnabled(true));
     const activeProject = project("active");
     const threads = Array.from({ length: 5 }, (_, index) => threadShell(activeProject.id, index));
     const routeThreadRef: ScopedThreadRef = {
@@ -469,6 +474,8 @@ describe("sidebar render isolation", () => {
     // Keep visibility subscriptions fixed while counting route-driven renders.
     using _observer = stubGlobal("IntersectionObserver", undefined);
     using stack = new DisposableStack();
+    setK3SidebarInboxEnabled(false);
+    stack.defer(() => setK3SidebarInboxEnabled(true));
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
@@ -1001,6 +1008,8 @@ describe("sidebar thread card layout", () => {
     stack.defer(() => style.remove());
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
+    setK3SidebarInboxEnabled(false);
+    stack.defer(() => setK3SidebarInboxEnabled(true));
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarRowLayout: layout });
     const shortProject = project("web");
     const longName = "a-project-name-long-enough-to-crowd-any-line-it-is-placed-on";
@@ -1363,5 +1372,475 @@ describe("sidebar thread group collapse", () => {
     await userEvent.click(heading("snoozed"));
     await expect.element(heading("snoozed")).toHaveAttribute("aria-expanded", "true");
     expect(heading("active").getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("K3 sidebar inbox integration on real Sidebar", () => {
+  it("isolates K3SidebarInboxRow renders when switching inbox threads or toggling terminal with inbox enabled", async () => {
+    using _observer = stubGlobal("IntersectionObserver", undefined);
+    using stack = new DisposableStack();
+    const prevExpanded = window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+    window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+    setK3SidebarInboxEnabled(true);
+    stack.defer(() => {
+      if (prevExpanded === null) window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+      else window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, prevExpanded);
+    });
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
+
+    const activeProject = project("inbox-iso");
+    const threads = Array.from({ length: 12 }, (_, index) =>
+      makeThreadFixture({
+        environmentId: EnvironmentId.make("local"),
+        id: ThreadId.make(`inbox-${index}`),
+        projectId: activeProject.id,
+        title: `Inbox ${index}`,
+        createdAt: `2026-01-01T00:${String(index).padStart(2, "0")}:00.000Z`,
+        updatedAt: `2026-01-01T00:${String(index).padStart(2, "0")}:00.000Z`,
+        lastVisitedAt: `2026-01-01T00:${String(20 - index).padStart(2, "0")}:00.000Z`,
+      }),
+    );
+    const keys = threads.map((t) => scopedThreadKey(scopeThreadRef(t.environmentId, t.id)));
+
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useThreadRouteTarget).mockReset();
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          activeProject.environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(useNowMinute).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+    });
+
+    const root = createRootRoute({
+      component: () => (
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      ),
+    });
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({ getParentRoute: () => root, path: "/" }),
+        createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
+      ]),
+      history: createMemoryHistory({ initialEntries: ["/local/inbox-0"] }),
+      disableGlobalCatchBoundary: true,
+    });
+
+    await using screen = await render(
+      <I18nProvider>
+        <RouterProvider router={router} />
+      </I18nProvider>,
+      { router: false },
+    );
+    const row = (index: number) =>
+      page.elementLocator(screen.container.querySelector(`[data-sidebar-row="${keys[index]}"]`)!);
+    await expect.element(row(0)).toHaveAttribute("aria-current", "page");
+
+    using _timers = fakeTimers();
+    const inboxRowRenderCount = () => vi.mocked(useEnvironmentScopeDenied).mock.calls.length;
+    const beforeSwitch = inboxRowRenderCount();
+    await userEvent.click(screen.getByText("Inbox 1", { exact: true }));
+    await expect.element(row(1)).toHaveAttribute("aria-current", "page");
+    // Across 12 inbox rows, only the hovered/activated/deactivated rows may re-render (<= 3, never 12).
+    expect(
+      inboxRowRenderCount() - beforeSwitch,
+      "unaffected inbox rows re-rendered on thread switch",
+    ).toBeLessThanOrEqual(3);
+
+    const beforeQuickMod = inboxRowRenderCount();
+    const terminalTarget = scopeThreadRef(threads[1]!.environmentId, threads[1]!.id);
+    useTerminalUiStateStore.getState().setTerminalOpen(terminalTarget, false);
+    const modKey = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+    await userEvent.keyboard(`{${modKey}>}j{/${modKey}}`);
+    expect(inboxRowRenderCount() - beforeQuickMod, "inbox rows re-rendered on quick Mod+J").toBe(0);
+  });
+
+  it("handles collapsed inbox navigation, selection cleanup, mixed Active groups, and 1000-row windowing on real Sidebar", async () => {
+    using stack = new DisposableStack();
+    const prevExpanded = window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+    window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+    setK3SidebarInboxEnabled(true);
+    stack.defer(() => {
+      if (prevExpanded === null) window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+      else window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, prevExpanded);
+    });
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: true });
+
+    const proj = project("inbox-nav");
+    const pinnedThread = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("pinned-0"),
+      projectId: proj.id,
+      title: "Pinned Zero",
+      pinnedAt: "2026-01-01T00:00:00.000Z",
+      pinOrderKey: "a",
+    });
+    const activeA = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("active-0"),
+      projectId: proj.id,
+      title: "Active Zero",
+      group: { id: "g1" as never, name: "Group One" },
+    });
+    const activeB = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("active-1"),
+      projectId: proj.id,
+      title: "Active One",
+    });
+    const workingThread = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("working-0"),
+      projectId: proj.id,
+      title: "Working Zero",
+      runtime: {
+        status: "running",
+        activeRunId: RunId.make("run-w"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "codex",
+        lastError: null,
+        updatedAt: "2026-01-01T00:05:00.000Z",
+      },
+      latestRun: {
+        runId: RunId.make("run-w"),
+        status: "running",
+        requestedAt: "2026-01-01T00:00:00.000Z",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        completedAt: null,
+        assistantMessageId: null,
+      },
+    });
+    const activeAKey = scopedThreadKey(scopeThreadRef(activeA.environmentId, activeA.id));
+    const activeBKey = scopedThreadKey(scopeThreadRef(activeB.environmentId, activeB.id));
+    const selection = useThreadSelectionStore.getState();
+    selection.clearSelection();
+    stack.defer(() => selection.clearSelection());
+
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      pinnedThread,
+      activeA,
+      activeB,
+      workingThread,
+    ]);
+    vi.mocked(useThreadRouteTarget).mockReset();
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          proj.environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(useNowMinute).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+    });
+
+    const root = createRootRoute({
+      component: () => (
+        <SidebarProvider>
+          <div style={{ height: "600px", width: "256px", overflowY: "auto" }}>
+            <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+          </div>
+        </SidebarProvider>
+      ),
+    });
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({ getParentRoute: () => root, path: "/" }),
+        createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
+      ]),
+      history: createMemoryHistory({ initialEntries: ["/local/active-1"] }),
+      disableGlobalCatchBoundary: true,
+    });
+
+    await using screen = await render(
+      <I18nProvider>
+        <RouterProvider router={router} />
+      </I18nProvider>,
+      { router: false },
+    );
+
+    // Mixed grouped + ungrouped Active stays in one continuous inbox box and ArrowRight enters Active group
+    const header = screen.getByTestId("k3-sidebar-inbox-header");
+    await expect.element(header).toHaveAttribute("data-k3-inbox-closed", "false");
+    const toggle = screen.getByTestId("k3-sidebar-inbox-toggle").element() as HTMLElement;
+    toggle.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(document.activeElement?.getAttribute("data-sidebar-row")).toBe("group:active:g1");
+
+    // Collapsing inbox clears hidden Active multi-selection and keeps prev/next working from hidden open route
+    await act(() => {
+      useThreadSelectionStore.setState({
+        selectedThreadKeys: new Set([activeAKey, activeBKey]),
+        anchorThreadKey: activeAKey,
+      });
+    });
+    await userEvent.click(page.elementLocator(toggle));
+    await expect.element(page.elementLocator(toggle)).toHaveAttribute("aria-expanded", "false");
+    expect(useThreadSelectionStore.getState().selectedThreadKeys.size).toBe(0);
+
+    const modKey = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+    await userEvent.keyboard(`{${modKey}>}{Shift>}{BracketRight}{/Shift}{/${modKey}}`);
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/local/working-0"));
+
+    await act(() =>
+      router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: "local", threadId: "active-1" },
+      }),
+    );
+    await userEvent.keyboard(`{${modKey}>}{Shift>}{BracketLeft}{/Shift}{/${modKey}}`);
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/local/pinned-0"));
+  });
+
+  it("windows 1000 Active inbox threads in real Sidebar to keep mounted DOM rows bounded", async () => {
+    using stack = new DisposableStack();
+    const prevExpanded = window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+    window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+    setK3SidebarInboxEnabled(true);
+    stack.defer(() => {
+      if (prevExpanded === null) window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+      else window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, prevExpanded);
+    });
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
+
+    const proj = project("inbox-1000");
+    const manyThreads = Array.from({ length: 1000 }, (_, i) =>
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(`mass-${i}`),
+        projectId: proj.id,
+        title: `Mass thread ${i}`,
+        createdAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + i * 1000).toISOString(),
+        updatedAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + i * 1000).toISOString(),
+        lastVisitedAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + i * 1000).toISOString(),
+      }),
+    );
+
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(manyThreads);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          proj.environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(useNowMinute).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useThreadRouteTarget).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <div style={{ height: "600px", width: "256px", overflowY: "auto" }}>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+
+    await expect
+      .element(screen.getByTestId("k3-sidebar-inbox-total-count"))
+      .toHaveTextContent("1000");
+    const mountedCount = screen.container.querySelectorAll(
+      '[data-testid="k3-sidebar-inbox-row"]',
+    ).length;
+    expect(mountedCount).toBeGreaterThan(0);
+    expect(mountedCount).toBeLessThan(65);
+    expect(screen.container.querySelector('[data-k3-inbox-spacer="bottom"]')).not.toBeNull();
+
+    const toggle = screen.getByTestId("k3-sidebar-inbox-toggle");
+    await userEvent.click(toggle);
+    expect(screen.container.querySelectorAll('[data-testid="k3-sidebar-inbox-row"]').length).toBe(
+      0,
+    );
+    await userEvent.click(toggle);
+    const remountedCount = screen.container.querySelectorAll(
+      '[data-testid="k3-sidebar-inbox-row"]',
+    ).length;
+    expect(remountedCount).toBeGreaterThan(0);
+    expect(remountedCount).toBeLessThan(65);
+  });
+
+  it("anchors windowed ungrouped rows after a tall Active group (>600px) and recalculates when the group collapses", async () => {
+    using stack = new DisposableStack();
+    const prevExpanded = window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+    const prevCollapsedGroups = window.localStorage.getItem("t3code:sidebar:collapsed-groups");
+    window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+    window.localStorage.removeItem("t3code:sidebar:collapsed-groups");
+    setK3SidebarInboxEnabled(true);
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => {
+      style.remove();
+      if (prevExpanded === null) window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+      else window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, prevExpanded);
+      if (prevCollapsedGroups === null)
+        window.localStorage.removeItem("t3code:sidebar:collapsed-groups");
+      else window.localStorage.setItem("t3code:sidebar:collapsed-groups", prevCollapsedGroups);
+    });
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
+
+    const proj = project("inbox-tall-group");
+    const groupThreads = Array.from({ length: 16 }, (_, i) =>
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(`grp-${i}`),
+        projectId: proj.id,
+        title: `Grouped item ${i}`,
+        group: { id: "g-tall" as never, name: "Tall Active Group" },
+        lastVisitedAt: new Date(Date.parse("2026-01-01T00:59:00.000Z") - i * 1000).toISOString(),
+      }),
+    );
+    const ungroupedThreads = Array.from({ length: 100 }, (_, i) =>
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(`ungrouped-${i}`),
+        projectId: proj.id,
+        title: `Ungrouped thread ${i}`,
+        createdAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + i * 1000).toISOString(),
+        updatedAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + i * 1000).toISOString(),
+        // Reverse so ungrouped-0 is most recently viewed (first ungrouped item)
+        lastVisitedAt: new Date(Date.parse("2026-01-01T00:50:00.000Z") - i * 1000).toISOString(),
+      }),
+    );
+
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([...groupThreads, ...ungroupedThreads]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          proj.environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(useNowMinute).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useThreadRouteTarget).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+    });
+
+    await using screen = await render(
+      <SidebarProvider className="!min-h-0 h-[600px] w-64">
+        <div
+          style={{
+            height: "600px",
+            width: "256px",
+            display: "flex",
+            flexDirection: "column",
+            overflow: "hidden",
+          }}
+        >
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+
+    const firstKey = scopedThreadKey(
+      scopeThreadRef(ungroupedThreads[0]!.environmentId, ungroupedThreads[0]!.id),
+    );
+    const deeperKey = scopedThreadKey(
+      scopeThreadRef(ungroupedThreads[30]!.environmentId, ungroupedThreads[30]!.id),
+    );
+    const scroller = screen.container.querySelector<HTMLElement>(
+      '[data-slot="scroll-area-viewport"]',
+    )!;
+    expect(scroller).not.toBeNull();
+    expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
+    const firstRowBefore = screen.container.querySelector<HTMLElement>(
+      `[data-sidebar-row="${firstKey}"]`,
+    )!;
+    expect(firstRowBefore).not.toBeNull();
+    const ungroupedStartOffset =
+      firstRowBefore.getBoundingClientRect().top -
+      scroller.getBoundingClientRect().top +
+      scroller.scrollTop;
+    // Confirm the expanded group pushes ungrouped-0 past 600px (> 400px overscan).
+    expect(ungroupedStartOffset).toBeGreaterThanOrEqual(600);
+
+    // Scroll deep into ungrouped items so top spacer mounts, then scroll back to the exact
+    // 1st ungrouped item and verify ungrouped-0 re-mounts with no blank topSpacer gap.
+    scroller.scrollTop = ungroupedStartOffset + 1200;
+    scroller.dispatchEvent(new Event("scroll"));
+    await expect
+      .poll(() => screen.container.querySelector('[data-k3-inbox-spacer="top"]') !== null)
+      .toBe(true);
+
+    scroller.scrollTop = ungroupedStartOffset;
+    expect(scroller.scrollTop).toBeGreaterThanOrEqual(600);
+    scroller.dispatchEvent(new Event("scroll"));
+    await expect
+      .poll(() => screen.container.querySelector(`[data-sidebar-row="${firstKey}"]`) !== null)
+      .toBe(true);
+    expect(screen.container.querySelector('[data-k3-inbox-spacer="top"]')).toBeNull();
+    expect(screen.container.querySelector(`[data-sidebar-row="${deeperKey}"]`)).toBeNull();
+
+    // Collapse the tall group while scrolled at ~ungroupedStartOffset -> list resize recalculates
+    // immediately so a top spacer appears and deeperKey (previously offscreen) mounts.
+    const groupHeading = screen.container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-row="group:active:g-tall"]',
+    )!;
+    await act(() => groupHeading.click());
+    await expect
+      .element(page.elementLocator(groupHeading))
+      .toHaveAttribute("aria-expanded", "false");
+    await expect
+      .poll(() => screen.container.querySelector('[data-k3-inbox-spacer="top"]') !== null)
+      .toBe(true);
+    expect(screen.container.querySelector(`[data-sidebar-row="${deeperKey}"]`)).not.toBeNull();
+
+    // Re-expanding the tall group while scrolled at the same offset recalculates back so ungrouped-0 reappears with no blank gap.
+    await act(() => groupHeading.click());
+    await expect
+      .element(page.elementLocator(groupHeading))
+      .toHaveAttribute("aria-expanded", "true");
+    await expect
+      .poll(() => screen.container.querySelector(`[data-sidebar-row="${firstKey}"]`) !== null)
+      .toBe(true);
+    expect(screen.container.querySelector('[data-k3-inbox-spacer="top"]')).toBeNull();
   });
 });

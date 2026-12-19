@@ -251,6 +251,14 @@ import {
   useActiveRowReveal,
 } from "./sidebar/routeReveal";
 import { resolveFollowScope } from "../k3/projectScopeFollow/resolveFollowScope";
+import {
+  K3SidebarInboxEmptyRow,
+  K3SidebarInboxHeader,
+  K3SidebarInboxRow,
+  K3SidebarInboxSpacer,
+  useK3InboxWindow,
+  useK3SidebarInbox,
+} from "../k3/sidebarInbox";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { copyThreadReference } from "../lib/copyThreadReference";
@@ -363,6 +371,33 @@ export const sidebarProviderEntriesAtom = Atom.make((get) => {
 // Most sidebar renders, such as each environment's reconnect, leave a row's props unchanged.
 const MemoSortableThreadRow = memo(SortableThreadRow);
 
+function wrapSidebarSortingStrategyWithInboxHeader(
+  baseStrategy: ReturnType<typeof createSidebarSortingStrategy>,
+  pinnedDividerIndex: number,
+  inboxHeaderHeight: number,
+): ReturnType<typeof createSidebarSortingStrategy> {
+  if (pinnedDividerIndex < 0 || inboxHeaderHeight <= 0) return baseStrategy;
+  let cachedSource: Parameters<typeof baseStrategy>[0]["rects"] | undefined;
+  let cachedAdjusted: Parameters<typeof baseStrategy>[0]["rects"] = [];
+  return (args) => {
+    if (args.rects !== cachedSource) {
+      cachedSource = args.rects;
+      const dividerRect = args.rects[pinnedDividerIndex];
+      if (dividerRect) {
+        cachedAdjusted = args.rects.slice();
+        cachedAdjusted[pinnedDividerIndex] = {
+          ...dividerRect,
+          height: dividerRect.height + inboxHeaderHeight,
+          bottom: dividerRect.bottom + inboxHeaderHeight,
+        };
+      } else {
+        cachedAdjusted = args.rects;
+      }
+    }
+    return baseStrategy({ ...args, rects: cachedAdjusted });
+  };
+}
+
 // A new strategy changes SortableContext's value, which re-renders every row. React Compiler can't
 // memoize one built in the sidebar body from the derived drag order, but it memoizes one built here.
 function SidebarSortableContext({
@@ -374,12 +409,14 @@ function SidebarSortableContext({
   settledVisibleCount,
   routeThreadKey,
   snoozedThreadCount,
+  inboxHeaderHeight = 0,
 }: Required<
   Omit<Parameters<typeof createSidebarSortingStrategy>[0], "cardHeight" | "slimHeight">
 > & {
+  inboxHeaderHeight?: number;
   children: ReactNode;
 }) {
-  const strategy = createSidebarSortingStrategy({
+  const baseStrategy = createSidebarSortingStrategy({
     items,
     enabled,
     settledOrder,
@@ -388,6 +425,15 @@ function SidebarSortableContext({
     routeThreadKey,
     snoozedThreadCount,
   });
+  const pinnedDividerIndex =
+    inboxHeaderHeight > 0
+      ? items.findIndex((item) => item.kind === "marker" && item.marker === "pinned-divider")
+      : -1;
+  const strategy = wrapSidebarSortingStrategyWithInboxHeader(
+    baseStrategy,
+    pinnedDividerIndex,
+    inboxHeaderHeight,
+  );
   return (
     <SortableContext items={items.map(sidebarListItemId)} strategy={strategy}>
       {children}
@@ -551,8 +597,22 @@ function useSidebarThreads(input: {
     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
 
-  const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
-    partition;
+  const {
+    pinnedThreads,
+    activeThreads: partitionedActiveThreads,
+    workingThreads,
+    snoozedThreads,
+    settledThreads,
+  } = partition;
+  const k3Inbox = useK3SidebarInbox({
+    active: folderGroups === null,
+    activeThreads: partitionedActiveThreads,
+    allThreads: threads,
+    routeRowThreadKey,
+    snoozeNow: partition.snoozeNow,
+  });
+  const activeThreads = k3Inbox.model ? k3Inbox.model.orderedThreads : partitionedActiveThreads;
+  const visibleActiveThreads = k3Inbox.visibleActiveThreads;
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
@@ -613,7 +673,7 @@ function useSidebarThreads(input: {
   const orderedThreads = [
     ...pinnedThreads,
     ...(projectFolders === null
-      ? activeThreads
+      ? visibleActiveThreads
       : projectFolders.flatMap((folder) => folder.threads)),
     ...visibleWorkingThreads,
     ...visibleSnoozedThreads,
@@ -631,6 +691,9 @@ function useSidebarThreads(input: {
   }
   return {
     ...partition,
+    activeThreads,
+    visibleActiveThreads,
+    k3Inbox,
     threads,
     searchableThreads: [
       ...pinnedThreads,
@@ -669,7 +732,12 @@ function useSidebarThreads(input: {
     visibleSnoozedThreads,
     visibleWorkingThreads,
     orderedThreadKeys: orderedThreads.map(threadShellKey),
-    threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread] as const)),
+    visibleThreadKeys: new Set(orderedThreads.map(threadShellKey)),
+    threadByKey: new Map(
+      [...orderedThreads, ...activeThreads].map(
+        (thread) => [threadShellKey(thread), thread] as const,
+      ),
+    ),
     settledThreadKeys: new Set(settledThreads.map(threadShellKey)),
     snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
     sectionByThreadKey,
@@ -1358,6 +1426,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     pinnedThreads,
     draggableThreadKeys,
     activeThreads,
+    visibleActiveThreads,
+    k3Inbox,
     workingThreads,
     snoozedThreads,
     settledThreads,
@@ -1381,6 +1451,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     visibleSnoozedThreads,
     visibleWorkingThreads,
     orderedThreadKeys: allOrderedThreadKeys,
+    visibleThreadKeys,
     threadByKey,
     settledThreadKeys,
     snoozedThreadKeys,
@@ -1409,12 +1480,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
   });
 
+  const [inboxHeaderEl, setInboxHeaderEl] = useState<HTMLElement | null>(null);
+  const toggleK3InboxExpanded = () => {
+    if (k3Inbox.expanded && activeKeys.length > 0) {
+      useThreadSelectionStore.getState().removeFromSelection(activeKeys);
+    }
+    k3Inbox.toggleExpanded();
+  };
+
   const setThreadGroups = useSetThreadGroups();
   const { outlines, groupOutlines, groupOutlinesByGroup, toggleGroup, orderedThreadKeys } =
     useSidebarOutlines({
       sections: [
         ["pinned", pinnedThreads],
-        ["active", projectFolders === null ? activeThreads : []],
+        ["active", projectFolders === null ? visibleActiveThreads : []],
         ["working", workingShelfExpanded ? visibleWorkingThreads : []],
         ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
         ["settled", settledShelfExpanded ? renderedSettledThreads : []],
@@ -1423,6 +1502,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       threadKeys: allOrderedThreadKeys,
       settledThreads,
     });
+  const inboxModelForWindow = k3Inbox.enabled && projectFolders === null ? k3Inbox.model : null;
+  let ungroupedInboxCount = 0;
+  if (inboxModelForWindow !== null) {
+    for (const entry of inboxModelForWindow.items) {
+      if (!outlines.has(entry.threadKey)) ungroupedInboxCount += 1;
+    }
+  }
+  const inboxWindow = useK3InboxWindow({
+    enabled: inboxModelForWindow !== null,
+    expanded: k3Inbox.expanded,
+    ungroupedCount: ungroupedInboxCount,
+    anchorElement: inboxHeaderEl,
+  });
   // Unpin group also covers pinned members the outline hides (other projects, snoozed, settled),
   // since any of them would bring the group back to Pinned.
   const pinnedThreadsByGroup = threadGroups(
@@ -1536,8 +1628,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const orderedThreadKeysRef = useRef(orderedThreadKeys);
   // Read changing maps/sets through refs so streamed events preserve row callbacks.
   const threadByKeyRef = useRef(threadByKey);
+  const visibleThreadKeysRef = useRef(visibleThreadKeys);
+  const visiblePinnedCount = orderedThreadKeys.reduce(
+    (count, key) => (sectionByThreadKey.get(key) === "pinned" ? count + 1 : count),
+    0,
+  );
+  const pinnedCountRef = useRef(visiblePinnedCount);
   const settledThreadKeysRef = useRef(settledThreadKeys);
   const snoozedThreadKeysRef = useRef(snoozedThreadKeys);
+  const sectionByThreadKeyRef = useRef(sectionByThreadKey);
 
   const { draftIds, routeDraftComposer } = useSidebarDrafts(
     scopedProjectKeys,
@@ -1740,22 +1839,29 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const settledKeys = settledThreadKeysRef.current;
     const snoozedKeys = snoozedThreadKeysRef.current;
     const anchorKey = routeThreadKey === threadKey ? routeRowThreadKey : null;
-    const currentIndex = orderedKeys.indexOf(anchorKey ?? threadKey);
-    const nextCardRefs =
-      currentIndex === -1
-        ? []
-        : [
+    const resolvedAnchorKey = anchorKey ?? threadKey;
+    const currentIndex = orderedKeys.indexOf(resolvedAnchorKey);
+    const candidateKeys =
+      currentIndex !== -1
+        ? [
             ...orderedKeys.slice(currentIndex + 1),
             ...(wrap ? orderedKeys.slice(0, currentIndex) : []),
-          ].flatMap((key) => {
-            const thread = threadByKeyRef.current.get(key);
-            return thread &&
-              !settledKeys.has(key) &&
-              !snoozedKeys.has(key) &&
-              !coParkingKeys?.has(key)
-              ? [scopeThreadRef(thread.environmentId, thread.id)]
-              : [];
-          });
+          ]
+        : sectionByThreadKeyRef.current.get(resolvedAnchorKey) === "active"
+          ? (() => {
+              const boundary = Math.min(pinnedCountRef.current, orderedKeys.length);
+              return [
+                ...orderedKeys.slice(boundary),
+                ...(wrap ? orderedKeys.slice(0, boundary) : []),
+              ];
+            })()
+          : [];
+    const nextCardRefs = candidateKeys.flatMap((key) => {
+      const thread = threadByKeyRef.current.get(key);
+      return thread && !settledKeys.has(key) && !snoozedKeys.has(key) && !coParkingKeys?.has(key)
+        ? [scopeThreadRef(thread.environmentId, thread.id)]
+        : [];
+    });
     return () => {
       // Another client can delete, settle or snooze a candidate while the park is pending.
       const now = new Date().toISOString();
@@ -2060,12 +2166,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     commitReleasePosition: true,
   };
   const dndSensors = useSensors(useSensor(SidebarPointerSensor, pointerSensorOptions));
-  const sectionByThreadKeyRef = useRef(sectionByThreadKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes committed list data to refs read by stable drag and sweep callbacks
   useLayoutEffect(() => {
     projectGroupsRef.current = projectGroups;
     orderedThreadKeysRef.current = orderedThreadKeys;
     threadByKeyRef.current = threadByKey;
+    visibleThreadKeysRef.current = visibleThreadKeys;
+    pinnedCountRef.current = visiblePinnedCount;
     settledThreadKeysRef.current = settledThreadKeys;
     snoozedThreadKeysRef.current = snoozedThreadKeys;
     sectionByThreadKeyRef.current = sectionByThreadKey;
@@ -2334,7 +2441,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const pinnedRows = rowsOf(pinnedThreads, "pinned");
     items.push(...pinnedRows);
     items.push({ kind: "marker", marker: "pinned-divider" });
-    const activeRows = rowsOf(activeThreads, "active");
+    const activeRows = rowsOf(visibleActiveThreads, "active");
     items.push({ kind: "marker", marker: "active-placeholder" });
     items.push(...activeRows);
     if (workingThreads.length > 0) {
@@ -2399,6 +2506,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Cache on both fields so layout-key changes trigger the effect even when animate is unchanged.
   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
   const shelfLayoutKey = [
+    k3Inbox.expanded,
     workingShelfExpanded,
     snoozedShelfExpanded,
     settledShelfExpanded,
@@ -2531,6 +2639,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         order.some((key, index) => key !== current[index])
       )
         return null;
+    }
+    if (k3Inbox.enabled && projectFolders === null) {
+      if (
+        source === "active" &&
+        target.section === "active" &&
+        plan.kind === "move-active" &&
+        !plan.unpin &&
+        !plan.unsettle &&
+        !plan.unsnooze &&
+        group === undefined
+      ) {
+        return null;
+      }
+      if (plan.kind === "move-active" && target.section === "active" && target.group === null) {
+        return {
+          target,
+          thread,
+          source,
+          group,
+          plan: { ...plan, assignments: [] },
+        };
+      }
     }
     return { target, thread, source, group, plan };
   };
@@ -2804,7 +2934,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (!api) return;
       const selectedThreadKeys = [...useThreadSelectionStore.getState().selectedThreadKeys];
       const threadKeys = selectedThreadKeys.filter((threadKey) =>
-        threadByKeyRef.current.has(threadKey),
+        visibleThreadKeysRef.current.has(threadKey),
       );
       if (threadKeys.length === 0) return;
       const count = threadKeys.length;
@@ -3008,7 +3138,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }
       if (clicked.value === "mark-unread") {
         for (const thread of markUnreadThreads) {
-          markThreadUnread(scopeThreadRef(thread.environmentId, thread.id));
+          const ref = scopeThreadRef(thread.environmentId, thread.id);
+          k3Inbox.notifyMarkThreadUnread(scopedThreadKey(ref));
+          markThreadUnread(ref);
         }
         clearSelection();
         return;
@@ -3300,6 +3432,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           }
           case "mark-unread":
+            k3Inbox.notifyMarkThreadUnread(scopedThreadKey(threadRef));
             markThreadUnread(threadRef);
             return;
           case "copy-path":
@@ -3428,13 +3561,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (traversalDirection === null && jumpIndex === null) return;
       if (blockConfirmationShortcut(event)) return;
       if (traversalDirection !== null) {
-        navigateToRowKey(
-          resolveAdjacentThreadId({
+        let targetKey: string | null;
+        if (
+          routeRowKey !== null &&
+          !orderedRowKeys.includes(routeRowKey) &&
+          sectionByThreadKey.get(routeRowKey) === "active"
+        ) {
+          const boundary = Math.min(
+            draftIdByRowKey.size + visiblePinnedCount,
+            orderedRowKeys.length,
+          );
+          targetKey =
+            traversalDirection === "next"
+              ? (orderedRowKeys[boundary] ?? orderedRowKeys[0] ?? null)
+              : (orderedRowKeys[boundary - 1] ?? orderedRowKeys.at(-1) ?? null);
+        } else {
+          targetKey = resolveAdjacentThreadId({
             threadIds: orderedRowKeys,
             currentThreadId: routeRowKey,
             direction: traversalDirection,
-          }),
-        );
+          });
+        }
+        navigateToRowKey(targetKey);
         return;
       }
       if (jumpIndex === null) return;
@@ -3456,7 +3604,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     orderedRowKeys,
     routeRowKey,
     routeThreadRef,
+    sectionByThreadKey,
     threadByKey,
+    visiblePinnedCount,
   ]);
 
   const showJumpHints = useThreadJumpHintsVisible(keybindings, routeThreadRef);
@@ -3706,9 +3856,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 settledVisibleCount={settledVisibleCount}
                 routeThreadKey={routeRowThreadKey}
                 snoozedThreadCount={snoozedThreads.length}
+                inboxHeaderHeight={
+                  k3Inbox.enabled && projectFolders === null
+                    ? inboxHeaderEl && inboxHeaderEl.offsetHeight > 0
+                      ? inboxHeaderEl.offsetHeight + 1
+                      : 44
+                    : 0
+                }
               >
                 <ul
                   ref={attachTreeRef}
+                  data-k3-sidebar-inbox-list={
+                    k3Inbox.enabled && projectFolders === null ? "true" : undefined
+                  }
                   // Presentation flattens VoiceOver's list interaction boundary while preserving descendant
                   // controls.
                   role="presentation"
@@ -3725,6 +3885,59 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   )}
                 >
                   {(() => {
+                    const inboxModel =
+                      k3Inbox.enabled && projectFolders === null ? k3Inbox.model : null;
+                    const activeGroupIds: string[] = [];
+                    const seenActiveGroupIds = new Set<string>();
+                    let lastInboxRowKey: string | null = null;
+                    let bandEndRowKey: string | null = null;
+                    const ungroupedInboxIndexByKey = new Map<string, number>();
+                    if (inboxModel !== null) {
+                      let lastAttentionKey: string | null = null;
+                      let hasFollowingNonBand = false;
+                      for (const entry of inboxModel.items) {
+                        const entryOutline = outlines.get(entry.threadKey);
+                        if (entryOutline !== undefined) {
+                          if (!seenActiveGroupIds.has(entryOutline.id)) {
+                            seenActiveGroupIds.add(entryOutline.id);
+                            activeGroupIds.push(entryOutline.id);
+                          }
+                          continue;
+                        }
+                        ungroupedInboxIndexByKey.set(
+                          entry.threadKey,
+                          ungroupedInboxIndexByKey.size,
+                        );
+                        lastInboxRowKey = entry.threadKey;
+                        if (entry.isAttentionBand) {
+                          lastAttentionKey = entry.threadKey;
+                          hasFollowingNonBand = false;
+                        } else if (lastAttentionKey !== null) {
+                          hasFollowingNonBand = true;
+                        }
+                      }
+                      if (lastAttentionKey !== null && hasFollowingNonBand) {
+                        bandEndRowKey = lastAttentionKey;
+                      }
+                    }
+                    const activeGroupIdsKey = activeGroupIds.join(",");
+                    let hasTrailingBottomSpacer = false;
+                    if (inboxWindow.windowed && ungroupedInboxIndexByKey.size > 0) {
+                      let lastRenderedUngroupedIdx = inboxWindow.endIndex - 1;
+                      for (const key of [
+                        routeRowThreadKey,
+                        dragState?.activeKey,
+                        renamingThreadKey,
+                      ]) {
+                        if (!key) continue;
+                        const idx = ungroupedInboxIndexByKey.get(key);
+                        if (idx !== undefined && idx > lastRenderedUngroupedIdx) {
+                          lastRenderedUngroupedIdx = idx;
+                        }
+                      }
+                      hasTrailingBottomSpacer =
+                        lastRenderedUngroupedIdx < ungroupedInboxIndexByKey.size - 1;
+                    }
                     const draggedOutline =
                       dragState === null || isContextDrag
                         ? undefined
@@ -3741,6 +3954,74 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const isCard =
                         section === "active" || section === "pinned" || section === "working";
                       const outline = outlines.get(threadKey);
+                      if (section === "active" && inboxModel !== null && !outline && !folderRow) {
+                        const inboxItem = inboxModel.itemByKey.get(threadKey);
+                        if (inboxItem !== undefined) {
+                          return (
+                            <K3SidebarInboxRow
+                              key={threadKey}
+                              thread={thread}
+                              threadKey={threadKey}
+                              category={inboxItem.category}
+                              statusKind={inboxItem.statusKind}
+                              isAttentionBand={inboxItem.isAttentionBand}
+                              viewedAtMs={inboxItem.viewedAtMs}
+                              canSnoozeRow={inboxItem.canSnoozeRow}
+                              isLastInInbox={
+                                threadKey === lastInboxRowKey && !hasTrailingBottomSpacer
+                              }
+                              isBandEnd={threadKey === bandEndRowKey}
+                              sortableId={threadKey}
+                              contextDrag={isContextDrag}
+                              sortableDisabled={
+                                renamingThreadKey === threadKey ||
+                                !draggableThreadKeys.has(threadKey) ||
+                                optimisticDrop !== null
+                              }
+                              settlementSupported={serverConfigs.has(thread.environmentId)}
+                              snoozeSupported={serverConfigs.has(thread.environmentId)}
+                              dropVerb={
+                                dragState?.activeKey === threadKey
+                                  ? resolveSidebarDropVerb(
+                                      dragState.activeSection,
+                                      dragTargetSection,
+                                    )
+                                  : null
+                              }
+                              sweepAction={
+                                actionSweep?.keys.has(threadKey) ? actionSweep.action : null
+                              }
+                              isActive={routeRowThreadKey === threadKey}
+                              isRouteThread={routeThreadKey === threadKey}
+                              revealRef={
+                                routeRowThreadKey === threadKey ? revealActiveRow : undefined
+                              }
+                              jumpLabel={
+                                showJumpHints ? (jumpLabelByKey.get(threadKey) ?? null) : null
+                              }
+                              projectDisplayName={
+                                projectDisplayNameByKey.get(
+                                  `${thread.environmentId}:${thread.projectId}`,
+                                ) ?? null
+                              }
+                              timestampFormat={timestampFormat}
+                              isRenaming={renamingThreadKey === threadKey}
+                              renamingTitle={renamingThreadKey === threadKey ? renamingTitle : ""}
+                              onThreadClick={handleThreadClickStable}
+                              onThreadActivate={navigateToThread}
+                              onStartRename={startThreadRename}
+                              onRenameTitleChange={setRenamingTitle}
+                              onCommitRename={commitThreadRename}
+                              onCancelRename={cancelThreadRename}
+                              onContextMenu={handleThreadContextMenu}
+                              onSettle={attemptSettleStable}
+                              onActionSweepStart={startActionSweep}
+                              onSnooze={attemptSnooze}
+                              onFileDropThreads={handleThreadFileDrop}
+                            />
+                          );
+                        }
+                      }
                       const rowVariant = outline
                         ? "outline"
                         : folderRow
@@ -3878,6 +4159,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         onDraftContextMenu={handleDraftContextMenu}
                       />,
                     ];
+                    let prevRenderedUngroupedIdx = -1;
                     for (const item of sidebarListItems) {
                       if (item.kind === "group") {
                         const outline = groupOutlines.get(item.key);
@@ -3966,8 +4248,54 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       if (item.kind === "thread") {
                         // Folders draw active rows in their own place below.
                         if (projectFolders !== null && item.section === "active") continue;
-                        if (!item.hidden)
+                        if (!item.hidden) {
+                          if (inboxWindow.windowed && item.section === "active") {
+                            const ungroupedIdx = ungroupedInboxIndexByKey.get(item.key);
+                            if (ungroupedIdx !== undefined) {
+                              const inWindow =
+                                ungroupedIdx >= inboxWindow.startIndex &&
+                                ungroupedIdx < inboxWindow.endIndex;
+                              const forceMount =
+                                item.key === routeRowThreadKey ||
+                                item.key === dragState?.activeKey ||
+                                item.key === renamingThreadKey;
+                              const isLastUngrouped =
+                                ungroupedIdx === ungroupedInboxIndexByKey.size - 1;
+                              if (inWindow || forceMount) {
+                                const skippedCount = ungroupedIdx - prevRenderedUngroupedIdx - 1;
+                                if (skippedCount > 0) {
+                                  items.push(
+                                    <K3SidebarInboxSpacer
+                                      key={`k3-inbox-gap-${prevRenderedUngroupedIdx + 1}`}
+                                      position={
+                                        ungroupedIdx <= inboxWindow.startIndex ? "top" : "bottom"
+                                      }
+                                      heightPx={skippedCount * 40}
+                                    />,
+                                  );
+                                }
+                                items.push(
+                                  renderThreadRow(threadByKey.get(item.key)!, item.section),
+                                );
+                                prevRenderedUngroupedIdx = ungroupedIdx;
+                              } else if (
+                                isLastUngrouped &&
+                                prevRenderedUngroupedIdx < ungroupedIdx
+                              ) {
+                                items.push(
+                                  <K3SidebarInboxSpacer
+                                    key="k3-inbox-gap-tail"
+                                    position="bottom"
+                                    heightPx={(ungroupedIdx - prevRenderedUngroupedIdx) * 40}
+                                    isLast
+                                  />,
+                                );
+                              }
+                              continue;
+                            }
+                          }
                           items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
+                        }
                         continue;
                       }
                       if (projectFolders !== null && item.marker === "active-placeholder") {
@@ -4047,6 +4375,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           );
                           break;
                         case "active-placeholder":
+                          if (inboxModel !== null) {
+                            const showEmptyRow =
+                              k3Inbox.expanded && inboxModel.counts.total === 0 && from === null;
+                            items.push(
+                              <K3SidebarInboxHeader
+                                key="k3-sidebar-inbox-header"
+                                counts={inboxModel.counts}
+                                expanded={k3Inbox.expanded}
+                                hasBodyRows={
+                                  k3Inbox.expanded && (inboxModel.counts.total > 0 || showEmptyRow)
+                                }
+                                activeGroupIdsKey={activeGroupIdsKey}
+                                headerRef={setInboxHeaderEl}
+                                onToggle={toggleK3InboxExpanded}
+                              />,
+                            );
+                          }
                           items.push(
                             <SidebarSectionPlaceholder
                               key="active-placeholder"
@@ -4054,15 +4399,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               label={gt({ context: "sidebar section" })`Active`}
                               showHint={
                                 from !== null &&
-                                (activeThreads.length === 0 ||
+                                (visibleActiveThreads.length === 0 ||
                                   (from === "active" &&
-                                    activeThreads.length === 1 &&
+                                    visibleActiveThreads.length === 1 &&
                                     dragTargetSection !== null &&
                                     dragTargetSection !== "active"))
                               }
                               isDropTarget={dragTargetSection === "active"}
                             />,
                           );
+                          if (
+                            inboxModel !== null &&
+                            k3Inbox.expanded &&
+                            inboxModel.counts.total === 0 &&
+                            from === null
+                          ) {
+                            items.push(<K3SidebarInboxEmptyRow key="k3-sidebar-inbox-empty" />);
+                          }
                           break;
                         case "working-header":
                           items.push(
