@@ -447,20 +447,31 @@ export function buildProjectFolderSections(input: {
     const threads = buckets[index]!;
     if (threads.length === 0 && !group.keepEmpty) continue;
     const collapsed = collapsedKeys.has(group.key);
-    const showAll = !collapsed && showAllKeys.has(group.key);
-    const previewCount = collapsed ? 0 : PROJECT_FOLDER_PREVIEW_COUNT;
-    const tail = threads.slice(previewCount);
+    if (collapsed) {
+      folders.push({
+        key: group.key,
+        collapsed: true,
+        startIndex: input.startIndex + visibleThreads.length,
+        rowCount: 0,
+        hiddenCount: threads.length,
+        dot: resolveProjectFolderDot(threads),
+        canShowLess: false,
+      });
+      continue;
+    }
+    const showAll = showAllKeys.has(group.key);
+    const tail = threads.slice(PROJECT_FOLDER_PREVIEW_COUNT);
     const isSelected = (thread: EnvironmentThreadShell) =>
       `${thread.environmentId}:${thread.id}` === input.selectedThreadKey;
     const hidden = tail.filter((thread) => !isSelected(thread));
     const listsAll = showAll || hidden.length === 0;
     const shown = listsAll
       ? threads
-      : [...threads.slice(0, previewCount), ...tail.filter(isSelected)];
+      : [...threads.slice(0, PROJECT_FOLDER_PREVIEW_COUNT), ...tail.filter(isSelected)];
     const hiddenThreads = listsAll ? [] : hidden;
     folders.push({
       key: group.key,
-      collapsed,
+      collapsed: false,
       startIndex: input.startIndex + visibleThreads.length,
       rowCount: shown.length,
       hiddenCount: hiddenThreads.length,
@@ -978,7 +989,6 @@ export function buildThreadListV2Items(input: {
     workingShelfExpanded: input.workingShelfExpanded === true,
     snoozedShelfExpanded: input.snoozedShelfExpanded === true,
     settledShelfExpanded: input.settledShelfExpanded !== false,
-    workingRouteThreadKey: selectedThreadKey,
     parkedRouteThreadKey: selectedThreadKey,
     settledLimit: input.settledLimit ?? Number.POSITIVE_INFINITY,
     isListedSettled: input.isListedSettled,

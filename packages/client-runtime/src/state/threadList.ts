@@ -334,17 +334,6 @@ function pushToSection<T>(
   }
 }
 
-function routeThreadOnly<T extends Pick<EnvironmentThreadShell, "environmentId" | "id">>(
-  threads: readonly T[],
-  routeThreadKey: string | null,
-): readonly T[] {
-  if (routeThreadKey === null) return EMPTY_THREADS;
-  const routeThread = threads.find(
-    (thread) => scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === routeThreadKey,
-  );
-  return routeThread === undefined ? EMPTY_THREADS : [routeThread];
-}
-
 export interface DeriveThreadListShelvesInput<
   T extends Pick<EnvironmentThreadShell, "environmentId" | "id">,
 > {
@@ -354,7 +343,6 @@ export interface DeriveThreadListShelvesInput<
   readonly workingShelfExpanded: boolean;
   readonly snoozedShelfExpanded: boolean;
   readonly settledShelfExpanded: boolean;
-  readonly workingRouteThreadKey: string | null;
   readonly parkedRouteThreadKey: string | null;
   readonly settledLimit: number;
   readonly isListedSettled?: ((thread: T) => boolean) | undefined;
@@ -405,15 +393,9 @@ export function deriveThreadListShelves<
   const visibleSettledThreads = adjacentGroupMembers(
     pagedSettled.length === input.settledThreads.length ? input.settledThreads : pagedSettled,
   );
-  const renderedSettledThreads = input.settledShelfExpanded
-    ? visibleSettledThreads
-    : routeThreadOnly(visibleSettledThreads, input.parkedRouteThreadKey);
-  const visibleSnoozedThreads = input.snoozedShelfExpanded
-    ? input.snoozedThreads
-    : routeThreadOnly(input.snoozedThreads, input.parkedRouteThreadKey);
-  const visibleWorkingThreads = input.workingShelfExpanded
-    ? input.workingThreads
-    : routeThreadOnly(input.workingThreads, input.workingRouteThreadKey);
+  const renderedSettledThreads = input.settledShelfExpanded ? visibleSettledThreads : EMPTY_THREADS;
+  const visibleSnoozedThreads = input.snoozedShelfExpanded ? input.snoozedThreads : EMPTY_THREADS;
+  const visibleWorkingThreads = input.workingShelfExpanded ? input.workingThreads : EMPTY_THREADS;
 
   return {
     listedSettledThreads,
