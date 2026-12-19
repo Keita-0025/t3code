@@ -260,6 +260,38 @@ describe("K3 command detail panel", () => {
     await expect.element(direct).toHaveAttribute("href", "https://docs.example.com/direct");
   });
 
+  it("opens a standard skill work row as the SKILL.md file", async () => {
+    using _reset = resetRightPanelStore();
+    const row = skillItem("skill-row", "known");
+    using _thread = seedThread([row]);
+    const onToggleWorkEntry = vi.fn();
+
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <TimelineRowCtx value={makeCtx({ onToggleWorkEntry })}>
+          <SimpleWorkEntryRow
+            workEntry={workEntryOf(row)}
+            workspaceRoot="/repo"
+            groupAnchorKey="g"
+          />
+        </TimelineRowCtx>
+      </AppAtomRegistryProvider>,
+    );
+    screen.container.querySelector<HTMLElement>('[data-work-entry-id="skill-row"]')!.click();
+
+    const state = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      THREAD_REF,
+    );
+    expect(
+      state.surfaces.some(
+        (surface) =>
+          surface.kind === "file" && surface.relativePath === "/repo/.agents/skills/known/SKILL.md",
+      ),
+    ).toBe(true);
+    expect(onToggleWorkEntry).not.toHaveBeenCalled();
+  });
+
   it("still opens a resolvable skill as a file", async () => {
     using _reset = resetRightPanelStore();
     const skill = skillItem("skill-known", "known");

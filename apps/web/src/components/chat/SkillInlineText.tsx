@@ -7,6 +7,7 @@ import { matchInlineSkills } from "@t3tools/shared/inlineSkills";
 
 import { useRightPanelStore } from "~/rightPanelStore";
 import { SKILL_CHIP_ICON_SVG } from "../composerInlineChip";
+import { ContextChip, ContextChipLabel } from "../ContextChip";
 import { ContextChipPopover } from "../contextChipParts";
 import { Button } from "../ui/button";
 import { PopoverClose } from "../ui/popover";
@@ -30,6 +31,7 @@ function SkillInlineText(props: {
           description={skillPopoverDescription(skill)}
           copyMarkdown={rawText}
           onViewInstructions={skillInstructionsOpener(props.threadRef, skill)}
+          openOnActivate
         />
       ),
     });
@@ -124,8 +126,23 @@ export function SkillChipPopover(props: {
   description: string | null | undefined;
   copyMarkdown?: string | undefined;
   onViewInstructions: (() => void) | undefined;
+  openOnActivate?: boolean | undefined;
 }) {
   const gt = useGT();
+  if (props.openOnActivate && props.onViewInstructions) {
+    return (
+      <ContextChip
+        kind="skill"
+        render={<button type="button" />}
+        aria-label={gt`Skill ${{ label: props.label }}`}
+        data-markdown-copy={props.copyMarkdown}
+        onClick={props.onViewInstructions}
+      >
+        <SkillChipIcon />
+        <ContextChipLabel>{props.label}</ContextChipLabel>
+      </ContextChip>
+    );
+  }
   return (
     <ContextChipPopover
       kind="skill"

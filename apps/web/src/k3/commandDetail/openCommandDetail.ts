@@ -9,8 +9,12 @@ export function k3CommandDetailOpener(
   ctx: K3SelectionContext,
 ): (() => void) | null {
   const item = adaptWorkLogEntryToSpotlightItem(entry);
-  if (item === null || item.category === "skill") return null;
+  if (item === null) return null;
   const action = classifyK3Selection(item, ctx);
+  if (action.kind === "open-file" && ctx.threadRef) {
+    const threadRef = ctx.threadRef;
+    return () => useRightPanelStore.getState().openFile(threadRef, action.path);
+  }
   if (action.kind !== "detail-panel") return null;
   return () => useRightPanelStore.getState().openK3CommandDetail(action.ref, action.surface);
 }
