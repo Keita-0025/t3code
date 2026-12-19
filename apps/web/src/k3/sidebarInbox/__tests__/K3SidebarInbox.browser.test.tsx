@@ -320,7 +320,7 @@ function setupEnvironment() {
 }
 
 describe("K3 sidebar inbox browser behavior", () => {
-  it("renders agreed dark/light inbox layout, counts, continuous band, deferred demotion, collapse skipping, and shift range selection", async () => {
+  it("starts collapsed by default when unsaved, then renders agreed dark/light inbox layout, counts, continuous band, deferred demotion, collapse skipping, and shift range selection", async () => {
     using _env = setupEnvironment();
     const fx = makeFixtureThreads();
 
@@ -332,7 +332,8 @@ describe("K3 sidebar inbox browser behavior", () => {
     );
 
     const toggle = screen.getByTestId("k3-sidebar-inbox-toggle");
-    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY)).toBeNull();
     await expect.element(screen.getByTestId("k3-sidebar-inbox-total-count")).toHaveTextContent("4");
     await expect
       .element(screen.getByTestId("k3-sidebar-inbox-decision-count"))
@@ -340,6 +341,14 @@ describe("K3 sidebar inbox browser behavior", () => {
     await expect
       .element(screen.getByTestId("k3-sidebar-inbox-report-count"))
       .toHaveTextContent("報告1");
+    expect(screen.container.querySelectorAll('[data-testid="k3-sidebar-inbox-row"]')).toHaveLength(
+      0,
+    );
+
+    // Manual expand opens inbox and persists saved state
+    await userEvent.click(toggle);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY)).toBe("true");
 
     const rows = Array.from(
       screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]'),
@@ -402,6 +411,7 @@ describe("K3 sidebar inbox browser behavior", () => {
     // Collapse preserves counts and hides inbox items; keyboard focus and traversal skip closed rows
     await userEvent.click(toggle);
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY)).toBe("false");
     await expect.element(screen.getByTestId("k3-sidebar-inbox-total-count")).toHaveTextContent("4");
     await expect
       .element(screen.getByTestId("k3-sidebar-inbox-decision-count"))
@@ -419,6 +429,33 @@ describe("K3 sidebar inbox browser behavior", () => {
     await userEvent.click(screen.getByTestId("harness-clear-route"));
     await userEvent.click(screen.getByTestId("harness-next"));
     await expect.element(screen.getByTestId("harness-route")).toHaveTextContent(keyOf(fx.working));
+  });
+
+  it("restores saved inbox open/closed state across mounts without resetting on launch", async () => {
+    using _env = setupEnvironment();
+    const fx = makeFixtureThreads();
+
+    window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");
+    {
+      await using screen = await render(<InboxHarness activeThreads={[fx.approval, fx.report]} />);
+      const toggle = screen.getByTestId("k3-sidebar-inbox-toggle");
+      await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+      expect(
+        screen.container.querySelectorAll('[data-testid="k3-sidebar-inbox-row"]'),
+      ).toHaveLength(2);
+      await userEvent.click(toggle);
+      await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY)).toBe("false");
+    }
+
+    {
+      await using screen = await render(<InboxHarness activeThreads={[fx.approval, fx.report]} />);
+      const toggle = screen.getByTestId("k3-sidebar-inbox-toggle");
+      await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(
+        screen.container.querySelectorAll('[data-testid="k3-sidebar-inbox-row"]'),
+      ).toHaveLength(0);
+    }
   });
 
   it("prevents double borders under external K3 theme CSS, supports standalone disable, and handles narrow width with long titles and large counts", async () => {
@@ -472,9 +509,11 @@ describe("K3 sidebar inbox browser behavior", () => {
       .element(screen.getByTestId("k3-sidebar-inbox-report-count"))
       .toHaveTextContent("報告18");
 
-    const headerBtn = screen.getByTestId("k3-sidebar-inbox-toggle").element();
+    const toggle = screen.getByTestId("k3-sidebar-inbox-toggle");
+    const headerBtn = toggle.element();
     expect(headerBtn.scrollWidth).toBeLessThanOrEqual(headerBtn.clientWidth + 1);
 
+    await userEvent.click(toggle);
     const firstRow = screen.container.querySelector<HTMLElement>(
       '[data-testid="k3-sidebar-inbox-row"]',
     )!;
@@ -493,7 +532,13 @@ describe("K3 sidebar inbox browser behavior", () => {
   it("renders empty inbox cleanly when Active has zero threads", async () => {
     using _env = setupEnvironment();
     await using screen = await render(<InboxHarness activeThreads={[]} />);
+    const toggle = screen.getByTestId("k3-sidebar-inbox-toggle");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
     await expect.element(screen.getByTestId("k3-sidebar-inbox-total-count")).toHaveTextContent("0");
+    expect(screen.container.querySelector('[data-testid="k3-sidebar-inbox-empty"]')).toBeNull();
+
+    await userEvent.click(toggle);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
     await expect
       .element(screen.getByTestId("k3-sidebar-inbox-empty"))
       .toHaveTextContent("受信箱は空です");
@@ -501,6 +546,7 @@ describe("K3 sidebar inbox browser behavior", () => {
 
   it("updates viewed order on revisit, clears stale mark-unread suppression after visit sync, and holds direct-link/late-arrival unread reports", async () => {
     using _env = setupEnvironment();
+    window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");
     const olderViewed = makeShell("t-old-viewed", "古い閲覧済み", {
       latestRunId: RunId.make("run-old"),
       status: "completed",

@@ -8,6 +8,7 @@ import { AppRoot } from "~/AppRoot";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
 import "~/components/ChatView";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { K3_SIDEBAR_INBOX_EXPANDED_KEY } from "~/k3/sidebarInbox/config";
 import { getRouter } from "~/router";
 import {
   ENVIRONMENT_ID,
@@ -46,6 +47,13 @@ vi.mock(import("~/state/server"), async (original) => {
 });
 
 it("keeps custom thread shortcuts working after the composer takes focus", async () => {
+  using stack = new DisposableStack();
+  const prevExpanded = window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+  window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");
+  stack.defer(() => {
+    if (prevExpanded === null) window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
+    else window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, prevExpanded);
+  });
   const first = threadWithHistory("thread-a", 1);
   const second = threadWithHistory("thread-b", 1);
   const third = threadWithHistory("thread-c", 1);
