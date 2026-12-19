@@ -4,6 +4,7 @@ import { Atom } from "effect/reactivity";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { MessagesTimelineRow } from "../../../components/chat/MessagesTimeline.logic";
+import { SkillChipPopover } from "../../../components/chat/SkillInlineText";
 import { SimpleWorkEntryRow } from "../../../components/chat/TimelineWorkEntryRow";
 import {
   TimelineRowCtx,
@@ -290,6 +291,22 @@ describe("K3 command detail panel", () => {
       ),
     ).toBe(true);
     expect(onToggleWorkEntry).not.toHaveBeenCalled();
+  });
+
+  it("opens skill instructions directly on chip activation without a popover", async () => {
+    const onViewInstructions = vi.fn();
+
+    await using screen = await render(
+      <SkillChipPopover
+        label="known"
+        description="Known skill description"
+        onViewInstructions={onViewInstructions}
+      />,
+    );
+    await screen.getByRole("button", { name: "Skill known" }).click();
+
+    expect(onViewInstructions).toHaveBeenCalledTimes(1);
+    expect(screen.container.textContent).not.toContain("View instructions");
   });
 
   it("still opens a resolvable skill as a file", async () => {

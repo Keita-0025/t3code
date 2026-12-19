@@ -520,6 +520,7 @@ function ComposerSkillNodeView({ node }: NodeViewProps) {
         onViewInstructions={
           skill?.path && actions.environmentId ? () => actions.openMention(skill.path) : undefined
         }
+        openOnActivate
       />
     </NodeViewWrapper>
   );

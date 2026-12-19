@@ -129,7 +129,7 @@ export function SkillChipPopover(props: {
   openOnActivate?: boolean | undefined;
 }) {
   const gt = useGT();
-  if (props.openOnActivate && props.onViewInstructions) {
+  if (props.openOnActivate !== false && props.onViewInstructions) {
     return (
       <ContextChip
         kind="skill"
