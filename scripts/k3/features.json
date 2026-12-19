@@ -1,0 +1,226 @@
+{
+  "schemaVersion": 1,
+  "defaultUpstreamBase": {
+    "ref": "v0.1.16",
+    "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+  },
+  "features": [
+    {
+      "id": "command-spotlight",
+      "name": "コマンド検索 (Command Spotlight)",
+      "enabled": true,
+      "branch": "k3/command-spotlight",
+      "originUpstreamSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "pinnedSha": "2da47649cbe350634e4777986ad5a990b62988c1",
+      "dependsOn": [],
+      "allowedPaths": [
+        "apps/web/src/components/chat/MessagesTimeline.tsx",
+        "apps/web/src/k3/commandSpotlight/**"
+      ],
+      "excludePaths": ["scripts/k3/**"],
+      "exclusiveMarkers": ["apps/web/src/k3/commandSpotlight/", "k3/commandSpotlight"],
+      "tests": [
+        {
+          "name": "command-spotlight-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandSpotlight/__tests__/adapter.test.ts",
+            "src/k3/commandSpotlight/__tests__/classifier.test.ts",
+            "src/k3/commandSpotlight/__tests__/liveLabel.test.ts"
+          ],
+          "requiresBrowser": false
+        },
+        {
+          "name": "command-spotlight-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandSpotlight/__tests__/K3CommandSpotlight.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "ブランチ k3/command-spotlight の apps/web/src/components/chat/MessagesTimeline.tsx および apps/web/src/k3/commandSpotlight/"
+    },
+    {
+      "id": "project-scope-follow",
+      "name": "スコープ追従 (Project Scope Follow)",
+      "enabled": true,
+      "branch": "k3/project-scope-follow",
+      "originUpstreamSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "pinnedSha": "7e9d1693f72946c77e66cb7502e6e76ef3a47021",
+      "dependsOn": [],
+      "allowedPaths": [
+        "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/k3/projectScopeFollow/**"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": ["apps/web/src/k3/projectScopeFollow/", "k3/projectScopeFollow"],
+      "tests": [
+        {
+          "name": "project-scope-follow-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/projectScopeFollow/__tests__/resolveFollowScope.test.ts"
+          ],
+          "requiresBrowser": false
+        }
+      ],
+      "fixHint": "ブランチ k3/project-scope-follow の apps/web/src/components/Sidebar.tsx および apps/web/src/k3/projectScopeFollow/"
+    },
+    {
+      "id": "command-detail-panel",
+      "name": "右詳細パネル (Command Detail Panel)",
+      "enabled": true,
+      "branch": "k3/command-detail-panel",
+      "originUpstreamSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseSha": "e95fbb4a77bb973360d5e781e4dc8b60931d3637",
+      "pinnedSha": "833387b91a20ba289701e8e66d9501c50a316b78",
+      "dependsOn": ["command-spotlight"],
+      "allowedPaths": [
+        "apps/web/src/components/RightPanelTabs.tsx",
+        "apps/web/src/components/chat/RightPanelSurfaceContent.tsx",
+        "apps/web/src/components/chat/TimelineWorkEntryRow.tsx",
+        "apps/web/src/reopenClosedView.ts",
+        "apps/web/src/rightPanelStore.ts",
+        "apps/web/src/k3/commandDetail/**",
+        "apps/web/src/k3/commandSpotlight/K3TurnSpotlightHost.tsx",
+        "apps/web/src/k3/commandSpotlight/__tests__/K3CommandSpotlight.browser.test.tsx"
+      ],
+      "excludePaths": ["scripts/k3/**"],
+      "exclusiveMarkers": ["apps/web/src/k3/commandDetail/", "k3/commandDetail"],
+      "tests": [
+        {
+          "name": "command-detail-panel-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandDetail/__tests__/openCommandDetail.test.ts",
+            "src/k3/commandDetail/__tests__/selection.test.ts",
+            "src/k3/commandDetail/__tests__/surface.test.ts"
+          ],
+          "requiresBrowser": false
+        },
+        {
+          "name": "command-detail-panel-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandDetail/__tests__/K3CommandDetail.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "ブランチ k3/command-detail-panel の apps/web/src/k3/commandDetail/、RightPanelTabs.tsx、rightPanelStore.ts、K3TurnSpotlightHost.tsx"
+    },
+    {
+      "id": "sidebar-inbox",
+      "name": "サイドバー受信箱 (Sidebar Inbox)",
+      "enabled": true,
+      "branch": "k3/sidebar-inbox",
+      "originUpstreamSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseSha": "5a625425be831dd46239fe776b7c0cd04c5fed13",
+      "pinnedSha": "927a02f31df3b30118a9dd70f2624debf8e6c489",
+      "dependsOn": [],
+      "allowedPaths": [
+        "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/components/Sidebar.browser.test.tsx",
+        "apps/web/src/k3/sidebarInbox/**"
+      ],
+      "excludePaths": ["scripts/k3/**"],
+      "exclusiveMarkers": ["apps/web/src/k3/sidebarInbox/", "k3/sidebarInbox"],
+      "tests": [
+        {
+          "name": "sidebar-inbox-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": ["exec", "vp", "test", "run", "src/k3/sidebarInbox/__tests__/model.test.ts"],
+          "requiresBrowser": false
+        },
+        {
+          "name": "sidebar-inbox-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "ブランチ k3/sidebar-inbox の apps/web/src/components/Sidebar.tsx および apps/web/src/k3/sidebarInbox/"
+    },
+    {
+      "id": "project-last-thread",
+      "name": "単一プロジェクト切替の前回チャット復帰 (Project Last Thread)",
+      "enabled": true,
+      "branch": "k3/project-last-thread",
+      "originUpstreamSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "pinnedSha": "35e796f9f1b5e3c6710729e1eec1df900df099de",
+      "dependsOn": [],
+      "allowedPaths": [
+        "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/k3/projectLastThread/**"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": ["apps/web/src/k3/projectLastThread/", "k3/projectLastThread"],
+      "tests": [
+        {
+          "name": "project-last-thread-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/projectLastThread/__tests__/resolver.test.ts"
+          ],
+          "requiresBrowser": false
+        },
+        {
+          "name": "project-last-thread-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/projectLastThread/__tests__/K3ProjectLastThread.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "ブランチ k3/project-last-thread の apps/web/src/components/Sidebar.tsx および apps/web/src/k3/projectLastThread/"
+    }
+  ]
+}
