@@ -19,9 +19,11 @@ export interface K3CommandSpotlightContextValue {
   readonly expandedTurnKeys: ReadonlySet<string>;
   readonly expandedItemIds: ReadonlySet<string>;
   readonly loadedDeferredTurnKeys: ReadonlySet<string>;
+  readonly activeNavTurnKey: string | null;
   readonly setTurnExpanded: (turnKey: string, expanded: boolean) => void;
   readonly toggleTurn: (turnKey: string) => void;
   readonly toggleItem: (itemId: string) => void;
+  readonly setActiveNavTurnKey: (turnKey: string | null) => void;
   readonly markDeferredLoaded: (turnKey: string, expectedThreadKey?: string) => void;
   readonly loadDeferredWork?: K3DeferredWorkLoader | undefined;
 }
@@ -36,9 +38,11 @@ export const K3CommandSpotlightCtx = createContext<K3CommandSpotlightContextValu
   expandedTurnKeys: EMPTY_SET,
   expandedItemIds: EMPTY_SET,
   loadedDeferredTurnKeys: EMPTY_SET,
+  activeNavTurnKey: null,
   setTurnExpanded: NOOP,
   toggleTurn: NOOP,
   toggleItem: NOOP,
+  setActiveNavTurnKey: NOOP,
   markDeferredLoaded: NOOP,
 });
 
@@ -59,6 +63,7 @@ export function K3CommandSpotlightProvider({
   const [identity, setIdentity] = useState(threadKey);
   const [expandedTurnKeys, setExpandedTurnKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedItemIds, setExpandedItemIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [activeNavTurnKey, setActiveNavTurnKey] = useState<string | null>(null);
   const [loadedDeferred, setLoadedDeferred] = useState<{
     readonly threadKey: string;
     readonly keys: ReadonlySet<string>;
@@ -67,14 +72,17 @@ export function K3CommandSpotlightProvider({
   let paintedExpandedTurnKeys = expandedTurnKeys;
   let paintedExpandedItemIds = expandedItemIds;
   let paintedLoadedDeferredTurnKeys = loadedDeferred.keys;
+  let paintedActiveNavTurnKey = activeNavTurnKey;
 
   if (identity !== threadKey) {
     setIdentity(threadKey);
     paintedExpandedTurnKeys = EMPTY_SET;
     paintedExpandedItemIds = EMPTY_SET;
     paintedLoadedDeferredTurnKeys = EMPTY_SET;
+    paintedActiveNavTurnKey = null;
     setExpandedTurnKeys(new Set());
     setExpandedItemIds(new Set());
+    setActiveNavTurnKey(null);
     setLoadedDeferred({ threadKey, keys: new Set() });
   }
 
@@ -124,9 +132,11 @@ export function K3CommandSpotlightProvider({
     expandedTurnKeys: paintedExpandedTurnKeys,
     expandedItemIds: paintedExpandedItemIds,
     loadedDeferredTurnKeys: paintedLoadedDeferredTurnKeys,
+    activeNavTurnKey: paintedActiveNavTurnKey,
     setTurnExpanded,
     toggleTurn,
     toggleItem,
+    setActiveNavTurnKey,
     markDeferredLoaded,
     loadDeferredWork,
   };

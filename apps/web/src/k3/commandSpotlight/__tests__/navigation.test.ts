@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { K3_COMMAND_DETAIL_SURFACE_ID } from "../../commandDetail/surface";
 import {
+  findActiveSpotlightIndex,
   isSpotlightActionActive,
   resolveSpotlightNavKey,
   stepSpotlightIndex,
@@ -82,5 +83,17 @@ describe("isSpotlightActionActive", () => {
     ).toBe(false);
     expect(isSpotlightActionActive({ kind: "external-link" }, detailSurface)).toBe(false);
     expect(isSpotlightActionActive({ kind: "inline" }, null)).toBe(false);
+
+    const actions = [
+      { kind: "open-file" as const, path: "/skills/known/SKILL.md" },
+      {
+        kind: "detail-panel" as const,
+        ref: { environmentId: "env-1" as never, threadId: "thread-1" as never },
+        surface: detailSurface,
+      },
+    ];
+    expect(findActiveSpotlightIndex(actions, fileSurface)).toBe(0);
+    expect(findActiveSpotlightIndex(actions, detailSurface)).toBe(1);
+    expect(findActiveSpotlightIndex(actions, null)).toBe(-1);
   });
 });
