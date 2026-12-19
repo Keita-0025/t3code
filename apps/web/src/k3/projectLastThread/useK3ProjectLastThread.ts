@@ -71,11 +71,15 @@ interface ControllerRuntimeState {
   switchSeq: number;
   clearPendingRevealOnNextRender: boolean;
   inFlight: InFlightSwitchNavigation | null;
-  readonly supersededRouteKeys: Set<string>;
+  /** Route keys initiated by superseded rapid switches mapped to expiry epoch ms. */
+  readonly supersededRouteKeys: Map<string, number>;
   latestCommitted: LatestCommittedSwitch | null;
   snapshot: SnapshotForRecord | null;
   nav: NavigationCallbacks | null;
 }
+
+const MAX_SUPERSEDED_ROUTE_KEYS = 32;
+const SUPERSEDED_ROUTE_TTL_MS = 5000;
 
 const runtimeByToken = new WeakMap<object, ControllerRuntimeState>();
 
@@ -86,7 +90,7 @@ function getOrCreateRuntime(token: object): ControllerRuntimeState {
       switchSeq: 0,
       clearPendingRevealOnNextRender: false,
       inFlight: null,
-      supersededRouteKeys: new Set<string>(),
+      supersededRouteKeys: new Map<string, number>(),
       latestCommitted: null,
       snapshot: null,
       nav: null,
@@ -94,6 +98,33 @@ function getOrCreateRuntime(token: object): ControllerRuntimeState {
     runtimeByToken.set(token, state);
   }
   return state;
+}
+
+function pruneExpiredSuperseded(map: Map<string, number>, nowMs: number): void {
+  for (const [key, expiresAt] of map) {
+    if (expiresAt <= nowMs) {
+      map.delete(key);
+    }
+  }
+}
+
+function addSupersededRouteKey(map: Map<string, number>, routeKey: string | null): void {
+  if (!routeKey) return;
+  const nowMs = Date.now();
+  pruneExpiredSuperseded(map, nowMs);
+  map.delete(routeKey);
+  if (map.size >= MAX_SUPERSEDED_ROUTE_KEYS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(routeKey, nowMs + SUPERSEDED_ROUTE_TTL_MS);
+}
+
+function consumeSupersededRouteKey(map: Map<string, number>, routeKey: string): boolean {
+  const expiresAt = map.get(routeKey);
+  if (expiresAt === undefined) return false;
+  map.delete(routeKey);
+  return expiresAt > Date.now();
 }
 
 export interface K3ProjectLastThreadController {
@@ -129,17 +160,6 @@ export interface UseK3ProjectLastThreadSyncInput {
     projectRef: ScopedProjectRef,
   ) => Promise<{ draftId: DraftId; threadId: string } | null>;
   readonly resolveNewDraftProjectRef: (group: SidebarProjectSnapshot) => ScopedProjectRef;
-}
-
-const MAX_SUPERSEDED_ROUTE_KEYS = 32;
-
-function addSupersededRouteKey(set: Set<string>, routeKey: string | null): void {
-  if (!routeKey) return;
-  if (set.size >= MAX_SUPERSEDED_ROUTE_KEYS) {
-    const oldest = set.values().next().value;
-    if (oldest !== undefined) set.delete(oldest);
-  }
-  set.add(routeKey);
 }
 
 function resolveCurrentRouteState(snapshot: SnapshotForRecord): K3ProjectSwitchRouteState {
@@ -205,6 +225,24 @@ function resolveCurrentRouteState(snapshot: SnapshotForRecord): K3ProjectSwitchR
   return { kind: "other" };
 }
 
+function buildActionForCurrentRoute(route: K3ProjectSwitchRouteState): K3ProjectSwitchAction {
+  if (route.kind === "thread") {
+    return {
+      kind: "thread",
+      threadRef: scopeThreadRef(route.environmentId, route.threadId),
+      source: "remembered",
+    };
+  }
+  if (route.kind === "draft" && route.promotedTo == null) {
+    return {
+      kind: "draft",
+      draftId: route.draftId,
+      source: "remembered-draft",
+    };
+  }
+  return { kind: "stay", reason: "not-single-project" };
+}
+
 function recordCurrentRouteIfEligible(snapshot: SnapshotForRecord): void {
   const current = resolveCurrentRouteState(snapshot);
   const nowIso = new Date().toISOString();
@@ -246,11 +284,16 @@ function recordCurrentRouteIfEligible(snapshot: SnapshotForRecord): void {
   }
 }
 
-function readAllDraftRecords(): K3ProjectLastThreadDraftRecord[] {
+function readAllDraftRecords(
+  allThreads: readonly EnvironmentThreadShell[],
+): K3ProjectLastThreadDraftRecord[] {
   const store = useComposerDraftStore.getState();
   const records: K3ProjectLastThreadDraftRecord[] = [];
+  const seenDraftIds = new Set<string>();
+
   for (const [rawDraftId, session] of Object.entries(store.draftThreadsByThreadKey)) {
     const draftId = rawDraftId as DraftId;
+    seenDraftIds.add(draftId);
     const draft = store.draftsByThreadKey[draftId];
     records.push({
       draftId,
@@ -258,10 +301,36 @@ function readAllDraftRecords(): K3ProjectLastThreadDraftRecord[] {
       environmentId: session.environmentId,
       projectId: session.projectId,
       createdAt: session.createdAt,
-      promotedTo: session.promotedTo ?? null,
+      promotedTo: session.promotedTo ?? store.getPromotedDraftRedirect(draftId) ?? null,
       hasUserContent: composerDraftHasUserContent(draft),
     });
   }
+
+  // Include drafts whose session was cleaned up after promotion so remembered drafts follow to the server thread.
+  const promotedRedirects = (
+    store as { readonly promotedDraftRedirects?: Readonly<Record<string, ScopedThreadRef>> }
+  ).promotedDraftRedirects;
+  if (promotedRedirects) {
+    for (const [rawDraftId, targetRef] of Object.entries(promotedRedirects)) {
+      if (seenDraftIds.has(rawDraftId)) continue;
+      const promotedShell = allThreads.find(
+        (candidate) =>
+          candidate.environmentId === targetRef.environmentId &&
+          candidate.id === targetRef.threadId,
+      );
+      if (promotedShell === undefined) continue;
+      records.push({
+        draftId: rawDraftId as DraftId,
+        threadId: promotedShell.id,
+        environmentId: promotedShell.environmentId,
+        projectId: promotedShell.projectId,
+        createdAt: promotedShell.createdAt,
+        promotedTo: targetRef,
+        hasUserContent: false,
+      });
+    }
+  }
+
   return records;
 }
 
@@ -292,9 +361,14 @@ export function useK3ProjectLastThreadController(): K3ProjectLastThreadControlle
       const scopeKey = nextScopeKeys[0]!;
       setPendingSwitch({ seq, scopeKey, hadSupersededInFlight });
     } else {
+      // Preserve current route as reconciliation anchor if an earlier empty-project draft resolves late.
+      const fallbackAction =
+        runtime.snapshot !== null
+          ? buildActionForCurrentRoute(resolveCurrentRouteState(runtime.snapshot))
+          : ({ kind: "stay", reason: "not-single-project" } as const);
       runtime.latestCommitted = {
         seq,
-        action: { kind: "stay", reason: "not-single-project" },
+        action: fallbackAction,
       };
       setPendingSwitch(null);
     }
@@ -304,8 +378,6 @@ export function useK3ProjectLastThreadController(): K3ProjectLastThreadControlle
     const runtime = getOrCreateRuntime(token);
     if (runtime.clearPendingRevealOnNextRender) {
       runtime.clearPendingRevealOnNextRender = false;
-      // An unconsumed pendingKey from before the explicit scope switch (e.g. collapsed/virtualized row)
-      // must not trigger reverse scope-follow and revert the user's new scope choice.
       if (routeRevealKey !== null && reveal.observedKey === routeRevealKey) {
         reveal.pendingKey = null;
         reveal.pendingInPlace = false;
@@ -316,16 +388,14 @@ export function useK3ProjectLastThreadController(): K3ProjectLastThreadControlle
 
     if (runtime.inFlight !== null && runtime.inFlight.expectedRouteKey === routeRevealKey) {
       runtime.inFlight = null;
-      runtime.supersededRouteKeys.clear();
       return;
     }
 
-    if (runtime.supersededRouteKeys.has(routeRevealKey)) {
+    if (consumeSupersededRouteKey(runtime.supersededRouteKeys, routeRevealKey)) {
       // Consume stale reveal from a superseded rapid switch before resolveSidebarRouteReveal runs.
       reveal.observedKey = routeRevealKey;
       reveal.pendingKey = null;
       reveal.pendingInPlace = false;
-      runtime.supersededRouteKeys.delete(routeRevealKey);
     }
   };
 
@@ -349,7 +419,6 @@ export function useK3ProjectLastThreadSync(
 ): void {
   const { token, pendingSwitch, setPendingSwitch } = controller._internal;
 
-  // Keep imperative runtime snapshot and navigation callbacks synced right after commit.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors latest committed sidebar snapshot and callbacks into non-render controller runtime
   useLayoutEffect(() => {
     const runtime = getOrCreateRuntime(token);
@@ -380,7 +449,6 @@ export function useK3ProjectLastThreadSync(
         )
       ) {
         runtime.inFlight = null;
-        runtime.supersededRouteKeys.clear();
       }
     }
   }, [
@@ -398,7 +466,6 @@ export function useK3ProjectLastThreadSync(
     token,
   ]);
 
-  // Passively remember the currently viewed chat for its project whenever stable.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- persists the currently viewed thread or draft per project into external localStorage
   useEffect(() => {
     if (pendingSwitch !== null) return;
@@ -425,13 +492,13 @@ export function useK3ProjectLastThreadSync(
     token,
   ]);
 
-  // Execute explicit single-project switch once the sidebar scope has settled on the target project.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consumes one-shot explicit project switch intent and triggers router navigation
   useEffect(() => {
     if (pendingSwitch === null) return;
     const runtime = getOrCreateRuntime(token);
+    // Always consume pendingSwitch on commit so an archived/overridden scope never leaves it stuck.
+    setPendingSwitch(null);
     if (pendingSwitch.seq !== runtime.switchSeq) {
-      setPendingSwitch(null);
       return;
     }
     if (
@@ -443,7 +510,6 @@ export function useK3ProjectLastThreadSync(
     const targetGroup = input.scopedProjectGroups.find(
       (group) => group.projectKey === pendingSwitch.scopeKey,
     );
-    setPendingSwitch(null);
     if (targetGroup === undefined) {
       runtime.latestCommitted = {
         seq: pendingSwitch.seq,
@@ -475,7 +541,7 @@ export function useK3ProjectLastThreadSync(
       allThreads: input.threads,
       validThreadKeys,
       inboxThreads: input.activeThreads,
-      drafts: readAllDraftRecords(),
+      drafts: readAllDraftRecords(input.threads),
       resolveNewDraftProjectRef: (group) =>
         runtime.nav
           ? runtime.nav.resolveNewDraftProjectRef(group)
@@ -493,7 +559,7 @@ export function useK3ProjectLastThreadSync(
             seq: pendingSwitch.seq,
             action: { kind: "thread", threadRef: ref, source: "remembered" },
           };
-          void runtime.nav?.navigateToThread(ref);
+          void Promise.resolve(runtime.nav?.navigateToThread(ref)).catch(() => {});
         } else if (current.kind === "draft" && current.promotedTo == null) {
           runtime.latestCommitted = {
             seq: pendingSwitch.seq,
@@ -507,34 +573,49 @@ export function useK3ProjectLastThreadSync(
     }
 
     const targetProjectRefKeys = buildGroupProjectRefKeys(targetGroup);
+    const mySeq = pendingSwitch.seq;
 
     if (action.kind === "thread") {
       const expectedRouteKey = buildThreadSwitchRouteKey(
         action.threadRef.environmentId,
         action.threadRef.threadId,
       );
+      runtime.supersededRouteKeys.delete(expectedRouteKey);
       runtime.inFlight = {
-        seq: pendingSwitch.seq,
+        seq: mySeq,
         targetScopeKey: pendingSwitch.scopeKey,
         targetProjectRefKeys,
         expectedRouteKey,
       };
-      void runtime.nav?.navigateToThread(action.threadRef);
+      void Promise.resolve(runtime.nav?.navigateToThread(action.threadRef))
+        .catch(() => {})
+        .finally(() => {
+          if (runtime.inFlight?.seq === mySeq) {
+            runtime.inFlight = null;
+          }
+        });
       return;
     }
 
     if (action.kind === "draft") {
+      const expectedRouteKey = `draft:${action.draftId}`;
+      runtime.supersededRouteKeys.delete(expectedRouteKey);
       runtime.inFlight = {
-        seq: pendingSwitch.seq,
+        seq: mySeq,
         targetScopeKey: pendingSwitch.scopeKey,
         targetProjectRefKeys,
-        expectedRouteKey: `draft:${action.draftId}`,
+        expectedRouteKey,
       };
       runtime.nav?.navigateToDraft(action.draftId);
+      // Draft navigation does not return a promise; release guard on next microtask if blocker cancels it.
+      void Promise.resolve().then(() => {
+        if (runtime.inFlight?.seq === mySeq) {
+          runtime.inFlight = null;
+        }
+      });
       return;
     }
 
-    const mySeq = pendingSwitch.seq;
     runtime.inFlight = {
       seq: mySeq,
       targetScopeKey: pendingSwitch.scopeKey,
@@ -546,39 +627,50 @@ export function useK3ProjectLastThreadSync(
       runtime.inFlight = null;
       return;
     }
-    void Promise.resolve(newThreadPromise).then((opened) => {
-      if (runtime.switchSeq !== mySeq) {
-        if (opened !== null) {
-          addSupersededRouteKey(runtime.supersededRouteKeys, `draft:${opened.draftId}`);
-        }
-        const latest = runtime.latestCommitted;
-        if (latest !== null && latest.seq === runtime.switchSeq) {
-          if (latest.action.kind === "thread") {
-            void runtime.nav?.navigateToThread(latest.action.threadRef);
-          } else if (latest.action.kind === "draft") {
-            runtime.nav?.navigateToDraft(latest.action.draftId);
+    void Promise.resolve(newThreadPromise)
+      .then((opened) => {
+        if (runtime.switchSeq !== mySeq) {
+          if (opened !== null) {
+            addSupersededRouteKey(runtime.supersededRouteKeys, `draft:${opened.draftId}`);
           }
+          const latest = runtime.latestCommitted;
+          if (latest !== null && latest.seq === runtime.switchSeq) {
+            if (latest.action.kind === "thread") {
+              void Promise.resolve(runtime.nav?.navigateToThread(latest.action.threadRef)).catch(
+                () => {},
+              );
+            } else if (latest.action.kind === "draft") {
+              runtime.nav?.navigateToDraft(latest.action.draftId);
+            }
+          }
+          return;
         }
-        return;
-      }
-      if (opened !== null) {
-        if (runtime.inFlight?.seq === mySeq) {
-          runtime.inFlight = {
-            ...runtime.inFlight,
-            expectedRouteKey: `draft:${opened.draftId}`,
+        if (opened !== null) {
+          const expectedRouteKey = `draft:${opened.draftId}`;
+          runtime.supersededRouteKeys.delete(expectedRouteKey);
+          runtime.latestCommitted = {
+            seq: mySeq,
+            action: { kind: "draft", draftId: opened.draftId, source: "remembered-draft" },
           };
+          if (runtime.inFlight?.seq === mySeq) {
+            runtime.inFlight = null;
+          }
+          rememberProjectChat(targetGroup.projectKey, {
+            kind: "draft",
+            draftId: opened.draftId,
+            environmentId: action.projectRef.environmentId,
+            projectId: action.projectRef.projectId,
+            recordedAt: new Date().toISOString(),
+          });
+        } else if (runtime.inFlight?.seq === mySeq) {
+          runtime.inFlight = null;
         }
-        rememberProjectChat(targetGroup.projectKey, {
-          kind: "draft",
-          draftId: opened.draftId,
-          environmentId: action.projectRef.environmentId,
-          projectId: action.projectRef.projectId,
-          recordedAt: new Date().toISOString(),
-        });
-      } else if (runtime.inFlight?.seq === mySeq) {
-        runtime.inFlight = null;
-      }
-    });
+      })
+      .catch(() => {
+        if (runtime.inFlight?.seq === mySeq) {
+          runtime.inFlight = null;
+        }
+      });
   }, [
     input.activeThreads,
     input.pinnedThreads,
