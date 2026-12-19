@@ -16,22 +16,69 @@ export const DEFAULT_MANIFEST_PATH = NodePath.join(SCRIPT_DIR, "features.json");
 const SHA40_PATTERN = /^[0-9a-f]{40}$/i;
 const COMMIT_PREFIX_PATTERN = /^[0-9a-f]{7,40}$/i;
 
+// Only classify true test-runner/environment inability as unverifiable (never real TS/import breaks).
 const UNVERIFIABLE_PATTERNS = [
   /Executable doesn't exist/i,
   /Please run the following command to download new browsers/i,
   /browserType\.launch/i,
   /Failed to launch browser/i,
-  /Cannot find package/i,
-  /Cannot find module/i,
   /command not found/i,
   /No test files found/i,
-  /no tests\b/i,
   /ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL.*ENOENT/i,
   /spawnSync .* ENOENT/i,
+  /Failed to load url .*node_modules/i,
+];
+
+const CODE_BREAK_PATTERNS = [
+  /error TS\d+/i,
+  /typescript\(TS\d+\)/i,
+  /Cannot find module ['"`](?:\.\.?\/|~\/|@t3tools\/)/i,
+  /AssertionError/i,
+  /SyntaxError/i,
+  /ReferenceError/i,
 ];
 
 function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function shellQuote(value) {
+  return `'${String(value).replaceAll("'", "'\\''")}'`;
+}
+
+export function assertSafeGitRef(ref, label = "git ref") {
+  if (typeof ref !== "string" || ref.length === 0) {
+    throw new Error(`Invalid ${label}: must be a non-empty string`);
+  }
+  if (
+    ref.startsWith("-") ||
+    ref.includes(":") ||
+    ref.includes("..") ||
+    ref.includes("@{") ||
+    /[\s\x00-\x1f\x7f\\]/.test(ref)
+  ) {
+    throw new Error(`Invalid ${label} "${ref}": forbidden characters or refspec syntax`);
+  }
+  return ref;
+}
+
+export function assertSafeRemoteName(remote) {
+  if (typeof remote !== "string" || !/^[A-Za-z0-9._-]+$/.test(remote) || remote.startsWith("-")) {
+    throw new Error(`Invalid git remote name "${String(remote)}"`);
+  }
+  return remote;
+}
+
+export function ensureWithinDir(baseDir, relPath, label = "path") {
+  const resolvedBase = NodePath.resolve(baseDir);
+  if (typeof relPath !== "string" || relPath.length === 0 || NodePath.isAbsolute(relPath)) {
+    throw new Error(`Invalid ${label} "${String(relPath)}": must be a relative path`);
+  }
+  const target = NodePath.resolve(resolvedBase, relPath);
+  if (target !== resolvedBase && !target.startsWith(`${resolvedBase}${NodePath.sep}`)) {
+    throw new Error(`Invalid ${label} "${relPath}": escapes directory "${resolvedBase}"`);
+  }
+  return target;
 }
 
 export function normalizeRelPath(relPath) {
@@ -133,9 +180,7 @@ export function loadFeatureManifest(manifestPath = DEFAULT_MANIFEST_PATH) {
       throw new Error(`Duplicate feature id "${feature.id}" in "${resolvedPath}"`);
     }
     seenIds.add(feature.id);
-    if (typeof feature.branch !== "string" || feature.branch.length === 0) {
-      throw new Error(`Feature "${feature.id}" missing valid "branch"`);
-    }
+    assertSafeGitRef(feature.branch, `feature "${feature.id}" branch`);
     if (typeof feature.baseSha !== "string" || !SHA40_PATTERN.test(feature.baseSha)) {
       throw new Error(`Feature "${feature.id}" has invalid baseSha "${feature.baseSha}"`);
     }
@@ -151,11 +196,38 @@ export function loadFeatureManifest(manifestPath = DEFAULT_MANIFEST_PATH) {
         `Feature "${feature.id}" has invalid originUpstreamSha "${feature.originUpstreamSha}"`,
       );
     }
-    if (!Array.isArray(feature.allowedPaths) || feature.allowedPaths.length === 0) {
-      throw new Error(`Feature "${feature.id}" must define non-empty allowedPaths`);
+    if (
+      !Array.isArray(feature.allowedPaths) ||
+      feature.allowedPaths.length === 0 ||
+      feature.allowedPaths.some((p) => typeof p !== "string" || p.length === 0)
+    ) {
+      throw new Error(`Feature "${feature.id}" must define non-empty string allowedPaths`);
+    }
+    if (
+      feature.excludePaths !== undefined &&
+      (!Array.isArray(feature.excludePaths) ||
+        feature.excludePaths.some((p) => typeof p !== "string" || p.length === 0))
+    ) {
+      throw new Error(`Feature "${feature.id}" has invalid excludePaths`);
     }
     if (!Array.isArray(feature.tests)) {
       throw new Error(`Feature "${feature.id}" must define tests array`);
+    }
+    for (const spec of feature.tests) {
+      if (
+        !isPlainObject(spec) ||
+        typeof spec.name !== "string" ||
+        spec.name.length === 0 ||
+        typeof spec.command !== "string" ||
+        spec.command.length === 0 ||
+        !Array.isArray(spec.args) ||
+        spec.args.some((a) => typeof a !== "string")
+      ) {
+        throw new Error(`Feature "${feature.id}" has invalid test specification`);
+      }
+      if (spec.cwd !== undefined) {
+        ensureWithinDir("/worktree-check", spec.cwd, `feature "${feature.id}" test cwd`);
+      }
     }
   }
 
@@ -177,7 +249,7 @@ export function loadFeatureManifest(manifestPath = DEFAULT_MANIFEST_PATH) {
 
 export function sortFeaturesTopologically(features) {
   const byId = new Map(features.map((f) => [f.id, f]));
-  const state = new Map(); // 0=unvisited, 1=visiting, 2=visited
+  const state = new Map();
   const ordered = [];
 
   const visit = (id, trail) => {
@@ -267,18 +339,20 @@ export function resolveUpstreamBase(repoRoot, manifest, options = {}) {
       "No upstream base commit or ref specified (use --base, --from-app, or --from-asar).",
     );
   }
+  assertSafeGitRef(requestedRef, "upstream base ref");
 
   if (options.fetch) {
-    const remote = options.remote || detectDefaultRemote(repoRoot);
-    requireGitOk(repoRoot, ["fetch", "--tags", remote], `Fetch tags from ${remote}`);
+    const remote = assertSafeRemoteName(options.remote || detectDefaultRemote(repoRoot));
+    requireGitOk(repoRoot, ["fetch", "--tags", "--", remote], `Fetch tags from ${remote}`);
     const checkExisting = runGit(repoRoot, [
       "rev-parse",
       "--verify",
       "--quiet",
+      "--end-of-options",
       `${requestedRef}^{commit}`,
     ]);
-    if (checkExisting.status !== 0 && !requestedRef.startsWith("-")) {
-      runGit(repoRoot, ["fetch", remote, "--", requestedRef]);
+    if (checkExisting.status !== 0) {
+      runGit(repoRoot, ["fetch", "--", remote, requestedRef]);
     }
   }
 
@@ -286,6 +360,7 @@ export function resolveUpstreamBase(repoRoot, manifest, options = {}) {
     "rev-parse",
     "--verify",
     "--quiet",
+    "--end-of-options",
     `${requestedRef}^{commit}`,
   ]);
   if (resolved.status !== 0) {
@@ -301,16 +376,17 @@ export function resolveUpstreamBase(repoRoot, manifest, options = {}) {
     );
   }
 
-  // Verify manifest default ref matches pinned default commit when using manifest default.
   if (
     source === "manifest-default" &&
     manifest.defaultUpstreamBase?.ref &&
     manifest.defaultUpstreamBase?.commit
   ) {
+    assertSafeGitRef(manifest.defaultUpstreamBase.ref, "manifest defaultUpstreamBase.ref");
     const refCheck = runGit(repoRoot, [
       "rev-parse",
       "--verify",
       "--quiet",
+      "--end-of-options",
       `${manifest.defaultUpstreamBase.ref}^{commit}`,
     ]);
     if (refCheck.status === 0 && refCheck.stdout.trim() !== manifest.defaultUpstreamBase.commit) {
@@ -428,9 +504,6 @@ export function buildDestackedFileTexts(repoRoot, originSha, baseSha, pinnedSha,
     return { cleanBase: originShow.stdout, cleanTip: tipShow.stdout };
   }
 
-  // Convert ancestor hunks into operations keyed in baseSha 1-based line coordinates.
-  // Ancestor hunk in baseSha spans [newStart, newStart + newCount) when newCount > 0,
-  // or is a pure deletion after line newStart when newCount === 0.
   const ancestorIntervals = ancestorHunks.map((h) => ({
     start: h.newStart,
     end: h.newCount > 0 ? h.newStart + h.newCount - 1 : h.newStart,
@@ -438,11 +511,8 @@ export function buildDestackedFileTexts(repoRoot, originSha, baseSha, pinnedSha,
     ...h,
   }));
 
-  // Fail closed if any feature hunk modifies/deletes lines inside an ancestor-owned interval.
   for (const fh of featureHunks) {
     if (fh.oldCount === 0) {
-      // Pure insertion after fh.oldStart: allowed even at the boundary of an ancestor hunk,
-      // but reject if inserting strictly inside the middle of a multi-line ancestor block.
       for (const ah of ancestorIntervals) {
         if (!ah.isPureDeletionInBase && fh.oldStart >= ah.start && fh.oldStart < ah.end) {
           return null;
@@ -510,7 +580,6 @@ export function buildDestackedFileTexts(repoRoot, originSha, baseSha, pinnedSha,
   while (lineNum <= baseParsed.lines.length) {
     const ah = ancestorAtLine.get(lineNum);
     if (ah) {
-      // Revert ancestor hunk in BOTH cleanBase and cleanTip.
       cleanBaseLines.push(...ah.removed);
       cleanTipLines.push(...ah.removed);
       const endLine = ah.start + ah.newCount - 1;
@@ -542,14 +611,27 @@ export function buildDestackedFileTexts(repoRoot, originSha, baseSha, pinnedSha,
     lineNum += 1;
   }
 
-  const cleanBase = joinFileLines(cleanBaseLines, originParsed.endsWithNewline);
-  const cleanTip = joinFileLines(cleanTipLines, tipParsed.endsWithNewline);
+  // Only adopt tip's trailing newline if the feature itself changed the trailing newline state.
+  const featureChangedTrailingNewline = tipParsed.endsWithNewline !== baseParsed.endsWithNewline;
+  const cleanTipEndsWithNewline = featureChangedTrailingNewline
+    ? tipParsed.endsWithNewline
+    : originParsed.endsWithNewline;
 
-  // Invariant check: reverting ancestor hunks from baseSha MUST reproduce originSha byte-for-byte.
+  const cleanBase = joinFileLines(cleanBaseLines, originParsed.endsWithNewline);
+  const cleanTip = joinFileLines(cleanTipLines, cleanTipEndsWithNewline);
+
   if (cleanBase !== originShow.stdout) {
     return null;
   }
   return { cleanBase, cleanTip };
+}
+
+export function rewriteNoIndexDiffHeaders(diffText, filePath) {
+  return diffText
+    .replace(/^diff --git .*\n/, () => `diff --git a/${filePath} b/${filePath}\n`)
+    .replace(/^index [0-9a-f]+\.\.[0-9a-f]+( \d+)?\n/m, () => "")
+    .replace(/^--- .*\n/m, () => `--- a/${filePath}\n`)
+    .replace(/^\+\+\+ .*\n/m, () => `+++ b/${filePath}\n`);
 }
 
 function generateDestackedUnifiedPatch(repoRoot, feature, targetFiles) {
@@ -596,15 +678,9 @@ function generateDestackedUnifiedPatch(repoRoot, feature, targetFiles) {
           return null;
         }
         if (diffRes.stdout.length > 0) {
-          const rewritten = diffRes.stdout
-            .replace(/^diff --git .*\n/, `diff --git a/${filePath} b/${filePath}\n`)
-            .replace(/^index [0-9a-f]+\.\.[0-9a-f]+( \d+)?\n/m, "")
-            .replace(/^--- .*\n/m, `--- a/${filePath}\n`)
-            .replace(/^\+\+\+ .*\n/m, `+++ b/${filePath}\n`);
-          patchChunks.push(rewritten);
+          patchChunks.push(rewriteNoIndexDiffHeaders(diffRes.stdout, filePath));
         }
       } else {
-        // Added or deleted file: extract directly from baseSha..pinnedSha.
         const direct = runGit(repoRoot, [
           "diff",
           "--binary",
@@ -635,6 +711,7 @@ export function inspectFeatureDiff(repoRoot, feature, options = {}) {
     "rev-parse",
     "--verify",
     "--quiet",
+    "--end-of-options",
     `${feature.baseSha}^{commit}`,
   ]);
   if (baseExists.status !== 0) {
@@ -744,7 +821,13 @@ function resolveFeatureCommit(repoRoot, feature, options = {}) {
     `refs/heads/${feature.branch}`,
     `refs/remotes/origin/${feature.branch}`,
   ]) {
-    const res = runGit(repoRoot, ["rev-parse", "--verify", "--quiet", `${candidate}^{commit}`]);
+    const res = runGit(repoRoot, [
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      "--end-of-options",
+      `${candidate}^{commit}`,
+    ]);
     if (res.status === 0) {
       branchRef = candidate;
       branchSha = res.stdout.trim();
@@ -753,7 +836,13 @@ function resolveFeatureCommit(repoRoot, feature, options = {}) {
   }
 
   const targetSha = useBranchHead && branchSha ? branchSha : feature.pinnedSha;
-  const verify = runGit(repoRoot, ["rev-parse", "--verify", "--quiet", `${targetSha}^{commit}`]);
+  const verify = runGit(repoRoot, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    "--end-of-options",
+    `${targetSha}^{commit}`,
+  ]);
   if (verify.status !== 0) {
     return {
       ok: false,
@@ -789,6 +878,16 @@ function parseConflictFilesFromStatus(worktreeDir) {
   return conflicts;
 }
 
+function resetWorktreeToCommit(worktreeDir, commitSha) {
+  requireGitOk(worktreeDir, ["reset", "--hard", commitSha], "Reset isolated worktree");
+  // Preserve worktree-local node_modules installed inside this isolated worktree.
+  requireGitOk(
+    worktreeDir,
+    ["clean", "-fd", "-e", "node_modules", "-e", "**/node_modules"],
+    "Clean isolated worktree",
+  );
+}
+
 export function applyFeatureToWorktree(repoRoot, worktreeDir, feature, inspected) {
   const featureWithCommit = { ...feature, pinnedSha: inspected.commit };
   const patchRes = runGit(repoRoot, [
@@ -808,7 +907,6 @@ export function applyFeatureToWorktree(repoRoot, worktreeDir, feature, inspected
     };
   }
 
-  // Save a snapshot of pre-apply staged/worktree state so a failed apply can cleanly roll back.
   const applyRes = runGit(worktreeDir, ["apply", "--3way", "--whitespace=nowarn", "-"], {
     input: patchRes.stdout,
   });
@@ -823,16 +921,9 @@ export function applyFeatureToWorktree(repoRoot, worktreeDir, feature, inspected
   const directConflicts = parseConflictFilesFromStatus(worktreeDir);
   const directError = (applyRes.stderr || applyRes.stdout).trim();
 
-  // If this is a legacy stacked branch (originUpstreamSha !== baseSha), attempt exact de-stacking
-  // before failing, so detaching an ancestor feature never causes an adjacent-line false conflict.
   if (feature.originUpstreamSha && feature.originUpstreamSha !== feature.baseSha) {
-    // Roll back failed partial conflict markers to pre-apply HEAD/index cleanly?
-    // Caller must pass a clean snapshot commit in the worktree so reset --hard restores pre-feature state!
-    requireGitOk(
-      worktreeDir,
-      ["reset", "--hard", "HEAD"],
-      "Reset worktree after direct apply conflict",
-    );
+    // Full reset + clean removes untracked new files written before a partial conflict.
+    resetWorktreeToCommit(worktreeDir, "HEAD");
     const destackedPatch = generateDestackedUnifiedPatch(
       repoRoot,
       featureWithCommit,
@@ -850,11 +941,7 @@ export function applyFeatureToWorktree(repoRoot, worktreeDir, feature, inspected
         };
       }
       const destackedConflicts = parseConflictFilesFromStatus(worktreeDir);
-      requireGitOk(
-        worktreeDir,
-        ["reset", "--hard", "HEAD"],
-        "Reset worktree after destacked conflict",
-      );
+      resetWorktreeToCommit(worktreeDir, "HEAD");
       return {
         ok: false,
         status: "failed",
@@ -864,7 +951,7 @@ export function applyFeatureToWorktree(repoRoot, worktreeDir, feature, inspected
     }
   }
 
-  requireGitOk(worktreeDir, ["reset", "--hard", "HEAD"], "Reset worktree after apply conflict");
+  resetWorktreeToCommit(worktreeDir, "HEAD");
   return {
     ok: false,
     status: "failed",
@@ -878,7 +965,6 @@ export function verifyContamination(worktreeDir, baseCommit, activeFeatures, all
   const activeIds = new Set(activeFeatures.map((f) => f.id));
   const inactiveFeatures = allFeatures.filter((f) => !activeIds.has(f.id));
 
-  // Check tracked diff against baseCommit (worktree has checkpoint commits per applied feature).
   const changedRes = runGit(worktreeDir, [
     "-c",
     "core.quotePath=false",
@@ -886,10 +972,10 @@ export function verifyContamination(worktreeDir, baseCommit, activeFeatures, all
     "--name-only",
     baseCommit,
   ]);
-  if (changedRes.status !== 0) {
+  if (changedRes.error || changedRes.status !== 0) {
     return {
       ok: false,
-      reason: `差分検証に失敗しました: ${(changedRes.stderr || changedRes.stdout).trim()}`,
+      reason: `差分検証に失敗しました: ${(changedRes.error?.message || changedRes.stderr || changedRes.stdout).trim()}`,
       violations: [],
     };
   }
@@ -906,9 +992,16 @@ export function verifyContamination(worktreeDir, baseCommit, activeFeatures, all
     }
   }
 
-  // Verify no disabled/unapplied feature's exclusive directory or import marker leaked into the diff.
-  const fullDiff = runGit(worktreeDir, ["diff", "--unified=0", baseCommit]).stdout;
-  const addedLines = fullDiff
+  const fullDiffRes = runGit(worktreeDir, ["diff", "--unified=0", baseCommit]);
+  if (fullDiffRes.error || fullDiffRes.status !== 0) {
+    return {
+      ok: false,
+      reason: `混入検査用 diff 取得に失敗しました: ${(fullDiffRes.error?.message || fullDiffRes.stderr || fullDiffRes.stdout).trim()}`,
+      violations: [],
+    };
+  }
+
+  const addedLines = fullDiffRes.stdout
     .split("\n")
     .filter((line) => line.startsWith("+") && !line.startsWith("+++ "))
     .join("\n");
@@ -964,6 +1057,16 @@ export function classifyCommandOutcome(result, kind = "test") {
     return { status: "passed", reason: null };
   }
 
+  // Real TypeScript / relative import / assertion / syntax failures are always "failed", never "unverifiable".
+  for (const breakPattern of CODE_BREAK_PATTERNS) {
+    if (breakPattern.test(combined)) {
+      return {
+        status: "failed",
+        reason: extractFirstErrorLine(combined) || `終了コード ${result.status}`,
+      };
+    }
+  }
+
   for (const pattern of UNVERIFIABLE_PATTERNS) {
     if (pattern.test(combined)) {
       const snippet = extractFirstErrorLine(combined);
@@ -993,85 +1096,24 @@ function extractFirstErrorLine(text) {
   return (priority ?? lines.slice(-3).join(" | ") ?? "unknown error").slice(0, 320);
 }
 
-function findWorkspaceNodeModules(repoRoot) {
-  const results = [];
-  const checkDir = (relDir) => {
-    const abs = NodePath.join(repoRoot, relDir, "node_modules");
-    if (NodeFS.existsSync(abs)) {
-      results.push(relDir === "." ? "node_modules" : NodePath.join(relDir, "node_modules"));
-    }
-  };
-  checkDir(".");
-  for (const top of ["apps", "packages", "infra", "evals", "scripts", "oxlint-plugin-t3code"]) {
-    const topAbs = NodePath.join(repoRoot, top);
-    if (!NodeFS.existsSync(topAbs) || !NodeFS.statSync(topAbs).isDirectory()) continue;
-    checkDir(top);
-    for (const entry of NodeFS.readdirSync(topAbs, { withFileTypes: true })) {
-      if (!entry.isDirectory() || entry.name === "node_modules" || entry.name.startsWith(".")) {
-        continue;
-      }
-      checkDir(NodePath.join(top, entry.name));
-    }
-  }
-  return results;
-}
-
-function ensureWorktreeDependencies(repoRoot, worktreeDir, baseCommit, installMode = "auto") {
-  const repoLockPath = NodePath.join(repoRoot, "pnpm-lock.yaml");
-  const wtLockPath = NodePath.join(worktreeDir, "pnpm-lock.yaml");
-  const rootNodeModules = NodePath.join(repoRoot, "node_modules");
-
-  const locksMatch =
-    NodeFS.existsSync(repoLockPath) &&
-    NodeFS.existsSync(wtLockPath) &&
-    NodeFS.readFileSync(repoLockPath).equals(NodeFS.readFileSync(wtLockPath));
-
-  const useSymlink =
-    installMode === "link" ||
-    (installMode === "auto" && locksMatch && NodeFS.existsSync(rootNodeModules));
-
-  if (useSymlink) {
-    if (!NodeFS.existsSync(rootNodeModules)) {
-      return {
-        ok: false,
-        status: "unverifiable",
-        reason: `依存関係 node_modules が見つかりません (${rootNodeModules})。先に pnpm install を実行してください。`,
-      };
-    }
-    const relPaths = findWorkspaceNodeModules(repoRoot);
-    for (const rel of relPaths) {
-      const src = NodePath.join(repoRoot, rel);
-      const dest = NodePath.join(worktreeDir, rel);
-      const parent = NodePath.dirname(dest);
-      if (!NodeFS.existsSync(parent)) continue;
-      if (!NodeFS.existsSync(dest)) {
-        NodeFS.symlinkSync(src, dest, "dir");
-      }
-    }
-    return { ok: true, mode: "symlink", linkedCount: relPaths.length };
-  }
-
-  const installRes = runProcess("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"], {
-    cwd: worktreeDir,
-  });
+/**
+ * Installs isolated workspace dependencies strictly inside `worktreeDir` using pnpm's local
+ * content-addressable store (hardlinks, ~8s, zero mutation of the main repository's node_modules).
+ */
+function ensureWorktreeDependencies(_repoRoot, worktreeDir, baseCommit) {
+  const installRes = runProcess(
+    "pnpm",
+    ["install", "--frozen-lockfile", "--prefer-offline", "--ignore-scripts"],
+    { cwd: worktreeDir },
+  );
   if (installRes.error || installRes.status !== 0) {
     return {
       ok: false,
       status: "unverifiable",
-      reason: `一時ワークツリーでの依存インストールに失敗しました (${baseCommit.slice(0, 10)}): ${extractFirstErrorLine(`${installRes.stdout}\n${installRes.stderr}`)}`,
+      reason: `分離ワークツリーでの依存インストールに失敗しました (${baseCommit.slice(0, 10)}): ${extractFirstErrorLine(`${installRes.stdout}\n${installRes.stderr}`)}`,
     };
   }
-  return { ok: true, mode: "pnpm-install" };
-}
-
-function resetWorktreeToCommit(worktreeDir, commitSha) {
-  requireGitOk(worktreeDir, ["reset", "--hard", commitSha], "Reset isolated worktree");
-  // Clean untracked files EXCEPT node_modules symlinks so dependencies stay linked.
-  requireGitOk(
-    worktreeDir,
-    ["clean", "-fd", "-e", "node_modules", "-e", "**/node_modules"],
-    "Clean isolated worktree",
-  );
+  return { ok: true, mode: "pnpm-isolated" };
 }
 
 function commitWorktreeCheckpoint(worktreeDir, message) {
@@ -1119,6 +1161,14 @@ function defaultRunFeatureTests(worktreeDir, feature, options = {}) {
     };
   }
 
+  if (!Array.isArray(feature.tests) || feature.tests.length === 0) {
+    return {
+      status: "unverifiable",
+      reason: `機能 "${feature.id}" に動作テストが定義されていないため検証不能です`,
+      runs: [],
+    };
+  }
+
   for (const testSpec of feature.tests) {
     if (testSpec.requiresBrowser && options.skipBrowserTests) {
       results.push({
@@ -1128,7 +1178,9 @@ function defaultRunFeatureTests(worktreeDir, feature, options = {}) {
       });
       continue;
     }
-    const cwd = testSpec.cwd ? NodePath.join(worktreeDir, testSpec.cwd) : worktreeDir;
+    const cwd = testSpec.cwd
+      ? ensureWithinDir(worktreeDir, testSpec.cwd, `test cwd (${testSpec.name})`)
+      : worktreeDir;
     const res = runProcess(testSpec.command, testSpec.args, { cwd, env });
     const classified = classifyCommandOutcome(res, "test");
     results.push({
@@ -1163,7 +1215,6 @@ function defaultRunCombinedVerification(worktreeDir, survivingFeatures, options 
   const env = buildTestEnv();
   const checks = [];
 
-  // 1. Combined feature tests across all surviving features together.
   if (options.skipTests) {
     checks.push({
       name: "combined-tests",
@@ -1179,7 +1230,6 @@ function defaultRunCombinedVerification(worktreeDir, survivingFeatures, options 
           skippedBrowser = true;
           continue;
         }
-        // Collect vitest paths under apps/web when standard vp test run is used.
         if (
           spec.cwd === "apps/web" &&
           spec.command === "pnpm" &&
@@ -1190,7 +1240,9 @@ function defaultRunCombinedVerification(worktreeDir, survivingFeatures, options 
         ) {
           vitestFiles.push(...spec.args.slice(4));
         } else {
-          const cwd = spec.cwd ? NodePath.join(worktreeDir, spec.cwd) : worktreeDir;
+          const cwd = spec.cwd
+            ? ensureWithinDir(worktreeDir, spec.cwd, `combined test cwd (${spec.name})`)
+            : worktreeDir;
           const res = runProcess(spec.command, spec.args, { cwd, env });
           const classified = classifyCommandOutcome(res, "test");
           checks.push({
@@ -1205,7 +1257,7 @@ function defaultRunCombinedVerification(worktreeDir, survivingFeatures, options 
     if (vitestFiles.length > 0) {
       const uniqueFiles = [...new Set(vitestFiles)];
       const res = runProcess("pnpm", ["exec", "vp", "test", "run", ...uniqueFiles], {
-        cwd: NodePath.join(worktreeDir, "apps/web"),
+        cwd: NodePath.join(worktreeDir, "apps", "web"),
         env,
       });
       const classified = classifyCommandOutcome(res, "test");
@@ -1226,7 +1278,6 @@ function defaultRunCombinedVerification(worktreeDir, survivingFeatures, options 
     }
   }
 
-  // 2. apps/web typecheck + lint
   const typecheckRes = runProcess(
     "pnpm",
     [
@@ -1248,10 +1299,9 @@ function defaultRunCombinedVerification(worktreeDir, survivingFeatures, options 
     exitCode: typecheckRes.status,
   });
 
-  // 3. apps/web production build (only if typecheck didn't fail, or always run when not skipped)
   if (typecheckClassified.status === "passed") {
-    const buildRes = runProcess("pnpm", ["--filter", "@t3tools/web", "build"], {
-      cwd: worktreeDir,
+    const buildRes = runProcess("pnpm", ["exec", "vp", "build"], {
+      cwd: NodePath.join(worktreeDir, "apps", "web"),
       env,
     });
     const buildClassified = classifyCommandOutcome(buildRes, "build");
@@ -1316,8 +1366,47 @@ function copyDirectoryRecursive(srcDir, destDir) {
   }
 }
 
-function publishArtifactAtomically(outDir, distSrcDir, report, combinedPatch) {
+export function assertSafeOutDir(outDir, repoRoot) {
   const resolvedOut = NodePath.resolve(outDir);
+  const resolvedRepo = NodePath.resolve(repoRoot);
+  const resolvedHome = NodePath.resolve(NodeOS.homedir());
+  const parsedRoot = NodePath.parse(resolvedOut).root;
+
+  if (resolvedOut === parsedRoot || resolvedOut === resolvedHome) {
+    throw new Error(`Refusing unsafe --out-dir "${resolvedOut}" (system root or home directory)`);
+  }
+  if (resolvedOut === resolvedRepo || resolvedRepo.startsWith(`${resolvedOut}${NodePath.sep}`)) {
+    throw new Error(
+      `Refusing unsafe --out-dir "${resolvedOut}" (matches or contains repository root "${resolvedRepo}")`,
+    );
+  }
+
+  let stat = null;
+  try {
+    stat = NodeFS.lstatSync(resolvedOut);
+  } catch (error) {
+    if (error && error.code !== "ENOENT") throw error;
+  }
+
+  if (stat !== null && stat.isDirectory()) {
+    const entries = NodeFS.readdirSync(resolvedOut);
+    if (entries.length > 0) {
+      const allowedExisting = new Set(["dist", "sync-report.json", "combined.patch"]);
+      const looksLikeSyncArtifact =
+        entries.includes("sync-report.json") || entries.every((name) => allowedExisting.has(name));
+      if (!looksLikeSyncArtifact) {
+        throw new Error(
+          `Refusing to overwrite non-empty directory "${resolvedOut}" that does not look like a previous k3 sync artifact directory`,
+        );
+      }
+    }
+  }
+
+  return resolvedOut;
+}
+
+function publishArtifactAtomically(outDir, repoRoot, distSrcDir, report, combinedPatch) {
+  const resolvedOut = assertSafeOutDir(outDir, repoRoot);
   const parentDir = NodePath.dirname(resolvedOut);
   NodeFS.mkdirSync(parentDir, { recursive: true });
   const stageDir = NodePath.join(
@@ -1339,15 +1428,26 @@ function publishArtifactAtomically(outDir, distSrcDir, report, combinedPatch) {
     );
     NodeFS.writeFileSync(NodePath.join(stageDir, "combined.patch"), combinedPatch, "utf8");
 
-    const hadExisting = NodeFS.existsSync(resolvedOut);
+    let hadExisting = false;
+    try {
+      NodeFS.lstatSync(resolvedOut);
+      hadExisting = true;
+    } catch (error) {
+      if (error && error.code !== "ENOENT") throw error;
+    }
+
     if (hadExisting) {
       NodeFS.renameSync(resolvedOut, prevBackupDir);
     }
     try {
       NodeFS.renameSync(stageDir, resolvedOut);
     } catch (error) {
-      if (hadExisting && NodeFS.existsSync(prevBackupDir)) {
-        NodeFS.renameSync(prevBackupDir, resolvedOut);
+      if (hadExisting) {
+        try {
+          NodeFS.renameSync(prevBackupDir, resolvedOut);
+        } catch {
+          // Best-effort restore.
+        }
       }
       throw error;
     }
@@ -1367,22 +1467,14 @@ function publishArtifactAtomically(outDir, distSrcDir, report, combinedPatch) {
   };
 }
 
-function removeWorktreeSafely(repoRoot, worktreeDir) {
-  // Remove symlinked node_modules before git worktree remove so git never traverses them.
-  for (const rel of findWorkspaceNodeModules(worktreeDir)) {
-    const target = NodePath.join(worktreeDir, rel);
-    try {
-      if (NodeFS.lstatSync(target).isSymbolicLink()) {
-        NodeFS.unlinkSync(target);
-      }
-    } catch {
-      // Ignore cleanup errors.
-    }
-  }
+function removeWorktreeSafely(repoRoot, worktreeDir, tempParentDir) {
   const rmRes = runGit(repoRoot, ["worktree", "remove", "--force", worktreeDir]);
   if (rmRes.status !== 0) {
     NodeFS.rmSync(worktreeDir, { recursive: true, force: true });
     runGit(repoRoot, ["worktree", "prune"]);
+  }
+  if (tempParentDir) {
+    NodeFS.rmSync(tempParentDir, { recursive: true, force: true });
   }
 }
 
@@ -1391,7 +1483,7 @@ export function runK3Sync(options = {}) {
   const manifest = loadFeatureManifest(options.manifestPath || DEFAULT_MANIFEST_PATH);
   const { selected, disabled, orderedAll } = selectRequestedFeatures(manifest, options);
   const upstreamBase = resolveUpstreamBase(repoRoot, manifest, options);
-  const outDir = NodePath.resolve(options.outDir || resolveDefaultOutDir(repoRoot));
+  const outDir = assertSafeOutDir(options.outDir || resolveDefaultOutDir(repoRoot), repoRoot);
   const strict = Boolean(options.strict);
   const dryRun = Boolean(options.dryRun);
 
@@ -1406,10 +1498,19 @@ export function runK3Sync(options = {}) {
     );
   }
 
-  // Dry-run: validate base, pinned SHAs, diff surfaces, and dependency order without creating a worktree.
   if (dryRun) {
+    const selectedIdSet = new Set(selected.map((f) => f.id));
     const preview = selected.map((feature) => {
       const inspected = inspectFeatureDiff(repoRoot, feature, options);
+      const missingDependencies = (feature.dependsOn ?? []).filter(
+        (depId) => !selectedIdSet.has(depId),
+      );
+      const valid = inspected.ok && missingDependencies.length === 0;
+      const reason = !inspected.ok
+        ? inspected.reason
+        : missingDependencies.length > 0
+          ? `依存機能が選択されていません: ${missingDependencies.join(", ")}`
+          : null;
       return {
         id: feature.id,
         name: feature.name,
@@ -1417,8 +1518,9 @@ export function runK3Sync(options = {}) {
         pinnedSha: inspected.commit ?? feature.pinnedSha,
         baseSha: feature.baseSha,
         dependsOn: feature.dependsOn ?? [],
-        valid: inspected.ok,
-        reason: inspected.ok ? null : inspected.reason,
+        missingDependencies,
+        valid,
+        reason,
         targetFiles: inspected.ok ? inspected.targetFiles : [],
         excludedFiles: inspected.ok ? inspected.excludedFiles : [],
         branchDrift: inspected.branchDrift ?? false,
@@ -1438,33 +1540,43 @@ export function runK3Sync(options = {}) {
     };
   }
 
-  const worktreeBaseDir = options.workDir
-    ? NodePath.resolve(options.workDir)
-    : NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "k3-sync-wt-"));
-  const worktreeDir = options.workDir
-    ? NodePath.join(
-        worktreeBaseDir,
-        `wt-${process.pid}-${NodeCrypto.randomBytes(4).toString("hex")}`,
-      )
-    : worktreeBaseDir;
-
-  // Create detached isolated worktree on exact upstream base commit.
-  if (NodeFS.existsSync(worktreeDir) && !options.workDir) {
-    NodeFS.rmSync(worktreeDir, { recursive: true, force: true });
+  // Create a dedicated parent directory via mkdtempSync (no delete-then-recreate TOCTOU)
+  // and mount the detached worktree at `<parent>/wt`.
+  let tempParentDir = null;
+  let worktreeDir;
+  if (options.workDir) {
+    const baseDir = NodePath.resolve(options.workDir);
+    NodeFS.mkdirSync(baseDir, { recursive: true });
+    worktreeDir = NodePath.join(
+      baseDir,
+      `wt-${process.pid}-${NodeCrypto.randomBytes(4).toString("hex")}`,
+    );
+  } else {
+    tempParentDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "k3-sync-wt-"));
+    worktreeDir = NodePath.join(tempParentDir, "wt");
   }
-  requireGitOk(
-    repoRoot,
-    ["worktree", "add", "--detach", worktreeDir, upstreamBase.commit],
-    "Create isolated temporary worktree",
-  );
+
+  let cleanedUp = false;
+  const cleanupOnce = () => {
+    if (cleanedUp || options.keepWorkdir) return;
+    cleanedUp = true;
+    removeWorktreeSafely(repoRoot, worktreeDir, tempParentDir);
+  };
+  const onSignal = (signal) => {
+    cleanupOnce();
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
 
   try {
-    const depSetup = ensureDepsFn(
+    requireGitOk(
       repoRoot,
-      worktreeDir,
-      upstreamBase.commit,
-      options.installMode || "auto",
+      ["worktree", "add", "--detach", worktreeDir, upstreamBase.commit],
+      "Create isolated temporary worktree",
     );
+
+    const depSetup = ensureDepsFn(repoRoot, worktreeDir, upstreamBase.commit);
     if (!depSetup.ok) {
       return {
         dryRun: false,
@@ -1535,7 +1647,6 @@ export function runK3Sync(options = {}) {
 
       resetWorktreeToCommit(worktreeDir, upstreamBase.commit);
 
-      // Apply transitive dependencies first when testing this feature in isolation.
       const transitiveDeps = collectTransitiveDeps(feature, orderedAll);
       let depApplyError = null;
       for (const dep of transitiveDeps) {
@@ -1618,7 +1729,7 @@ export function runK3Sync(options = {}) {
       });
     }
 
-    // Phase 2: Compose surviving features in isolated worktree, quarantine combination conflicts,
+    // Phase 2: Compose surviving features, quarantine combination conflicts,
     // then run combined tests + typecheck + production build.
     resetWorktreeToCommit(worktreeDir, upstreamBase.commit);
     const composedFeatures = [];
@@ -1688,7 +1799,6 @@ export function runK3Sync(options = {}) {
     );
     const unverifiableFeatures = featureResults.filter((r) => r.status === "unverifiable");
 
-    // If any feature was unverifiable, or 0 features survived, DO NOT reflect!
     if (composedFeatures.length === 0) {
       const allUnverifiable = unverifiableFeatures.length > 0 && heldFeatures.length === 0;
       return {
@@ -1740,7 +1850,6 @@ export function runK3Sync(options = {}) {
       };
     }
 
-    // Run combined tests + typecheck + production build on composed surviving features.
     const combinedVerification = runCombinedVerificationFn(worktreeDir, composedFeatures, options);
 
     if (combinedVerification.status !== "passed") {
@@ -1770,8 +1879,9 @@ export function runK3Sync(options = {}) {
     const overallStatus = heldFeatures.length > 0 ? "partial_success" : "passed";
     const generatedAt = new Date().toISOString();
 
-    const patchDryRunCmd = `node scripts/k3/apply-web-patch.mjs --dist "${NodePath.join(outDir, "dist")}" --base-commit ${upstreamBase.commit} --dry-run`;
-    const patchApplyCmd = `node scripts/k3/apply-web-patch.mjs --dist "${NodePath.join(outDir, "dist")}" --base-commit ${upstreamBase.commit}`;
+    const quotedDist = shellQuote(NodePath.join(outDir, "dist"));
+    const patchDryRunCmd = `node scripts/k3/apply-web-patch.mjs --dist ${quotedDist} --base-commit ${upstreamBase.commit} --dry-run`;
+    const patchApplyCmd = `node scripts/k3/apply-web-patch.mjs --dist ${quotedDist} --base-commit ${upstreamBase.commit}`;
     const patchRestoreCmd = "node scripts/k3/apply-web-patch.mjs --restore";
 
     const report = {
@@ -1810,7 +1920,7 @@ export function runK3Sync(options = {}) {
     };
 
     const distSrcDir = NodePath.join(worktreeDir, "apps", "web", "dist");
-    const artifact = publishArtifactAtomically(outDir, distSrcDir, report, combinedPatch);
+    const artifact = publishArtifactAtomically(outDir, repoRoot, distSrcDir, report, combinedPatch);
 
     return {
       dryRun: false,
@@ -1830,9 +1940,9 @@ export function runK3Sync(options = {}) {
       exitCode: 0,
     };
   } finally {
-    if (!options.keepWorkdir) {
-      removeWorktreeSafely(repoRoot, worktreeDir);
-    }
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+    cleanupOnce();
   }
 }
 
@@ -1873,7 +1983,6 @@ export function formatSyncUsage() {
     "  --manifest <path>         機能マニフェスト JSON のパス（既定: scripts/k3/features.json）",
     "  --out-dir <path>          成果物の出力先（既定: <git-common-dir>/k3-sync/latest）",
     "  --work-dir <path>         一時ワークツリーを作成する親ディレクトリ",
-    "  --install-mode <mode>     依存解決方式: auto | link | pnpm（既定: auto）",
     "  --strict                  1機能でも保留（失敗）があれば全体を不合格とし反映しない",
     "  --dry-run                 一時ワークツリーを作らず起点・固定SHA・対象差分のみ事前確認",
     "  --skip-browser-tests      ブラウザテストをスキップ（対象は「検証不能」扱いとなり反映されない）",
@@ -1907,7 +2016,6 @@ export function parseSyncCliArgs(argv) {
     disable: [],
     outDir: undefined,
     workDir: undefined,
-    installMode: "auto",
     strict: false,
     dryRun: false,
     skipBrowserTests: false,
@@ -1998,15 +2106,6 @@ export function parseSyncCliArgs(argv) {
         options.workDir = requireValue(arg, i);
         i += 1;
         break;
-      case "--install-mode": {
-        const mode = requireValue(arg, i);
-        if (!["auto", "link", "pnpm"].includes(mode)) {
-          throw new Error(`Invalid --install-mode "${mode}" (expected auto, link, or pnpm)`);
-        }
-        options.installMode = mode;
-        i += 1;
-        break;
-      }
       case "--use-branch-head": {
         const val = requireValue(arg, i);
         options.useBranchHead = val === "all" ? "all" : splitCsv(val);

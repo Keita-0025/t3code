@@ -11,11 +11,15 @@ const { describe, it } = NodeTest;
 
 import { computeFileIntegrity, encodeAsarHeader, runPatchCommand } from "../apply-web-patch.mjs";
 import {
+  assertSafeGitRef,
+  assertSafeOutDir,
   buildDestackedFileTexts,
   classifyCommandOutcome,
   DEFAULT_MANIFEST_PATH,
   DEFAULT_REPO_ROOT,
+  ensureWithinDir,
   loadFeatureManifest,
+  rewriteNoIndexDiffHeaders,
   runK3Sync,
   selectRequestedFeatures,
   sortFeaturesTopologically,
@@ -682,5 +686,61 @@ describe("K3 manual sync tool (scripts/k3/sync.mjs)", () => {
     } finally {
       NodeFS.rmSync(repo.dir, { recursive: true, force: true });
     }
+  });
+
+  it("6. enforces refspec/outDir/cwd safety guards, classifies TS import breaks as failed, handles $-paths, and detects missing deps in dry-run", () => {
+    // Refspec injection & option injection rejected
+    assert.throws(() => assertSafeGitRef("+HEAD:refs/heads/main"), /forbidden/i);
+    assert.throws(() => assertSafeGitRef("--upload-pack=evil"), /forbidden/i);
+    assert.equal(assertSafeGitRef("v0.1.16"), "v0.1.16");
+
+    // Path traversal rejected
+    assert.throws(() => ensureWithinDir("/tmp/wt", "../../etc"), /escapes/i);
+    assert.throws(() => ensureWithinDir("/tmp/wt", "/etc"), /relative/i);
+    assert.equal(ensureWithinDir("/tmp/wt", "apps/web"), "/tmp/wt/apps/web");
+
+    // Unsafe --out-dir rejected
+    assert.throws(() => assertSafeOutDir(DEFAULT_REPO_ROOT, DEFAULT_REPO_ROOT), /Refusing unsafe/i);
+    assert.throws(() => assertSafeOutDir(NodeOS.homedir(), DEFAULT_REPO_ROOT), /Refusing unsafe/i);
+
+    // Real TS/import break is classified as failed (quarantinable), NEVER unverifiable!
+    assert.equal(
+      classifyCommandOutcome({
+        command: "pnpm",
+        status: 1,
+        stdout:
+          "error TS2307: Cannot find module '../moved/Sidebar' or its corresponding type declarations.",
+        stderr: "",
+        error: null,
+      }).status,
+      "failed",
+    );
+
+    // $-containing TanStack route file paths must not be corrupted by String.replace
+    const rawDiff =
+      "diff --git a/tmp/left b/tmp/right\nindex 111..222 100644\n--- a/tmp/left\n+++ b/tmp/right\n@@ -1 +1 @@\n-a\n+b\n";
+    const rewritten = rewriteNoIndexDiffHeaders(
+      rawDiff,
+      "apps/web/src/routes/$environmentId.$threadId.tsx",
+    );
+    assert.ok(
+      rewritten.includes(
+        "diff --git a/apps/web/src/routes/$environmentId.$threadId.tsx b/apps/web/src/routes/$environmentId.$threadId.tsx\n",
+      ),
+    );
+    assert.ok(rewritten.includes("--- a/apps/web/src/routes/$environmentId.$threadId.tsx\n"));
+    assert.ok(rewritten.includes("+++ b/apps/web/src/routes/$environmentId.$threadId.tsx\n"));
+
+    // Dry-run flags missing dependency when command-detail-panel is selected without command-spotlight
+    const dryMissingDep = runK3Sync({
+      repoRoot: DEFAULT_REPO_ROOT,
+      manifestPath: DEFAULT_MANIFEST_PATH,
+      base: "v0.1.16",
+      features: ["command-detail-panel"],
+      dryRun: true,
+    });
+    assert.equal(dryMissingDep.overallStatus, "failed");
+    assert.equal(dryMissingDep.exitCode, 1);
+    assert.deepEqual(dryMissingDep.selectedFeatures[0].missingDependencies, ["command-spotlight"]);
   });
 });

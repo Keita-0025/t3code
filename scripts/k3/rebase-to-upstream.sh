@@ -110,20 +110,24 @@ else
     echo "  [dry-run] Would run: git fetch --tags ${REMOTE}"
   else
     git fetch --tags "$REMOTE"
-    if ! git rev-parse --verify "${TARGET_REF}^{commit}" >/dev/null 2>&1; then
+    if ! git rev-parse --verify --end-of-options "${TARGET_REF}^{commit}" >/dev/null 2>&1; then
+      if [[ "$TARGET_REF" == *:* ]]; then
+        echo "Error: invalid target ref '${TARGET_REF}' (refspec with ':' is forbidden)." >&2
+        exit 1
+      fi
       if [[ "$TARGET_REF" == "${REMOTE}/"* ]]; then
         FETCH_SPEC="${TARGET_REF#"${REMOTE}/"}"
         if [[ -z "$FETCH_SPEC" || "$FETCH_SPEC" == -* ]]; then
           echo "Error: invalid remote tracking branch ref '${TARGET_REF}'." >&2
           exit 1
         fi
-        git fetch "$REMOTE" -- "refs/heads/${FETCH_SPEC}:refs/remotes/${REMOTE}/${FETCH_SPEC}"
+        git fetch -- "$REMOTE" "refs/heads/${FETCH_SPEC}:refs/remotes/${REMOTE}/${FETCH_SPEC}"
       else
         if [[ "$TARGET_REF" == -* ]]; then
           echo "Error: invalid target ref '${TARGET_REF}'." >&2
           exit 1
         fi
-        git fetch "$REMOTE" -- "$TARGET_REF"
+        git fetch -- "$REMOTE" "$TARGET_REF"
       fi
     fi
   fi
