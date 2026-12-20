@@ -191,6 +191,7 @@ function UserMessageSkillChip(props: {
       description={skill ? skillPopoverDescription(skill) : null}
       copyMarkdown={props.copyMarkdown}
       onViewInstructions={skillInstructionsOpener(threadRef, skill)}
+      openOnActivate
     />
   );
 }

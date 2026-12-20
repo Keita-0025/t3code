@@ -656,7 +656,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     item !== undefined &&
     (turnItemNeedsDetailFetch(item) ||
       (fileRead && item.type === "dynamic_tool" && item.output != null));
-  const canExpandProjectedItem = labelOnly
+  const canExpandProjectedItem = openK3Detail
+    ? true
+    : labelOnly
     ? expanded || labelCutOff
     : plainOutput !== undefined
       ? Boolean(plainOutput || viewedImage || workEntry.questionAnswer || showsPlainToolOutput)

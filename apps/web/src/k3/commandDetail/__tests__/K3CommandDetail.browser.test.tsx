@@ -4,6 +4,7 @@ import { Atom } from "effect/reactivity";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { MessagesTimelineRow } from "../../../components/chat/MessagesTimeline.logic";
+import { SkillChipPopover } from "../../../components/chat/SkillInlineText";
 import { SimpleWorkEntryRow } from "../../../components/chat/TimelineWorkEntryRow";
 import {
   TimelineRowCtx,
@@ -260,6 +261,54 @@ describe("K3 command detail panel", () => {
     await expect.element(direct).toHaveAttribute("href", "https://docs.example.com/direct");
   });
 
+  it("opens a standard skill work row as the SKILL.md file", async () => {
+    using _reset = resetRightPanelStore();
+    const row = skillItem("skill-row", "known");
+    using _thread = seedThread([row]);
+    const onToggleWorkEntry = vi.fn();
+
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <TimelineRowCtx value={makeCtx({ onToggleWorkEntry })}>
+          <SimpleWorkEntryRow
+            workEntry={workEntryOf(row)}
+            workspaceRoot="/repo"
+            groupAnchorKey="g"
+          />
+        </TimelineRowCtx>
+      </AppAtomRegistryProvider>,
+    );
+    screen.container.querySelector<HTMLElement>('[data-work-entry-id="skill-row"]')!.click();
+
+    const state = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      THREAD_REF,
+    );
+    expect(
+      state.surfaces.some(
+        (surface) =>
+          surface.kind === "file" && surface.relativePath === "/repo/.agents/skills/known/SKILL.md",
+      ),
+    ).toBe(true);
+    expect(onToggleWorkEntry).not.toHaveBeenCalled();
+  });
+
+  it("opens skill instructions directly on chip activation without a popover", async () => {
+    const onViewInstructions = vi.fn();
+
+    await using screen = await render(
+      <SkillChipPopover
+        label="known"
+        description="Known skill description"
+        onViewInstructions={onViewInstructions}
+      />,
+    );
+    await screen.getByRole("button", { name: "Skill known" }).click();
+
+    expect(onViewInstructions).toHaveBeenCalledTimes(1);
+    expect(screen.container.textContent).not.toContain("View instructions");
+  });
+
   it("still opens a resolvable skill as a file", async () => {
     using _reset = resetRightPanelStore();
     const skill = skillItem("skill-known", "known");
@@ -373,5 +422,63 @@ describe("K3 command detail panel", () => {
       byThreadKey: useRightPanelStore.getState().byThreadKey,
     });
     expect(migrated.byThreadKey[scopedThreadKey(THREAD_REF)]?.surfaces).toEqual([surface]);
+  });
+
+  it("navigates spotlight rows with j/k, syncs the right panel and highlight, and blurs on Escape", async () => {
+    using _reset = resetRightPanelStore();
+    const first = commandItem("cmd-nav-1", "aws sts get-caller-identity", "out-1", 0);
+    const second = skillItem("skill-nav-2", "known");
+    const third = commandItem("cmd-nav-3", "aws logs describe-log-groups", "out-3", 0);
+    using _thread = seedThread([first, second, third]);
+
+    await using screen = await render(spotlightTree(makeCtx(), entriesOf([first, second, third])));
+    await screen.getByRole("button", { name: "コマンド・スキル (3)" }).click();
+
+    const row1 = screen.container.querySelector<HTMLElement>(
+      '[data-k3-spotlight-item="cmd-nav-1"] [data-k3-spotlight-row-trigger]',
+    )!;
+    const row2 = screen.container.querySelector<HTMLElement>(
+      '[data-k3-spotlight-item="skill-nav-2"] [data-k3-spotlight-row-trigger]',
+    )!;
+    const row3 = screen.container.querySelector<HTMLElement>(
+      '[data-k3-spotlight-item="cmd-nav-3"] [data-k3-spotlight-row-trigger]',
+    )!;
+
+    const press = (target: HTMLElement, key: string) => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    };
+
+    row1.click();
+    expect(document.activeElement).toBe(row1);
+    await expect.element(screen.getByText("out-1")).toBeInTheDocument();
+    expect(row1.getAttribute("data-k3-spotlight-active")).toBe("true");
+    expect(row2.getAttribute("data-k3-spotlight-active")).toBeNull();
+
+    press(row1, "j");
+    expect(document.activeElement).toBe(row2);
+    const afterSecond = selectActiveRightPanelSurface(
+      useRightPanelStore.getState().byThreadKey,
+      THREAD_REF,
+    );
+    expect(afterSecond).toMatchObject({
+      kind: "file",
+      relativePath: "/repo/.agents/skills/known/SKILL.md",
+      tabMode: "preview",
+    });
+    await expect.element(row2).toHaveAttribute("data-k3-spotlight-active", "true");
+
+    press(row2, "j");
+    expect(document.activeElement).toBe(row3);
+    await expect.element(screen.getByText("out-3")).toBeInTheDocument();
+    await expect.element(row3).toHaveAttribute("data-k3-spotlight-active", "true");
+
+    press(row3, "k");
+    expect(document.activeElement).toBe(row2);
+    press(row2, "k");
+    expect(document.activeElement).toBe(row1);
+    await expect.element(screen.getByText("out-1")).toBeInTheDocument();
+
+    press(row1, "Escape");
+    expect(document.activeElement).not.toBe(row1);
   });
 });

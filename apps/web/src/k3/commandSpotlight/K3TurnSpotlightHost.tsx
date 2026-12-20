@@ -8,9 +8,21 @@ import {
   PanelRightOpenIcon,
   TerminalIcon,
 } from "lucide-react";
-import { use, useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import {
+  use,
+  useEffect,
+  useEffectEvent,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { TimelineRowCtx } from "../../components/chat/timelineRowContext";
-import { useRightPanelStore } from "../../rightPanelStore";
+import {
+  selectActiveRightPanelSurface,
+  useRightPanelStore,
+  type RightPanelSurface,
+} from "../../rightPanelStore";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -20,24 +32,53 @@ import {
   K3UrlDetail,
   type K3InspectorProps,
 } from "../commandDetail/K3SpotlightDetailBody";
-import { classifyK3Selection, k3UrlLinks } from "../commandDetail/selection";
+import {
+  classifyK3Selection,
+  k3UrlLinks,
+  type K3SelectionAction,
+  type K3SelectionContext,
+} from "../commandDetail/selection";
 import { adaptTurnFoldRow, type K3SpotlightItem, type MessagesTimelineRow } from "./adapter";
 import { K3CommandSpotlightCtx } from "./K3CommandSpotlightProvider";
 import { normalizeSingleLine } from "./liveLabel";
+import {
+  isSpotlightActionActive,
+  resolveSpotlightNavKey,
+  stepSpotlightIndex,
+} from "./navigation";
 
 const EMPTY_ITEMS: ReadonlyArray<K3SpotlightItem> = [];
+
+function openSpotlightSelection(
+  action: K3SelectionAction,
+  ctx: K3SelectionContext,
+  options: { readonly fromKeyboard: boolean; readonly onToggle?: () => void },
+): void {
+  if (action.kind === "open-file" && ctx.threadRef) {
+    useRightPanelStore
+      .getState()
+      .openFile(ctx.threadRef, action.path, undefined, options.fromKeyboard ? "preview" : "kept");
+  } else if (action.kind === "detail-panel") {
+    useRightPanelStore.getState().openK3CommandDetail(action.ref, action.surface);
+  } else if (!options.fromKeyboard) {
+    options.onToggle?.();
+  }
+}
 
 function K3SpotlightRowItem({
   item,
   expanded,
+  activeSurface,
   onToggle,
 }: {
   readonly item: K3SpotlightItem;
   readonly expanded: boolean;
+  readonly activeSurface: RightPanelSurface | null;
   readonly onToggle: () => void;
 }) {
   const ctx = use(TimelineRowCtx);
   const action = classifyK3Selection(item, ctx);
+  const isActive = isSpotlightActionActive(action, activeSurface);
   const summaryLine = normalizeSingleLine(item.summary);
 
   if (action.kind === "external-link") {
@@ -48,6 +89,7 @@ function K3SpotlightRowItem({
           href={directLink.url}
           target="_blank"
           rel="noopener noreferrer"
+          data-k3-spotlight-row-trigger=""
           className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-xs text-foreground/90 transition-colors hover:bg-muted/50 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
         >
           <K3BadgeChip badge={item.badge} />
@@ -61,14 +103,9 @@ function K3SpotlightRowItem({
   }
 
   const opensElsewhere = action.kind === "open-file" || action.kind === "detail-panel";
-  const handleClick = () => {
-    if (action.kind === "open-file" && ctx.threadRef) {
-      useRightPanelStore.getState().openFile(ctx.threadRef, action.path);
-    } else if (action.kind === "detail-panel") {
-      useRightPanelStore.getState().openK3CommandDetail(action.ref, action.surface);
-    } else {
-      onToggle();
-    }
+  const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
+    event.currentTarget.focus({ preventScroll: true });
+    openSpotlightSelection(action, ctx, { fromKeyboard: false, onToggle });
   };
   const inspector: K3InspectorProps = {
     environmentId: ctx.activeThreadEnvironmentId,
@@ -83,9 +120,16 @@ function K3SpotlightRowItem({
     <li data-k3-spotlight-item={item.id} data-k3-spotlight-category={item.category}>
       <button
         type="button"
+        data-k3-spotlight-row-trigger=""
+        data-k3-spotlight-active={isActive ? "true" : undefined}
+        aria-current={isActive ? "true" : undefined}
         aria-expanded={opensElsewhere ? undefined : expanded}
         onClick={handleClick}
-        className="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs text-foreground/90 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+        className={`flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 ${
+          isActive
+            ? "bg-accent/70 text-foreground ring-1 ring-inset ring-ring/50"
+            : "text-foreground/90 hover:bg-muted/50"
+        }`}
       >
         <K3BadgeChip badge={item.badge} />
         <code className="min-w-0 flex-1 truncate font-mono text-2xs">{summaryLine}</code>
@@ -151,6 +195,46 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
   const expanded = spotlight.expandedTurnKeys.has(turnKey);
   const wasDeferredLoaded = spotlight.loadedDeferredTurnKeys.has(turnKey);
   const anchorsKey = foldInfo.deferredWorkItemIds.join("\n");
+  const activeSurface = useRightPanelStore((state) =>
+    expanded ? selectActiveRightPanelSurface(state.byThreadKey, ctx.threadRef) : null,
+  );
+
+  const handleListKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
+    const intent = resolveSpotlightNavKey({
+      key: event.key,
+      metaKey: event.metaKey,
+      ctrlKey: event.ctrlKey,
+      altKey: event.altKey,
+      isComposing: event.nativeEvent.isComposing,
+    });
+    if (intent === null) return;
+    const trigger =
+      event.target instanceof HTMLElement
+        ? event.target.closest<HTMLElement>("[data-k3-spotlight-row-trigger]")
+        : null;
+    if (!trigger || !event.currentTarget.contains(trigger)) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (intent === "blur") {
+      trigger.blur();
+      return;
+    }
+
+    const triggers = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>("[data-k3-spotlight-row-trigger]"),
+    );
+    const nextIndex = stepSpotlightIndex(triggers.indexOf(trigger), intent, items.length);
+    if (nextIndex === null) return;
+    const nextTrigger = triggers[nextIndex];
+    nextTrigger?.focus({ preventScroll: true });
+    nextTrigger?.scrollIntoView({ block: "nearest" });
+    const nextItem = items[nextIndex];
+    if (nextItem) {
+      openSpotlightSelection(classifyK3Selection(nextItem, ctx), ctx, { fromKeyboard: true });
+    }
+  };
 
   const [failed, setFailed] = useState(false);
 
@@ -301,12 +385,13 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
             ) : null}
 
             {items.length > 0 ? (
-              <ul className="space-y-0.5">
+              <ul className="space-y-0.5" onKeyDown={handleListKeyDown}>
                 {items.map((item) => (
                   <K3SpotlightRowItem
                     key={item.id}
                     item={item}
                     expanded={spotlight.expandedItemIds.has(item.id)}
+                    activeSurface={activeSurface}
                     onToggle={() => {
                       ctx.onToggleWorkEntry(row.id);
                       spotlight.toggleItem(item.id);

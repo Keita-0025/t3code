@@ -10,7 +10,11 @@ import {
   workEntryOf,
 } from "./fixtures";
 
-const ctx = { threadRef: THREAD_REF, turnItemSource: undefined, skills: [] };
+const ctx = {
+  threadRef: THREAD_REF,
+  turnItemSource: undefined,
+  skills: [{ name: "known", path: "/skills/known/SKILL.md", enabled: true }],
+};
 const opens = (row: Parameters<typeof workEntryOf>[0]) =>
   k3CommandDetailOpener(workEntryOf(row), ctx) !== null;
 
@@ -29,8 +33,18 @@ describe("k3CommandDetailOpener", () => {
     ).toBe(true);
   });
 
-  it("leaves skills, direct URLs, reads and edits to the row's own expansion", () => {
-    expect(opens(skillItem("s", "anything"))).toBe(false);
+  it("opens skill files and skill details, and leaves URLs, reads and edits inline", () => {
+    expect(opens(skillItem("s", "known"))).toBe(true);
+    expect(opens(skillItem("s-missing", "anything"))).toBe(true);
+    expect(
+      opens(
+        projectedItem("skill-read", {
+          type: "dynamic_tool",
+          toolName: "Read",
+          input: { path: "/Users/keita/.claude/skills/keta-macos-safe-disk-cleanup/SKILL.md" },
+        }),
+      ),
+    ).toBe(true);
     expect(opens(fetchItem("f", "https://docs.example.com/direct"))).toBe(false);
     expect(
       opens(

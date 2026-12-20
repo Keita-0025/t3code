@@ -25,7 +25,15 @@ function readTops(list: HTMLElement) {
   // Include list.offsetTop so hiding the empty state above the list keeps bottom-aligned rows invariant.
   const listTop = list.offsetTop;
   for (const child of list.children) {
-    if (child instanceof HTMLElement) tops.set(child, listTop + child.offsetTop);
+    if (!(child instanceof HTMLElement)) continue;
+    tops.set(child, listTop + child.offsetTop);
+    const shelfBody = child.querySelector<HTMLElement>(':scope > ul[data-k3-shelf-body="true"]');
+    if (shelfBody !== null) {
+      const shelfTop = listTop + child.offsetTop + shelfBody.offsetTop;
+      for (const row of shelfBody.children) {
+        if (row instanceof HTMLElement) tops.set(row, shelfTop + row.offsetTop);
+      }
+    }
   }
   return tops;
 }
@@ -49,7 +57,17 @@ export function createSidebarShiftGuard(list: HTMLElement) {
 
   const rowOf = (target: EventTarget | null) => {
     let node = target instanceof Node ? target : null;
-    while (node !== null && node.parentNode !== list) node = node.parentNode;
+    while (node !== null && node.parentNode !== list) {
+      if (
+        node instanceof HTMLElement &&
+        node.parentElement instanceof HTMLElement &&
+        node.parentElement.dataset.k3ShelfBody === "true" &&
+        list.contains(node.parentElement)
+      ) {
+        return node;
+      }
+      node = node.parentNode;
+    }
     return node instanceof Element ? node : null;
   };
   const swallow = (event: Event) => {
