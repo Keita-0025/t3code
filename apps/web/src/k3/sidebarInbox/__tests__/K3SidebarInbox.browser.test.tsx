@@ -6,7 +6,9 @@ import {
   presentThreadShell,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import {
+  DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
@@ -23,15 +25,25 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../../test/render";
 import { resolveAdjacentThreadId } from "../../../components/Sidebar.logic";
-import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers";
+import {
+  SidebarDragBoundary,
+  SidebarSectionHeader,
+  SidebarSectionPlaceholder,
+} from "../../../components/sidebar/SidebarListMarkers";
+import { SidebarContent, SidebarGroup } from "../../../components/ui/sidebar";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { attachSidebarTree } from "../../../lib/sidebarTree";
+import { buildSidebarProjectSnapshots } from "../../../sidebarProjectGrouping";
 import { useThreadSelectionStore } from "../../../threadSelectionStore";
+import type { Project } from "../../../types";
 import { K3_SIDEBAR_INBOX_EXPANDED_KEY, setK3SidebarInboxEnabled } from "../config";
 import {
   K3SidebarInboxEmptyRow,
   K3SidebarInboxHeader,
   K3SidebarInboxRow,
+  K3SidebarScopeHeader,
+  K3SidebarShelf,
+  K3SidebarShelfHeader,
   useK3SidebarInbox,
 } from "../index";
 
@@ -645,5 +657,232 @@ describe("K3 sidebar inbox browser behavior", () => {
     expect(
       afterReUnread[0]!.querySelector('[data-testid="k3-sidebar-inbox-unread-dot"]'),
     ).not.toBeNull();
+  });
+
+  it("renders K3SidebarScopeHeader with icon and project name without prefix for single/multi scope, hides when empty or icon-collapsed", async () => {
+    using _env = setupEnvironment();
+    const makeProject = (id: string, title: string): Project => ({
+      id: ProjectId.make(id),
+      environmentId: ENV_ID,
+      title,
+      workspaceRoot: `/workspace/${id}`,
+      repositoryIdentity: null,
+      defaultModelSelection: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      scripts: [],
+    });
+    const groups = buildSidebarProjectSnapshots({
+      projects: [
+        makeProject("proj-addness", "AddnessTech"),
+        makeProject("proj-t3code", "T3 Code"),
+        makeProject("proj-agents", "agents"),
+      ],
+      settings: selectProjectGroupingSettings(DEFAULT_CLIENT_SETTINGS),
+      primaryEnvironmentId: ENV_ID,
+      resolveEnvironmentLabel: () => null,
+    });
+    const addness = groups.find((g) => g.displayName === "AddnessTech")!;
+    const t3code = groups.find((g) => g.displayName === "T3 Code")!;
+    const agents = groups.find((g) => g.displayName === "agents")!;
+
+    await using screen = await render(
+      <div className="group dark w-64 bg-sidebar text-sidebar-foreground" data-collapsible="">
+        <K3SidebarScopeHeader scopedProjectGroups={[]} />
+      </div>,
+    );
+    expect(screen.container.querySelector('[data-testid="k3-sidebar-scope-header"]')).toBeNull();
+
+    await screen.rerender(
+      <div className="group dark w-64 bg-sidebar text-sidebar-foreground" data-collapsible="">
+        <K3SidebarScopeHeader scopedProjectGroups={[addness]} />
+      </div>,
+    );
+    const singleHeader = screen.getByTestId("k3-sidebar-scope-header").element();
+    expect(
+      singleHeader.querySelector('[data-testid="k3-sidebar-scope-header-label"]')?.textContent,
+    ).toBe("AddnessTech");
+    expect(singleHeader.textContent).not.toContain("Projects:");
+    expect(singleHeader.textContent).not.toContain("プロジェクト:");
+    const singleIcons = singleHeader.querySelectorAll<HTMLElement>(
+      '[data-slot="project-monogram"]',
+    );
+    expect(singleIcons).toHaveLength(1);
+    expect(Math.round(singleIcons[0]!.getBoundingClientRect().width)).toBe(24);
+    expect(Math.round(singleIcons[0]!.getBoundingClientRect().height)).toBe(24);
+
+    await screen.rerender(
+      <div className="group dark w-64 bg-sidebar text-sidebar-foreground" data-collapsible="">
+        <K3SidebarScopeHeader scopedProjectGroups={[addness, t3code, agents]} />
+      </div>,
+    );
+    const multiHeader = screen.getByTestId("k3-sidebar-scope-header").element();
+    expect(
+      multiHeader.querySelector('[data-testid="k3-sidebar-scope-header-label"]')?.textContent,
+    ).toBe("AddnessTech, T3 Code, agents");
+    expect(multiHeader.textContent).not.toContain("Projects:");
+    expect(multiHeader.textContent).not.toContain("プロジェクト:");
+    expect(multiHeader.querySelectorAll('[data-slot="project-monogram"]')).toHaveLength(2);
+
+    await screen.rerender(
+      <div className="group dark w-64 bg-sidebar text-sidebar-foreground" data-collapsible="icon">
+        <K3SidebarScopeHeader scopedProjectGroups={[addness]} />
+      </div>,
+    );
+    const collapsedHeader = screen.container.querySelector<HTMLElement>(
+      '[data-testid="k3-sidebar-scope-header"]',
+    )!;
+    expect(getComputedStyle(collapsedHeader).display).toBe("none");
+  });
+
+  it("keeps the inbox shelf top border inside scroll-area-viewport and matches collapsed shelf heights under legacy Ocean CSS", async () => {
+    using _env = setupEnvironment();
+    const oceanSheet = new CSSStyleSheet();
+    oceanSheet.replaceSync(`
+      [data-slot="sidebar-content"] ul[role="presentation"] {
+        padding: 0;
+      }
+      [data-slot="sidebar-content"] ul[role="presentation"]:has(> li[data-testid="sidebar-active-placeholder"]) {
+        padding-block-start: 9px !important;
+      }
+    `);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, oceanSheet];
+    using _cleanupOcean = {
+      [Symbol.dispose]: () => {
+        document.adoptedStyleSheets = document.adoptedStyleSheets.filter(
+          (sheet) => sheet !== oceanSheet,
+        );
+      },
+    };
+
+    await using screen = await render(
+      <div className="dark flex h-96 w-64 flex-col bg-sidebar text-sidebar-foreground">
+        <SidebarContent
+          className="min-h-full"
+          fixedHeader={
+            <SidebarGroup className="z-[1]">
+              <div className="h-8">Search</div>
+            </SidebarGroup>
+          }
+        >
+          <SidebarGroup className="flex-1" role="presentation">
+            <DndContext>
+              <SortableContext items={[]}>
+                <ul
+                  data-k3-sidebar-inbox-list="true"
+                  role="presentation"
+                  className="relative flex flex-1 flex-col gap-px"
+                >
+                  <SidebarDragBoundary
+                    marker="pinned-header"
+                    label="Pinned"
+                    visible={false}
+                    isDropTarget={false}
+                  />
+                  <SidebarDragBoundary
+                    marker="pinned-divider"
+                    label="Active"
+                    visible={false}
+                    isDropTarget={false}
+                  />
+                  <K3SidebarShelf
+                    shelf="inbox"
+                    expanded={false}
+                    hasBody={false}
+                    placeholder={
+                      <SidebarSectionPlaceholder
+                        marker="active-placeholder"
+                        label="Active"
+                        showHint={false}
+                        isDropTarget={false}
+                      />
+                    }
+                    header={
+                      <K3SidebarInboxHeader
+                        insideShelf
+                        counts={{
+                          total: 2,
+                          decision: 1,
+                          approval: 1,
+                          decisionOnly: 0,
+                          unreadReport: 1,
+                          viewed: 0,
+                        }}
+                        expanded={false}
+                        hasBodyRows={false}
+                        onToggle={() => {}}
+                      />
+                    }
+                  />
+                  <li
+                    aria-hidden
+                    data-k3-shelf-spacer="true"
+                    className="min-h-2.5 flex-1 shrink-0 list-none"
+                  />
+                  <K3SidebarShelf
+                    shelf="working"
+                    expanded={false}
+                    hasBody={false}
+                    header={
+                      <K3SidebarShelfHeader
+                        marker="working-header"
+                        shelf="working"
+                        label="Working"
+                        count={1}
+                        expanded={false}
+                        onToggle={() => {}}
+                      />
+                    }
+                  />
+                  <K3SidebarShelf
+                    shelf="settled"
+                    expanded={false}
+                    hasBody={false}
+                    placeholder={
+                      <SidebarSectionPlaceholder
+                        marker="settled-placeholder"
+                        label="Settled"
+                        showHint={false}
+                        isDropTarget={false}
+                      />
+                    }
+                    header={
+                      <K3SidebarShelfHeader
+                        marker="settled-header"
+                        shelf="settled"
+                        label="Settled"
+                        count={3}
+                        expanded={false}
+                        onToggle={() => {}}
+                      />
+                    }
+                  />
+                </ul>
+              </SortableContext>
+            </DndContext>
+          </SidebarGroup>
+        </SidebarContent>
+      </div>,
+    );
+
+    const viewport = screen.container.querySelector<HTMLElement>(
+      '[data-slot="scroll-area-viewport"]',
+    )!;
+    const inboxShelf = screen.container.querySelector<HTMLElement>('[data-k3-shelf="inbox"]')!;
+    const workingShelf = screen.container.querySelector<HTMLElement>('[data-k3-shelf="working"]')!;
+    const settledShelf = screen.container.querySelector<HTMLElement>('[data-k3-shelf="settled"]')!;
+    const placeholderList = inboxShelf.querySelector<HTMLElement>(
+      'ul[role="presentation"]:not([data-k3-shelf-body="true"])',
+    )!;
+
+    const viewportRect = viewport.getBoundingClientRect();
+    const inboxRect = inboxShelf.getBoundingClientRect();
+    const workingRect = workingShelf.getBoundingClientRect();
+    const settledRect = settledShelf.getBoundingClientRect();
+
+    expect(inboxRect.top).toBeGreaterThanOrEqual(viewportRect.top + 0.5);
+    expect(getComputedStyle(placeholderList).paddingTop).toBe("0px");
+    expect(Math.abs(inboxRect.height - workingRect.height)).toBeLessThan(0.5);
+    expect(Math.abs(inboxRect.height - settledRect.height)).toBeLessThan(0.5);
   });
 });

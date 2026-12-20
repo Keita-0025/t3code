@@ -38,7 +38,29 @@
   --k3-working-running-fg: #166534;
   --k3-working-active-waiting-fg: #713f12;
   --k3-working-active-running-fg: #14532d;
-  gap: 0;
+  gap: 0 !important;
+  padding-top: 1px !important;
+}
+
+/* Neutralize upstream -mb-px markers under gap: 0 so the inbox shelf top border is never clipped */
+[data-k3-sidebar-inbox-list="true"] > li[data-testid="sidebar-pinned-header"],
+[data-k3-sidebar-inbox-list="true"] > li[data-testid="sidebar-pinned-divider"] {
+  margin-bottom: 0 !important;
+}
+
+/* Neutralize legacy theme CSS targeting ul[role="presentation"]:has(> li[data-testid="sidebar-active-placeholder"]) and placeholder -mb-px */
+[data-k3-sidebar-inbox-list="true"]
+  [data-k3-shelf]
+  > ul[role="presentation"]:not([data-k3-shelf-body="true"]) {
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+[data-k3-sidebar-inbox-list="true"]
+  [data-k3-shelf]
+  > ul[role="presentation"]:not([data-k3-shelf-body="true"])
+  > li {
+  margin-bottom: 0 !important;
 }
 
 .dark [data-k3-sidebar-inbox-list="true"],

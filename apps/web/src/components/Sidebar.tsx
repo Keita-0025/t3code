@@ -258,6 +258,7 @@ import {
   K3SidebarInboxHeader,
   K3SidebarInboxRow,
   K3SidebarInboxSpacer,
+  K3SidebarScopeHeader,
   K3SidebarShelf,
   K3SidebarShelfHeader,
   useK3InboxWindow,
@@ -3814,6 +3815,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
+            <K3SidebarScopeHeader scopedProjectGroups={scopedProjectGroups} />
           </SidebarGroup>
         }
       >
