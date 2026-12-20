@@ -463,18 +463,22 @@ describe("sidebar render isolation", () => {
     expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([
       "local:/projects/project-095",
     ]);
+    await expect
+      .element(screen.getByTestId("k3-sidebar-scope-header-label"))
+      .toHaveTextContent("project-095");
 
     vi.mocked(projectFaviconUrlAtom).mockClear();
     await userEvent.click(screen.getByRole("combobox", { name: "Projects: project-095" }));
     const reopenedSearch = page.getByPlaceholder("Search projects...");
-    await expect.element(page.getByText("project-095")).toBeVisible();
+    const projectList = page.getByRole("listbox");
+    await expect.element(projectList.getByText("project-095")).toBeVisible();
     await vi.waitFor(() => expect(requestedMenuProjectCwds().size).toBeGreaterThan(0));
     expect(requestedMenuProjectCwds().has("/projects/project-002")).toBe(false);
 
     await userEvent.type(reopenedSearch, "project-001");
-    await expect.element(page.getByText("project-001")).toBeVisible();
+    await expect.element(projectList.getByText("project-001")).toBeVisible();
     await userEvent.clear(reopenedSearch);
-    await expect.element(page.getByText("project-095")).toBeVisible();
+    await expect.element(projectList.getByText("project-095")).toBeVisible();
 
     await userEvent.keyboard("{ArrowDown}{Shift>}{Enter}{/Shift}");
     await vi.waitFor(() =>
@@ -483,6 +487,9 @@ describe("sidebar render isolation", () => {
         "local:/projects/project-096",
       ]),
     );
+    await expect
+      .element(screen.getByTestId("k3-sidebar-scope-header-label"))
+      .toHaveTextContent("project-095, project-096");
     await expect.element(reopenedSearch).toBeVisible();
   });
 
