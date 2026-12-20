@@ -6,6 +6,7 @@ import {
 import {
   EnvironmentId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RuntimeRequestId,
   RunId,
@@ -15,6 +16,8 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { SidebarProviderEntry } from "../../../components/sidebar/SidebarThreadRow";
+import { resolveK3AccountInitials } from "../K3ProviderAvatar";
 import {
   buildK3SidebarInboxModel,
   formatK3InboxViewedLabel,
@@ -628,5 +631,43 @@ describe("K3 sidebar inbox model", () => {
     expect(model.counts.viewed).toBe(1);
     expect(preItem.canSnoozeRow).toBe(true);
     expect(postItem.canSnoozeRow).toBe(true);
+  });
+
+  it("resolves account initials only from real provider metadata and never spoofs when unknown", () => {
+    const makeEntry = (
+      id: string,
+      driver: "codex" | "claudeAgent" | "antigravity",
+      displayName: string,
+      accentColor?: string,
+    ): SidebarProviderEntry => ({
+      instanceId: ProviderInstanceId.make(id),
+      driverKind: ProviderDriverKind.make(driver),
+      enabled: true,
+      displayName,
+      accentColor,
+      acpRegistryAgentId: undefined,
+      acpRegistryIconUrl: undefined,
+      models: [],
+    });
+
+    const singleDefault = makeEntry("codex", "codex", "Codex");
+    const customNamed = makeEntry("claude-work", "claudeAgent", "Addness Claude");
+    const numberedAccount = makeEntry("codex-k1", "codex", "Keita 1");
+    const accentedDefault = makeEntry("antigravity", "antigravity", "Antigravity", "#60a5fa");
+
+    const singleMap = new Map<string, SidebarProviderEntry>([["codex", singleDefault]]);
+    const multiMap = new Map<string, SidebarProviderEntry>([
+      ["codex", singleDefault],
+      ["codex-k1", numberedAccount],
+      ["claude-work", customNamed],
+      ["antigravity", accentedDefault],
+    ]);
+
+    expect(resolveK3AccountInitials(null, multiMap)).toBeNull();
+    expect(resolveK3AccountInitials(singleDefault, singleMap)).toBeNull();
+    expect(resolveK3AccountInitials(singleDefault, multiMap)).toBe("CO");
+    expect(resolveK3AccountInitials(customNamed, multiMap)).toBe("AC");
+    expect(resolveK3AccountInitials(numberedAccount, multiMap)).toBe("K1");
+    expect(resolveK3AccountInitials(accentedDefault, multiMap)).toBe("AN");
   });
 });

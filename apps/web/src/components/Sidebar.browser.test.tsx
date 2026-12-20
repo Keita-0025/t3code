@@ -1225,6 +1225,8 @@ describe("sidebar thread card layout", () => {
   it("shows the running subagents badge on a Working thread with no pending background tasks", async () => {
     await using _viewport = await useDesktopViewport();
     using stack = new DisposableStack();
+    setK3SidebarInboxEnabled(false);
+    stack.defer(() => setK3SidebarInboxEnabled(true));
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
     __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
@@ -1919,5 +1921,269 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
       .poll(() => screen.container.querySelector(`[data-sidebar-row="${firstKey}"]`) !== null)
       .toBe(true);
     expect(screen.container.querySelector('[data-k3-inbox-spacer="top"]')).toBeNull();
+  });
+
+  it("unifies Inbox, Working (running/waiting), and Settled shelves with aligned 10px sheen frames, 36px headers, 41px rows, bottom alignment, legacy Custom CSS protection, and bottom-row scroll reachability", async () => {
+    using stack = new DisposableStack();
+    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:working-expanded", "true");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:settled-expanded", "true");
+    setK3SidebarInboxEnabled(true);
+
+    const style = document.createElement("style");
+    style.textContent = `
+      ${appCss}
+      li[data-sidebar-section],
+      li[data-testid="sidebar-working-header"],
+      li[data-testid="sidebar-settled-header"] {
+        background: rgb(255, 0, 255);
+        box-shadow: 0 4px 14px rgb(0, 0, 0);
+        margin: 14px;
+      }
+    `;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: true });
+
+    const proj = project("shelves-unified");
+    const inboxThread = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("inbox-main"),
+      projectId: proj.id,
+      title: "受信箱のアクティブ会話タイトル（長文省略確認用）",
+      lastVisitedAt: "2026-01-01T00:50:00.000Z",
+    });
+    const workingRunning = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("working-run"),
+      projectId: proj.id,
+      title: "実行中のワーキング会話",
+      runtime: {
+        status: "running",
+        activeRunId: RunId.make("run-w1"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "codex",
+        lastError: null,
+        updatedAt: "2026-01-01T00:58:00.000Z",
+      },
+      latestRun: {
+        runId: RunId.make("run-w1"),
+        status: "running",
+        requestedAt: "2026-01-01T00:57:00.000Z",
+        startedAt: "2026-01-01T00:57:00.000Z",
+        completedAt: null,
+        assistantMessageId: null,
+      },
+    });
+    const workingWaiting = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("working-wait"),
+      projectId: proj.id,
+      title: "バックグラウンド待機中の会話",
+      latestRun: {
+        runId: RunId.make("run-w2"),
+        status: "completed",
+        requestedAt: "2026-01-01T00:50:00.000Z",
+        startedAt: "2026-01-01T00:50:00.000Z",
+        completedAt: "2026-01-01T00:55:00.000Z",
+        assistantMessageId: null,
+      },
+      pendingBackgroundTasks: [
+        {
+          taskId: "bg-wait-1",
+          kind: "subagent",
+          description: "waiting on child",
+        },
+      ],
+    });
+    const settledThreads = Array.from({ length: 12 }, (_, idx) =>
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(`settled-${idx}`),
+        projectId: proj.id,
+        title: `完了済みの会話 ${idx}`,
+        settledOverride: "settled",
+        settledAt: new Date(Date.parse("2026-01-01T00:40:00.000Z") - idx * 60_000).toISOString(),
+      }),
+    );
+
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      inboxThread,
+      workingRunning,
+      workingWaiting,
+      ...settledThreads,
+    ]);
+    vi.mocked(useThreadRouteTarget).mockReset();
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          proj.environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(useNowMinute).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+    });
+
+    const root = createRootRoute({
+      component: () => (
+        <SidebarProvider className="!min-h-0 h-[560px] w-64">
+          <div className="dark flex h-[560px] w-64 flex-col overflow-hidden bg-sidebar text-sidebar-foreground">
+            <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+          </div>
+        </SidebarProvider>
+      ),
+    });
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({ getParentRoute: () => root, path: "/" }),
+        createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
+      ]),
+      history: createMemoryHistory({ initialEntries: ["/local/inbox-main"] }),
+      disableGlobalCatchBoundary: true,
+    });
+
+    await using screen = await render(
+      <I18nProvider>
+        <RouterProvider router={router} />
+      </I18nProvider>,
+      { router: false },
+    );
+
+    const inboxShelf = screen.container.querySelector<HTMLElement>('[data-k3-shelf="inbox"]')!;
+    const workingShelf = screen.container.querySelector<HTMLElement>('[data-k3-shelf="working"]')!;
+    const settledShelf = screen.container.querySelector<HTMLElement>('[data-k3-shelf="settled"]')!;
+    expect(inboxShelf).not.toBeNull();
+    expect(workingShelf).not.toBeNull();
+    expect(settledShelf).not.toBeNull();
+
+    // All 3 shelves align horizontally with identical width, 10px rounded 1px static sheen frame
+    const inboxRect = inboxShelf.getBoundingClientRect();
+    const workingRect = workingShelf.getBoundingClientRect();
+    const settledRect = settledShelf.getBoundingClientRect();
+    expect(Math.abs(inboxRect.left - workingRect.left)).toBeLessThanOrEqual(1);
+    expect(Math.abs(inboxRect.left - settledRect.left)).toBeLessThanOrEqual(1);
+    expect(Math.abs(inboxRect.width - workingRect.width)).toBeLessThanOrEqual(1);
+    expect(Math.abs(inboxRect.width - settledRect.width)).toBeLessThanOrEqual(1);
+    expect(getComputedStyle(inboxShelf).borderRadius).toBe("10px");
+    expect(getComputedStyle(workingShelf).borderRadius).toBe("10px");
+    expect(getComputedStyle(settledShelf).borderRadius).toBe("10px");
+    expect(getComputedStyle(workingShelf).backgroundImage).toContain("linear-gradient(118deg");
+    expect(Math.round(settledRect.top - workingRect.bottom)).toBe(10);
+
+    // Drop placeholders stay directly above their shelf body rows in monotone DOM order
+    const activePlaceholder = screen.container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-active-placeholder"]',
+    )!;
+    const settledPlaceholder = screen.container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-settled-placeholder"]',
+    )!;
+    expect(inboxShelf.contains(activePlaceholder)).toBe(true);
+    expect(settledShelf.contains(settledPlaceholder)).toBe(true);
+    expect(
+      Boolean(
+        activePlaceholder.compareDocumentPosition(
+          screen.container.querySelector('[data-testid="k3-sidebar-inbox-row"]')!,
+        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      Boolean(
+        settledPlaceholder.compareDocumentPosition(
+          screen.container.querySelector('[data-testid="k3-sidebar-settled-row"]')!,
+        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // Unified 36px headers and 41px single-line rows across all 3 shelves
+    const workingToggle = screen.getByTestId("sidebar-working-shelf-toggle").element();
+    const settledToggle = screen.getByTestId("sidebar-settled-shelf-toggle").element();
+    expect(Math.round(workingToggle.getBoundingClientRect().height)).toBe(36);
+    expect(Math.round(settledToggle.getBoundingClientRect().height)).toBe(36);
+
+    const inboxRow = screen.container.querySelector<HTMLElement>(
+      '[data-testid="k3-sidebar-inbox-row"]',
+    )!;
+    const workingRows = Array.from(
+      screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-working-row"]'),
+    );
+    const settledRows = Array.from(
+      screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-settled-row"]'),
+    );
+    expect(Math.round(inboxRow.getBoundingClientRect().height)).toBe(41);
+    expect(workingRows.length).toBe(2);
+    expect(Math.round(workingRows[0]!.getBoundingClientRect().height)).toBe(41);
+    expect(settledRows.length).toBeGreaterThan(0);
+    expect(Math.round(settledRows[0]!.getBoundingClientRect().height)).toBe(41);
+
+    // Working shelf shows running (green dot + sr-only label + elapsed) and waiting (yellow dot + 待機中)
+    const waitingRow = screen.container.querySelector<HTMLElement>(
+      '[data-k3-working-state="waiting"] [data-testid="k3-sidebar-working-row"]',
+    )!;
+    const runningRow = screen.container.querySelector<HTMLElement>(
+      '[data-k3-working-state="running"] [data-testid="k3-sidebar-working-row"]',
+    )!;
+    expect(waitingRow).not.toBeNull();
+    expect(runningRow).not.toBeNull();
+    expect(waitingRow.querySelector('[data-k3-working-dot="waiting"]')).not.toBeNull();
+    expect(waitingRow.textContent).toContain("待機中");
+    expect(runningRow.querySelector('[data-k3-working-dot="running"]')).not.toBeNull();
+    expect(runningRow.textContent).toContain("実行中");
+
+    // Legacy Custom CSS on li[data-sidebar-section] must not bleed shadow or magenta background into shelf rows
+    const workingRowLi = workingRows[0]!.closest("li")!;
+    expect(getComputedStyle(workingRowLi).boxShadow).toBe("none");
+    expect(getComputedStyle(workingRowLi).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+
+    // Active row uses 6px rounded highlight; inactive Working row stays transparent; selection ring survives legacy CSS reset
+    expect(getComputedStyle(inboxRow).borderRadius).toBe("6px");
+    expect(getComputedStyle(inboxRow).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(workingRows[0]!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    await act(() => {
+      useThreadSelectionStore.setState({
+        selectedThreadKeys: new Set([runningRow.dataset.sidebarRow!]),
+        anchorThreadKey: runningRow.dataset.sidebarRow!,
+      });
+    });
+    expect(getComputedStyle(runningRow).boxShadow).not.toBe("none");
+    await act(() => {
+      useThreadSelectionStore.getState().clearSelection();
+    });
+
+    // Collapsing Working keeps identical shelf width and keeps the currently open Working route row visible
+    const widthBeforeCollapse = workingShelf.getBoundingClientRect().width;
+    await userEvent.click(page.elementLocator(runningRow));
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/local/working-run"));
+    await userEvent.click(page.elementLocator(workingToggle));
+    expect(
+      Math.abs(workingShelf.getBoundingClientRect().width - widthBeforeCollapse),
+    ).toBeLessThanOrEqual(1);
+    expect(screen.container.querySelectorAll('[data-testid="k3-sidebar-working-row"]').length).toBe(
+      1,
+    );
+    expect(
+      screen.container
+        .querySelector('[data-testid="k3-sidebar-working-row"]')
+        ?.getAttribute("data-sidebar-row"),
+    ).toBe("local:working-run");
+
+    // Long Settled list scrolls cleanly and tail row remains clickable
+    const tailRow = settledRows.at(-1)!;
+    tailRow.scrollIntoView({ block: "end" });
+    await userEvent.click(page.elementLocator(tailRow));
+    await vi.waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/local/settled-${settledRows.length - 1}`),
+    );
   });
 });
