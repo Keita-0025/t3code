@@ -314,6 +314,10 @@ import {
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
+import {
+  useK3ProjectLastThreadController,
+  useK3ProjectLastThreadSync,
+} from "../k3/projectLastThread";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -1288,6 +1292,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   const routeThreadKey = routeThreadRef ? scopedThreadKey(routeThreadRef) : null;
 
+  const k3ProjectLastThread = useK3ProjectLastThreadController();
   // A selection made under one scope can hold threads the next scope hides.
   // The viewport outlives the scope and does not anchor, so a new list starts at the top.
   const setProjectScopeKeys = useStableCallback((keys: readonly string[]) => {
@@ -1295,6 +1300,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     clearSelection();
     setPersistedProjectScopeKeys(keys);
     scrollSidebarToTop(sidebarContentRef.current);
+    k3ProjectLastThread.handleExplicitScopeChange(keys);
   });
   // A scope whose project is gone reads as all projects once every snapshot has
   // loaded. The stored keys are left alone, so the scope returns with its project.
@@ -1338,6 +1344,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : routeUtilityPathname === null
         ? null
         : `page:${routeUtilityPathname}`);
+  k3ProjectLastThread.suppressStaleRouteReveal(routeReveal, routeRevealKey);
 
   // History, the palette and links can open a thread the scope hides or the list
   // scrolled away; a remount starts at the top, so each mount scrolls to the open
@@ -1788,6 +1795,36 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     void router.navigate({ to: "/draft/$draftId", params: { draftId } });
   };
+
+  useK3ProjectLastThreadSync(k3ProjectLastThread, {
+    routeTarget,
+    routeThreadRef,
+    routeRowThreadKey,
+    routeDraftThread,
+    routeDraftRedirect,
+    routeRevealKey,
+    threads,
+    scopeGroups,
+    projectScopeKeys,
+    scopedProjectGroups,
+    activeThreads,
+    pinnedThreads,
+    workingThreads,
+    navigateToThread,
+    navigateToDraft,
+    handleNewThread,
+    resolveNewDraftProjectRef: (group) => {
+      const [entry] = buildSidebarProjectPickerEntries({
+        groups: [group],
+        preferredProjectRef: resolveThreadActionProjectRef({
+          ...newThreadContext,
+          activeThread: newThreadContext.activeThread ?? undefined,
+        }),
+      });
+      const target = entry?.targetProject ?? group;
+      return scopeProjectRef(target.environmentId, target.id);
+    },
+  });
 
   const clearThreadSearch = () => {
     useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
