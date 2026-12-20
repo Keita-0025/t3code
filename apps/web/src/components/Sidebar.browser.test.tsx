@@ -2453,7 +2453,7 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
       useThreadSelectionStore.getState().clearSelection();
     });
 
-    // Collapsing Working keeps identical shelf width and keeps the currently open Working route row visible
+    // Collapsing Working keeps identical shelf width and strictly hides all Working rows (including the open route)
     const widthBeforeCollapse = workingShelf.getBoundingClientRect().width;
     await userEvent.click(page.elementLocator(runningRow));
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/local/working-run"));
@@ -2462,13 +2462,9 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
       Math.abs(workingShelf.getBoundingClientRect().width - widthBeforeCollapse),
     ).toBeLessThanOrEqual(1);
     expect(screen.container.querySelectorAll('[data-testid="k3-sidebar-working-row"]').length).toBe(
-      1,
+      0,
     );
-    expect(
-      screen.container
-        .querySelector('[data-testid="k3-sidebar-working-row"]')
-        ?.getAttribute("data-sidebar-row"),
-    ).toBe("local:working-run");
+    expect(router.state.location.pathname).toBe("/local/working-run");
 
     // Long Settled list scrolls cleanly and tail row remains clickable
     const tailRow = settledRows.at(-1)!;

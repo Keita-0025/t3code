@@ -178,6 +178,188 @@
       "fixHint": "ブランチ k3/sidebar-inbox の apps/web/src/components/Sidebar.tsx および apps/web/src/k3/sidebarInbox/"
     },
     {
+      "id": "sidebar-inbox-default-collapsed",
+      "name": "受信箱の初期折りたたみ (Sidebar Inbox Default Collapsed)",
+      "enabled": true,
+      "branch": "k3/sidebar-inbox-default-collapsed",
+      "originUpstreamSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseSha": "fe7140696673e21c2429c8daa8ec351fa588893b",
+      "pinnedSha": "c95805e6c046f3e948f3f5c6d17114bb34d2ccec",
+      "dependsOn": ["sidebar-inbox"],
+      "allowedPaths": [
+        "apps/web/src/components/Sidebar.browser.test.tsx",
+        "apps/web/src/components/Sidebar.shortcuts.browser.test.tsx",
+        "apps/web/src/k3/sidebarInbox/**"
+      ],
+      "excludePaths": ["scripts/k3/**"],
+      "exclusiveMarkers": [],
+      "tests": [
+        {
+          "name": "sidebar-inbox-default-collapsed-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "ブランチ k3/sidebar-inbox-default-collapsed (c95805e6c0) の apps/web/src/k3/sidebarInbox/useK3SidebarInbox.ts および Sidebar ブラウザテスト"
+    },
+    {
+      "id": "skill-content-panel",
+      "name": "スキルSKILL.md右パネル表示とj/k移動 (Skill Content Panel)",
+      "enabled": true,
+      "branch": "k3/skill-content-panel-sync",
+      "originUpstreamSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseSha": "c95805e6c046f3e948f3f5c6d17114bb34d2ccec",
+      "pinnedSha": "197b3620a43d2a7a82cc119438e75f65f852a094",
+      "dependsOn": ["command-spotlight", "command-detail-panel"],
+      "allowedPaths": [
+        "apps/web/src/components/ComposerPromptEditorTiptap.tsx",
+        "apps/web/src/components/chat/SkillInlineText.tsx",
+        "apps/web/src/components/chat/TimelineWorkEntryRow.tsx",
+        "apps/web/src/components/chat/UserMessageContextChips.tsx",
+        "apps/web/src/k3/commandDetail/**",
+        "apps/web/src/k3/commandSpotlight/K3TurnSpotlightHost.tsx",
+        "apps/web/src/k3/commandSpotlight/navigation.ts",
+        "apps/web/src/k3/commandSpotlight/__tests__/navigation.test.ts"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": [
+        "apps/web/src/k3/commandSpotlight/navigation.ts",
+        "k3/commandSpotlight/navigation"
+      ],
+      "tests": [
+        {
+          "name": "skill-content-panel-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandSpotlight/__tests__/navigation.test.ts",
+            "src/k3/commandDetail/__tests__/openCommandDetail.test.ts"
+          ],
+          "requiresBrowser": false
+        },
+        {
+          "name": "skill-content-panel-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandDetail/__tests__/K3CommandDetail.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "ブランチ k3/skill-content-panel-sync (197b3620a4) の SkillInlineText.tsx、openCommandDetail.ts、K3TurnSpotlightHost.tsx、navigation.ts"
+    },
+    {
+      "id": "sidebar-unified-shelves",
+      "name": "Inbox/Working/Settled統合シェルフ (Sidebar Unified Shelves)",
+      "enabled": true,
+      "branch": "k3/v0.1.16",
+      "originUpstreamSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseSha": "638dbafbe4b61c41ecbaa4f09172c437b33728bc",
+      "pinnedSha": "e03e3760e941203431ec26b36501bac8301cd5ed",
+      "dependsOn": ["sidebar-inbox", "sidebar-inbox-default-collapsed"],
+      "allowedPaths": [
+        "apps/web/src/components/Sidebar.browser.test.tsx",
+        "apps/web/src/components/Sidebar.shiftGuard.ts",
+        "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/k3/sidebarInbox/**"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": [
+        "apps/web/src/k3/sidebarInbox/K3SidebarShelf.tsx",
+        "apps/web/src/k3/sidebarInbox/K3ProviderAvatar.tsx",
+        "K3SidebarShelf"
+      ],
+      "tests": [
+        {
+          "name": "sidebar-unified-shelves-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": ["exec", "vp", "test", "run", "src/k3/sidebarInbox/__tests__/model.test.ts"],
+          "requiresBrowser": false
+        },
+        {
+          "name": "sidebar-unified-shelves-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "コミット e03e3760e9 (PR #10) の apps/web/src/components/Sidebar.tsx、Sidebar.shiftGuard.ts、apps/web/src/k3/sidebarInbox/"
+    },
+    {
+      "id": "strict-section-collapse",
+      "name": "折りたたみセクションの厳格非表示 (Strict Section Collapse)",
+      "enabled": true,
+      "branch": "k3/strict-section-collapse",
+      "originUpstreamSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseSha": "e03e3760e941203431ec26b36501bac8301cd5ed",
+      "pinnedSha": "9b7cbf4901b35a4d7135177bd846ecb825d27196",
+      "dependsOn": ["sidebar-inbox", "sidebar-inbox-default-collapsed", "sidebar-unified-shelves"],
+      "allowedPaths": [
+        "apps/mobile/src/features/threads/threadListV2.ts",
+        "apps/web/src/components/Sidebar.browser.test.tsx",
+        "apps/web/src/components/Sidebar.drag.ts",
+        "apps/web/src/components/Sidebar.logic.ts",
+        "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/components/sidebar/SidebarThreadGroup.tsx",
+        "apps/web/src/components/sidebar/routeReveal.ts",
+        "packages/client-runtime/src/state/threadList.ts",
+        "packages/client-runtime/src/state/threadListV2.test.ts",
+        "packages/client-runtime/src/state/threadListV2.ts"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": ["resolveHiddenRowBoundary", "completeSidebarRouteReveal"],
+      "tests": [
+        {
+          "name": "strict-section-collapse-runtime-unit",
+          "cwd": "packages/client-runtime",
+          "command": "pnpm",
+          "args": ["exec", "vp", "test", "run", "src/state/threadListV2.test.ts"],
+          "requiresBrowser": false
+        },
+        {
+          "name": "strict-section-collapse-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/components/Sidebar.browser.test.tsx",
+            "-t",
+            "strictly hides rows in collapsed"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "ブランチ k3/strict-section-collapse (9b7cbf4901) の Sidebar.tsx、routeReveal.ts、SidebarThreadGroup.tsx、packages/client-runtime/src/state/threadList*.ts"
+    },
+    {
       "id": "project-last-thread",
       "name": "単一プロジェクト切替の前回チャット復帰 (Project Last Thread)",
       "enabled": true,

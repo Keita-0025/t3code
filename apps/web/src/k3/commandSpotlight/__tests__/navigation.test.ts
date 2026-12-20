@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
-import { K3_COMMAND_DETAIL_SURFACE_ID } from "../../commandDetail/surface";
+import type { RightPanelSurface } from "../../../rightPanelStore";
 import {
-  isSpotlightActionActive,
-  resolveSpotlightNavKey,
-  stepSpotlightIndex,
-} from "../navigation";
+  K3_COMMAND_DETAIL_SURFACE_ID,
+  type K3CommandDetailSurface,
+} from "../../commandDetail/surface";
+import { isSpotlightActionActive, resolveSpotlightNavKey, stepSpotlightIndex } from "../navigation";
 
 const PLAIN = { metaKey: false, ctrlKey: false, altKey: false };
 
@@ -41,17 +41,19 @@ describe("stepSpotlightIndex", () => {
 
 describe("isSpotlightActionActive", () => {
   it("matches command detail and file surfaces", () => {
-    const detailSurface = {
+    const detailSurface: K3CommandDetailSurface = {
       id: K3_COMMAND_DETAIL_SURFACE_ID,
-      kind: "k3-command-detail" as const,
+      kind: "k3-command-detail",
       environmentId: "env-1",
       threadId: "thread-1",
       itemId: "cmd-1",
     };
-    const fileSurface = {
+    const fileSurface: RightPanelSurface = {
       id: "file:/skills/known/SKILL.md",
-      kind: "file" as const,
+      kind: "file",
       relativePath: "/skills/known/SKILL.md",
+      revealLine: null,
+      revealRequestId: 0,
     };
 
     expect(

@@ -1236,7 +1236,8 @@ function defaultRunCombinedVerification(worktreeDir, survivingFeatures, options 
           spec.args[0] === "exec" &&
           spec.args[1] === "vp" &&
           spec.args[2] === "test" &&
-          spec.args[3] === "run"
+          spec.args[3] === "run" &&
+          !spec.args.slice(4).some((arg) => arg.startsWith("-"))
         ) {
           vitestFiles.push(...spec.args.slice(4));
         } else {

@@ -7,15 +7,19 @@
 
 各機能は専用ブランチ・固定 SHA・許可差分範囲 (`allowedPaths`)・動作テスト (`tests`)・修正先 (`fixHint`) をマニフェストで固定管理します。
 
-| 機能 ID                | 内容                                   | 専用ブランチ              | 依存機能            |
-| ---------------------- | -------------------------------------- | ------------------------- | ------------------- |
-| `command-spotlight`    | コマンド検索 (Command Spotlight)       | `k3/command-spotlight`    | なし                |
-| `project-scope-follow` | スコープ追従 (Project Scope Follow)    | `k3/project-scope-follow` | なし                |
-| `command-detail-panel` | 右詳細パネル (Command Detail Panel)    | `k3/command-detail-panel` | `command-spotlight` |
-| `sidebar-inbox`        | サイドバー受信箱 (Sidebar Inbox)       | `k3/sidebar-inbox`        | なし                |
-| `project-last-thread`  | 単一プロジェクト切替の前回チャット復帰 | `k3/project-last-thread`  | なし                |
+| 機能 ID                           | 内容                                       | 参照ブランチ                         | 依存機能                                                                      |
+| --------------------------------- | ------------------------------------------ | ------------------------------------ | ----------------------------------------------------------------------------- |
+| `command-spotlight`               | コマンド検索 (Command Spotlight)           | `k3/command-spotlight`               | なし                                                                          |
+| `project-scope-follow`            | スコープ追従 (Project Scope Follow)        | `k3/project-scope-follow`            | なし                                                                          |
+| `command-detail-panel`            | 右詳細パネル (Command Detail Panel)        | `k3/command-detail-panel`            | `command-spotlight`                                                           |
+| `sidebar-inbox`                   | サイドバー受信箱 (Sidebar Inbox)           | `k3/sidebar-inbox`                   | なし                                                                          |
+| `sidebar-inbox-default-collapsed` | 受信箱の初期折りたたみ (Default Collapsed) | `k3/sidebar-inbox-default-collapsed` | `sidebar-inbox`                                                               |
+| `skill-content-panel`             | スキル SKILL.md 右パネル表示と j/k 移動    | `k3/skill-content-panel-sync`        | `command-spotlight`, `command-detail-panel`                                   |
+| `sidebar-unified-shelves`         | Inbox / Working / Settled 統合シェルフ     | `k3/v0.1.16`                         | `sidebar-inbox`, `sidebar-inbox-default-collapsed`                            |
+| `strict-section-collapse`         | 折りたたみセクションの厳格非表示           | `k3/strict-section-collapse`         | `sidebar-inbox`, `sidebar-inbox-default-collapsed`, `sidebar-unified-shelves` |
+| `project-last-thread`             | 単一プロジェクト切替の前回チャット復帰     | `k3/project-last-thread`             | なし                                                                          |
 
-- 履歴が積み上がった既存ブランチ (`k3/command-detail-panel`, `k3/sidebar-inbox`) は `baseSha..pinnedSha` の対象範囲だけを切り出し、さらに未選択機能の混入検査と分離適用（de-stack）を行うことで、不要機能の混入を防ぎます。
+- 履歴が積み上がった既存ブランチ (`k3/command-detail-panel`, `k3/sidebar-inbox`, 後続の統合コミット群) は `baseSha..pinnedSha` の対象範囲だけを切り出し、さらに未選択機能の混入検査と分離適用（de-stack）を行うことで、不要機能の混入を防ぎます。
 - 既存ブランチや公式履歴の書き換えは一切行いません。検証はすべて OS 一時領域の分離ワークツリー (`git worktree add --detach`) で行い、終了時に自動削除します。
 
 ## 基本の使い方

@@ -282,16 +282,22 @@ function makeFakePassCombined() {
 describe("K3 manual sync tool (scripts/k3/sync.mjs)", () => {
   it("1. validates real features.json, topological sorting, and real CLI --dry-run on v0.1.16", () => {
     const manifest = loadFeatureManifest(DEFAULT_MANIFEST_PATH);
-    assert.equal(manifest.features.length, 5);
+    assert.equal(manifest.features.length, 9);
     const ordered = sortFeaturesTopologically(manifest.features);
     const ids = ordered.map((f) => f.id);
     assert.ok(ids.indexOf("command-spotlight") < ids.indexOf("command-detail-panel"));
+    assert.ok(ids.indexOf("command-detail-panel") < ids.indexOf("skill-content-panel"));
+    assert.ok(ids.indexOf("sidebar-inbox") < ids.indexOf("sidebar-inbox-default-collapsed"));
+    assert.ok(
+      ids.indexOf("sidebar-inbox-default-collapsed") < ids.indexOf("sidebar-unified-shelves"),
+    );
+    assert.ok(ids.indexOf("sidebar-unified-shelves") < ids.indexOf("strict-section-collapse"));
     assert.ok(ids.includes("project-last-thread"));
 
     const { selected, disabled } = selectRequestedFeatures(manifest, {
       disable: ["sidebar-inbox"],
     });
-    assert.equal(selected.length, 4);
+    assert.equal(selected.length, 8);
     assert.deepEqual(
       disabled.map((f) => f.id),
       ["sidebar-inbox"],
@@ -309,7 +315,7 @@ describe("K3 manual sync tool (scripts/k3/sync.mjs)", () => {
     const payload = JSON.parse(cliRes.stdout);
     assert.equal(payload.overallStatus, "dry_run_ok");
     assert.equal(payload.reflected, false);
-    assert.equal(payload.selectedFeatures.length, 5);
+    assert.equal(payload.selectedFeatures.length, 9);
     assert.ok(payload.selectedFeatures.every((f) => f.valid));
   });
 
