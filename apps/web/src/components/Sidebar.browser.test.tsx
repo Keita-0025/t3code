@@ -1702,6 +1702,298 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
     }
   });
 
+  it("strictly hides rows in collapsed Working, Inbox, Snoozed, Settled, groups, and project folders even when selected or after status transitions", async () => {
+    using stack = new DisposableStack();
+    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, "false");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:working-expanded", "false");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:snoozed-expanded", "false");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:settled-expanded", "false");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:collapsed-groups", null);
+    const previousProjectExpandedById = useUiStateStore.getState().projectExpandedById;
+    useUiStateStore.setState({ projectExpandedById: {} });
+    stack.defer(() =>
+      useUiStateStore.setState({ projectExpandedById: previousProjectExpandedById }),
+    );
+    setK3SidebarInboxEnabled(true);
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: true });
+
+    const proj = project("strict-collapse");
+    const makeWorking = (id: string, title: string) =>
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(id),
+        projectId: proj.id,
+        title,
+        runtime: {
+          status: "running",
+          activeRunId: RunId.make(`run-${id}`),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerName: "codex",
+          lastError: null,
+          updatedAt: "2026-01-01T00:05:00.000Z",
+        },
+        latestRun: {
+          runId: RunId.make(`run-${id}`),
+          status: "running",
+          requestedAt: "2026-01-01T00:00:00.000Z",
+          startedAt: "2026-01-01T00:00:00.000Z",
+          completedAt: null,
+          assistantMessageId: null,
+        },
+      });
+
+    const pinned = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("pinned-strict"),
+      projectId: proj.id,
+      title: "Pinned Strict",
+      pinnedAt: "2026-01-01T00:00:00.000Z",
+      pinOrderKey: "a",
+    });
+    const inboxGroupedA = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("inbox-g-1"),
+      projectId: proj.id,
+      title: "Grouped Inbox 1",
+      group: { id: "g-strict" as never, name: "Strict Group" },
+    });
+    const inboxGroupedB = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("inbox-g-2"),
+      projectId: proj.id,
+      title: "Grouped Inbox 2",
+      group: { id: "g-strict" as never, name: "Strict Group" },
+    });
+    const workingThreads = Array.from({ length: 5 }, (_, index) =>
+      makeWorking(`working-${index + 1}`, `Working ${index + 1}`),
+    );
+    const snoozed = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("snoozed-strict"),
+      projectId: proj.id,
+      title: "Snoozed Strict",
+      snoozedAt: "2026-01-01T00:00:00.000Z",
+      snoozedUntil: "2099-01-01T09:00:00.000Z",
+    });
+    const settled = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("settled-strict"),
+      projectId: proj.id,
+      title: "Settled Strict",
+      settledOverride: "settled",
+      settledAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    const selection = useThreadSelectionStore.getState();
+    selection.clearSelection();
+    stack.defer(() => selection.clearSelection());
+
+    let currentThreads: EnvironmentThreadShell[] = [
+      pinned,
+      inboxGroupedA,
+      inboxGroupedB,
+      ...workingThreads,
+      snoozed,
+      settled,
+    ];
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockImplementation(() => currentThreads);
+    vi.mocked(useThreadRouteTarget).mockReset();
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          proj.environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(useNowMinute).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+    });
+
+    let setThreadsVersion: React.Dispatch<React.SetStateAction<number>> | null = null;
+    const root = createRootRoute({
+      component: () => {
+        const [, setVersion] = useState(0);
+        setThreadsVersion = setVersion;
+        return (
+          <SidebarProvider>
+            <div style={{ height: "640px", width: "280px", overflowY: "auto" }}>
+              <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+            </div>
+          </SidebarProvider>
+        );
+      },
+    });
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({ getParentRoute: () => root, path: "/" }),
+        createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
+      ]),
+      history: createMemoryHistory({ initialEntries: ["/local/working-2"] }),
+      disableGlobalCatchBoundary: true,
+    });
+
+    await using screen = await render(
+      <I18nProvider>
+        <RouterProvider router={router} />
+      </I18nProvider>,
+      {
+        // Router is supplied directly above to exercise real route-to-sidebar synchronization.
+        router: false,
+      },
+    );
+
+    const sectionRows = (section: string) =>
+      screen.container.querySelectorAll(`li[data-thread-item][data-sidebar-section="${section}"]`);
+    const workingToggle = screen.container.querySelector<HTMLElement>(
+      '[data-sidebar-row="shelf:working"]',
+    )!;
+    const snoozedToggle = screen.container.querySelector<HTMLElement>(
+      '[data-sidebar-row="shelf:snoozed"]',
+    )!;
+    const settledToggle = screen.container.querySelector<HTMLElement>(
+      '[data-sidebar-row="shelf:settled"]',
+    )!;
+    const inboxToggle = screen.getByTestId("k3-sidebar-inbox-toggle").element() as HTMLElement;
+
+    // 1. Working has 5 items and is collapsed while working-2 is selected -> 0 rows rendered, count=5, chevron rotated
+    await expect
+      .element(page.elementLocator(workingToggle))
+      .toHaveAttribute("aria-expanded", "false");
+    expect(workingToggle.textContent).toContain("5");
+    expect(workingToggle.querySelector("svg")?.getAttribute("class")).toContain("-rotate-90");
+    expect(sectionRows("working")).toHaveLength(0);
+    expect(sectionRows("active")).toHaveLength(0);
+    expect(sectionRows("snoozed")).toHaveLength(0);
+    expect(sectionRows("settled")).toHaveLength(0);
+    expect(router.state.location.pathname).toBe("/local/working-2");
+
+    // 2. Tree keyboard navigation skips straight across collapsed Working -> Snoozed -> Settled
+    workingToggle.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement?.getAttribute("data-sidebar-row")).toBe("shelf:snoozed");
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement?.getAttribute("data-sidebar-row")).toBe("shelf:settled");
+
+    // 3. Global next/previous thread shortcut still works from a selected thread inside collapsed Working
+    const modKey = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+    await userEvent.keyboard(`{${modKey}>}{Shift>}{BracketLeft}{/Shift}{/${modKey}}`);
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/local/pinned-strict"));
+
+    // 4. Selecting a Snoozed or Settled thread keeps those collapsed shelves at 0 rows
+    await act(() =>
+      router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: "local", threadId: "snoozed-strict" },
+      }),
+    );
+    expect(sectionRows("snoozed")).toHaveLength(0);
+    expect(snoozedToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(snoozedToggle.textContent).toContain("1");
+
+    await act(() =>
+      router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: "local", threadId: "settled-strict" },
+      }),
+    );
+    expect(sectionRows("settled")).toHaveLength(0);
+    expect(settledToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(settledToggle.textContent).toContain("1");
+
+    // 5. Status transition (selected inbox thread starts working) while Working is collapsed -> stays 0 rows, count=6
+    await act(() =>
+      router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: "local", threadId: "inbox-g-1" },
+      }),
+    );
+    await act(() => {
+      currentThreads = currentThreads.map((t) =>
+        t.id === inboxGroupedA.id ? makeWorking("inbox-g-1", "Grouped Inbox 1") : t,
+      );
+      setThreadsVersion?.((v) => v + 1);
+    });
+    expect(workingToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(workingToggle.textContent).toContain("6");
+    expect(sectionRows("working")).toHaveLength(0);
+    expect(router.state.location.pathname).toBe("/local/inbox-g-1");
+
+    // Restore original workingThreads (5 items) and verify expanding Working reveals all 5 items
+    await act(() => {
+      currentThreads = [pinned, inboxGroupedA, inboxGroupedB, ...workingThreads, snoozed, settled];
+      setThreadsVersion?.((v) => v + 1);
+    });
+    await userEvent.click(page.elementLocator(workingToggle));
+    await expect
+      .element(page.elementLocator(workingToggle))
+      .toHaveAttribute("aria-expanded", "true");
+    expect(sectionRows("working")).toHaveLength(5);
+
+    // Multi-select a working row, then collapse Working -> 0 rows and selection cleaned up
+    const workingKey = scopedThreadKey(
+      scopeThreadRef(workingThreads[0]!.environmentId, workingThreads[0]!.id),
+    );
+    await act(() => {
+      useThreadSelectionStore.setState({
+        selectedThreadKeys: new Set([workingKey]),
+        anchorThreadKey: workingKey,
+      });
+    });
+    await userEvent.click(page.elementLocator(workingToggle));
+    await expect
+      .element(page.elementLocator(workingToggle))
+      .toHaveAttribute("aria-expanded", "false");
+    expect(sectionRows("working")).toHaveLength(0);
+    expect(useThreadSelectionStore.getState().selectedThreadKeys.size).toBe(0);
+
+    // 6. Collapsing a thread group while one of its members is selected hides all group rows
+    await userEvent.click(page.elementLocator(inboxToggle));
+    await expect.element(page.elementLocator(inboxToggle)).toHaveAttribute("aria-expanded", "true");
+    const groupHeading = screen.container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-row="group:active:g-strict"]',
+    )!;
+    expect(sectionRows("active")).toHaveLength(2);
+    await userEvent.click(page.elementLocator(groupHeading));
+    await expect
+      .element(page.elementLocator(groupHeading))
+      .toHaveAttribute("aria-expanded", "false");
+    expect(sectionRows("active")).toHaveLength(0);
+    expect(router.state.location.pathname).toBe("/local/inbox-g-1");
+
+    // 7. Boring-mode project folder collapse hides all rows including selected thread and shows full count
+    await act(() => {
+      __setClientSettingsForTests({
+        ...DEFAULT_CLIENT_SETTINGS,
+        boringSidebarEnabled: true,
+        sidebarWorkingShelfEnabled: false,
+      });
+      setThreadsVersion?.((v) => v + 1);
+    });
+    const folderButton = screen.container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-row^="folder:"]',
+    )!;
+    await expect
+      .element(page.elementLocator(folderButton))
+      .toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(page.elementLocator(folderButton));
+    await expect
+      .element(page.elementLocator(folderButton))
+      .toHaveAttribute("aria-expanded", "false");
+    expect(sectionRows("active")).toHaveLength(0);
+    expect(folderButton.textContent).toContain("7");
+    expect(router.state.location.pathname).toBe("/local/inbox-g-1");
+  });
+
   it("windows 1000 Active inbox threads in real Sidebar to keep mounted DOM rows bounded", async () => {
     using stack = new DisposableStack();
     setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, null);

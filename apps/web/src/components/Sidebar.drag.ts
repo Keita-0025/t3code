@@ -279,7 +279,12 @@ export function createSidebarSortingStrategy(input: {
       ? settledOrder.slice(0, input.settledVisibleCount ?? settledOrder.length)
       : [];
     const routeKey = input.routeThreadKey;
-    if (routeKey && settledOrder.includes(routeKey) && !visible.includes(routeKey)) {
+    if (
+      input.settledExpanded &&
+      routeKey &&
+      settledOrder.includes(routeKey) &&
+      !visible.includes(routeKey)
+    ) {
       visible.push(routeKey);
     }
     // The settled order names threads only, so a shelf with group headings keeps its rows as listed.
