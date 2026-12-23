@@ -321,10 +321,10 @@ export function resolveSidebarDropTarget(
       }
     }
   } else if (over.kind === "group" && !down) {
-    // A collapsed heading takes the drop, whichever member the open thread leaves visible.
+    // A collapsed heading takes the drop above any hidden members.
     if (over.collapsed || !inGroup(items[overIndex + 1], over.group)) at += 1;
   } else if (down && over.kind === "thread" && over.group !== undefined) {
-    // Below a collapsed group's visible row, the drop lands past the rows it hides.
+    // A downward drop on a grouped row lands past any hidden members that follow it.
     while (hiddenIn(rest[at], over.group)) at += 1;
   }
   const moved = [...rest.slice(0, at), ...block, ...rest.slice(at)];

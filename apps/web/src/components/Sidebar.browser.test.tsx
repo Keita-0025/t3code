@@ -463,18 +463,22 @@ describe("sidebar render isolation", () => {
     expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([
       "local:/projects/project-095",
     ]);
+    await expect
+      .element(screen.getByTestId("k3-sidebar-scope-header-label"))
+      .toHaveTextContent("project-095");
 
     vi.mocked(projectFaviconUrlAtom).mockClear();
     await userEvent.click(screen.getByRole("combobox", { name: "Projects: project-095" }));
     const reopenedSearch = page.getByPlaceholder("Search projects...");
-    await expect.element(page.getByText("project-095")).toBeVisible();
+    const projectList = page.getByRole("listbox");
+    await expect.element(projectList.getByText("project-095")).toBeVisible();
     await vi.waitFor(() => expect(requestedMenuProjectCwds().size).toBeGreaterThan(0));
     expect(requestedMenuProjectCwds().has("/projects/project-002")).toBe(false);
 
     await userEvent.type(reopenedSearch, "project-001");
-    await expect.element(page.getByText("project-001")).toBeVisible();
+    await expect.element(projectList.getByText("project-001")).toBeVisible();
     await userEvent.clear(reopenedSearch);
-    await expect.element(page.getByText("project-095")).toBeVisible();
+    await expect.element(projectList.getByText("project-095")).toBeVisible();
 
     await userEvent.keyboard("{ArrowDown}{Shift>}{Enter}{/Shift}");
     await vi.waitFor(() =>
@@ -483,6 +487,9 @@ describe("sidebar render isolation", () => {
         "local:/projects/project-096",
       ]),
     );
+    await expect
+      .element(screen.getByTestId("k3-sidebar-scope-header-label"))
+      .toHaveTextContent("project-095, project-096");
     await expect.element(reopenedSearch).toBeVisible();
   });
 
@@ -1225,6 +1232,8 @@ describe("sidebar thread card layout", () => {
   it("shows the running subagents badge on a Working thread with no pending background tasks", async () => {
     await using _viewport = await useDesktopViewport();
     using stack = new DisposableStack();
+    setK3SidebarInboxEnabled(false);
+    stack.defer(() => setK3SidebarInboxEnabled(true));
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
     __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
@@ -1700,6 +1709,298 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
     }
   });
 
+  it("strictly hides rows in collapsed Working, Inbox, Snoozed, Settled, groups, and project folders even when selected or after status transitions", async () => {
+    using stack = new DisposableStack();
+    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, "false");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:working-expanded", "false");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:snoozed-expanded", "false");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:settled-expanded", "false");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:collapsed-groups", null);
+    const previousProjectExpandedById = useUiStateStore.getState().projectExpandedById;
+    useUiStateStore.setState({ projectExpandedById: {} });
+    stack.defer(() =>
+      useUiStateStore.setState({ projectExpandedById: previousProjectExpandedById }),
+    );
+    setK3SidebarInboxEnabled(true);
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: true });
+
+    const proj = project("strict-collapse");
+    const makeWorking = (id: string, title: string) =>
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(id),
+        projectId: proj.id,
+        title,
+        runtime: {
+          status: "running",
+          activeRunId: RunId.make(`run-${id}`),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerName: "codex",
+          lastError: null,
+          updatedAt: "2026-01-01T00:05:00.000Z",
+        },
+        latestRun: {
+          runId: RunId.make(`run-${id}`),
+          status: "running",
+          requestedAt: "2026-01-01T00:00:00.000Z",
+          startedAt: "2026-01-01T00:00:00.000Z",
+          completedAt: null,
+          assistantMessageId: null,
+        },
+      });
+
+    const pinned = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("pinned-strict"),
+      projectId: proj.id,
+      title: "Pinned Strict",
+      pinnedAt: "2026-01-01T00:00:00.000Z",
+      pinOrderKey: "a",
+    });
+    const inboxGroupedA = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("inbox-g-1"),
+      projectId: proj.id,
+      title: "Grouped Inbox 1",
+      group: { id: "g-strict" as never, name: "Strict Group" },
+    });
+    const inboxGroupedB = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("inbox-g-2"),
+      projectId: proj.id,
+      title: "Grouped Inbox 2",
+      group: { id: "g-strict" as never, name: "Strict Group" },
+    });
+    const workingThreads = Array.from({ length: 5 }, (_, index) =>
+      makeWorking(`working-${index + 1}`, `Working ${index + 1}`),
+    );
+    const snoozed = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("snoozed-strict"),
+      projectId: proj.id,
+      title: "Snoozed Strict",
+      snoozedAt: "2026-01-01T00:00:00.000Z",
+      snoozedUntil: "2099-01-01T09:00:00.000Z",
+    });
+    const settled = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("settled-strict"),
+      projectId: proj.id,
+      title: "Settled Strict",
+      settledOverride: "settled",
+      settledAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    const selection = useThreadSelectionStore.getState();
+    selection.clearSelection();
+    stack.defer(() => selection.clearSelection());
+
+    let currentThreads: EnvironmentThreadShell[] = [
+      pinned,
+      inboxGroupedA,
+      inboxGroupedB,
+      ...workingThreads,
+      snoozed,
+      settled,
+    ];
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockImplementation(() => currentThreads);
+    vi.mocked(useThreadRouteTarget).mockReset();
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          proj.environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(useNowMinute).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+    });
+
+    let setThreadsVersion: React.Dispatch<React.SetStateAction<number>> | null = null;
+    const root = createRootRoute({
+      component: () => {
+        const [, setVersion] = useState(0);
+        setThreadsVersion = setVersion;
+        return (
+          <SidebarProvider>
+            <div style={{ height: "640px", width: "280px", overflowY: "auto" }}>
+              <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+            </div>
+          </SidebarProvider>
+        );
+      },
+    });
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({ getParentRoute: () => root, path: "/" }),
+        createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
+      ]),
+      history: createMemoryHistory({ initialEntries: ["/local/working-2"] }),
+      disableGlobalCatchBoundary: true,
+    });
+
+    await using screen = await render(
+      <I18nProvider>
+        <RouterProvider router={router} />
+      </I18nProvider>,
+      {
+        // Router is supplied directly above to exercise real route-to-sidebar synchronization.
+        router: false,
+      },
+    );
+
+    const sectionRows = (section: string) =>
+      screen.container.querySelectorAll(`li[data-thread-item][data-sidebar-section="${section}"]`);
+    const workingToggle = screen.container.querySelector<HTMLElement>(
+      '[data-sidebar-row="shelf:working"]',
+    )!;
+    const snoozedToggle = screen.container.querySelector<HTMLElement>(
+      '[data-sidebar-row="shelf:snoozed"]',
+    )!;
+    const settledToggle = screen.container.querySelector<HTMLElement>(
+      '[data-sidebar-row="shelf:settled"]',
+    )!;
+    const inboxToggle = screen.getByTestId("k3-sidebar-inbox-toggle").element() as HTMLElement;
+
+    // 1. Working has 5 items and is collapsed while working-2 is selected -> 0 rows rendered, count=5, chevron rotated
+    await expect
+      .element(page.elementLocator(workingToggle))
+      .toHaveAttribute("aria-expanded", "false");
+    expect(workingToggle.textContent).toContain("5");
+    expect(workingToggle.querySelector("svg")?.getAttribute("class")).toContain("-rotate-90");
+    expect(sectionRows("working")).toHaveLength(0);
+    expect(sectionRows("active")).toHaveLength(0);
+    expect(sectionRows("snoozed")).toHaveLength(0);
+    expect(sectionRows("settled")).toHaveLength(0);
+    expect(router.state.location.pathname).toBe("/local/working-2");
+
+    // 2. Tree keyboard navigation skips straight across collapsed Working -> Snoozed -> Settled
+    workingToggle.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement?.getAttribute("data-sidebar-row")).toBe("shelf:snoozed");
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement?.getAttribute("data-sidebar-row")).toBe("shelf:settled");
+
+    // 3. Global next/previous thread shortcut still works from a selected thread inside collapsed Working
+    const modKey = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+    await userEvent.keyboard(`{${modKey}>}{Shift>}{BracketLeft}{/Shift}{/${modKey}}`);
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/local/pinned-strict"));
+
+    // 4. Selecting a Snoozed or Settled thread keeps those collapsed shelves at 0 rows
+    await act(() =>
+      router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: "local", threadId: "snoozed-strict" },
+      }),
+    );
+    expect(sectionRows("snoozed")).toHaveLength(0);
+    expect(snoozedToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(snoozedToggle.textContent).toContain("1");
+
+    await act(() =>
+      router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: "local", threadId: "settled-strict" },
+      }),
+    );
+    expect(sectionRows("settled")).toHaveLength(0);
+    expect(settledToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(settledToggle.textContent).toContain("1");
+
+    // 5. Status transition (selected inbox thread starts working) while Working is collapsed -> stays 0 rows, count=6
+    await act(() =>
+      router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: "local", threadId: "inbox-g-1" },
+      }),
+    );
+    await act(() => {
+      currentThreads = currentThreads.map((t) =>
+        t.id === inboxGroupedA.id ? makeWorking("inbox-g-1", "Grouped Inbox 1") : t,
+      );
+      setThreadsVersion?.((v) => v + 1);
+    });
+    expect(workingToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(workingToggle.textContent).toContain("6");
+    expect(sectionRows("working")).toHaveLength(0);
+    expect(router.state.location.pathname).toBe("/local/inbox-g-1");
+
+    // Restore original workingThreads (5 items) and verify expanding Working reveals all 5 items
+    await act(() => {
+      currentThreads = [pinned, inboxGroupedA, inboxGroupedB, ...workingThreads, snoozed, settled];
+      setThreadsVersion?.((v) => v + 1);
+    });
+    await userEvent.click(page.elementLocator(workingToggle));
+    await expect
+      .element(page.elementLocator(workingToggle))
+      .toHaveAttribute("aria-expanded", "true");
+    expect(sectionRows("working")).toHaveLength(5);
+
+    // Multi-select a working row, then collapse Working -> 0 rows and selection cleaned up
+    const workingKey = scopedThreadKey(
+      scopeThreadRef(workingThreads[0]!.environmentId, workingThreads[0]!.id),
+    );
+    await act(() => {
+      useThreadSelectionStore.setState({
+        selectedThreadKeys: new Set([workingKey]),
+        anchorThreadKey: workingKey,
+      });
+    });
+    await userEvent.click(page.elementLocator(workingToggle));
+    await expect
+      .element(page.elementLocator(workingToggle))
+      .toHaveAttribute("aria-expanded", "false");
+    expect(sectionRows("working")).toHaveLength(0);
+    expect(useThreadSelectionStore.getState().selectedThreadKeys.size).toBe(0);
+
+    // 6. Collapsing a thread group while one of its members is selected hides all group rows
+    await userEvent.click(page.elementLocator(inboxToggle));
+    await expect.element(page.elementLocator(inboxToggle)).toHaveAttribute("aria-expanded", "true");
+    const groupHeading = screen.container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-row="group:active:g-strict"]',
+    )!;
+    expect(sectionRows("active")).toHaveLength(2);
+    await userEvent.click(page.elementLocator(groupHeading));
+    await expect
+      .element(page.elementLocator(groupHeading))
+      .toHaveAttribute("aria-expanded", "false");
+    expect(sectionRows("active")).toHaveLength(0);
+    expect(router.state.location.pathname).toBe("/local/inbox-g-1");
+
+    // 7. Boring-mode project folder collapse hides all rows including selected thread and shows full count
+    await act(() => {
+      __setClientSettingsForTests({
+        ...DEFAULT_CLIENT_SETTINGS,
+        boringSidebarEnabled: true,
+        sidebarWorkingShelfEnabled: false,
+      });
+      setThreadsVersion?.((v) => v + 1);
+    });
+    const folderButton = screen.container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-row^="folder:"]',
+    )!;
+    await expect
+      .element(page.elementLocator(folderButton))
+      .toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(page.elementLocator(folderButton));
+    await expect
+      .element(page.elementLocator(folderButton))
+      .toHaveAttribute("aria-expanded", "false");
+    expect(sectionRows("active")).toHaveLength(0);
+    expect(folderButton.textContent).toContain("7");
+    expect(router.state.location.pathname).toBe("/local/inbox-g-1");
+  });
+
   it("windows 1000 Active inbox threads in real Sidebar to keep mounted DOM rows bounded", async () => {
     using stack = new DisposableStack();
     setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, null);
@@ -1919,5 +2220,434 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
       .poll(() => screen.container.querySelector(`[data-sidebar-row="${firstKey}"]`) !== null)
       .toBe(true);
     expect(screen.container.querySelector('[data-k3-inbox-spacer="top"]')).toBeNull();
+  });
+
+  it("unifies Inbox, Working (running/waiting), and Settled shelves with aligned 10px sheen frames, 36px headers, 41px rows, bottom alignment, legacy Custom CSS protection, and bottom-row scroll reachability", async () => {
+    using stack = new DisposableStack();
+    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:working-expanded", "true");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:settled-expanded", "true");
+    setK3SidebarInboxEnabled(true);
+
+    const style = document.createElement("style");
+    style.textContent = `
+      ${appCss}
+      li[data-sidebar-section],
+      li[data-testid="sidebar-working-header"],
+      li[data-testid="sidebar-settled-header"] {
+        background: rgb(255, 0, 255);
+        box-shadow: 0 4px 14px rgb(0, 0, 0);
+        margin: 14px;
+      }
+    `;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: true });
+
+    const proj = project("shelves-unified");
+    const inboxThread = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("inbox-main"),
+      projectId: proj.id,
+      title: "受信箱のアクティブ会話タイトル（長文省略確認用）",
+      lastVisitedAt: "2026-01-01T00:50:00.000Z",
+    });
+    const workingRunning = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("working-run"),
+      projectId: proj.id,
+      title: "実行中のワーキング会話",
+      runtime: {
+        status: "running",
+        activeRunId: RunId.make("run-w1"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "codex",
+        lastError: null,
+        updatedAt: "2026-01-01T00:58:00.000Z",
+      },
+      latestRun: {
+        runId: RunId.make("run-w1"),
+        status: "running",
+        requestedAt: "2026-01-01T00:57:00.000Z",
+        startedAt: "2026-01-01T00:57:00.000Z",
+        completedAt: null,
+        assistantMessageId: null,
+      },
+    });
+    const workingWaiting = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("working-wait"),
+      projectId: proj.id,
+      title: "バックグラウンド待機中の会話",
+      latestRun: {
+        runId: RunId.make("run-w2"),
+        status: "completed",
+        requestedAt: "2026-01-01T00:50:00.000Z",
+        startedAt: "2026-01-01T00:50:00.000Z",
+        completedAt: "2026-01-01T00:55:00.000Z",
+        assistantMessageId: null,
+      },
+      pendingBackgroundTasks: [
+        {
+          taskId: "bg-wait-1",
+          kind: "subagent",
+          description: "waiting on child",
+        },
+      ],
+    });
+    const settledThreads = Array.from({ length: 12 }, (_, idx) =>
+      makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(`settled-${idx}`),
+        projectId: proj.id,
+        title: `完了済みの会話 ${idx}`,
+        settledOverride: "settled",
+        settledAt: new Date(Date.parse("2026-01-01T00:40:00.000Z") - idx * 60_000).toISOString(),
+      }),
+    );
+
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      inboxThread,
+      workingRunning,
+      workingWaiting,
+      ...settledThreads,
+    ]);
+    vi.mocked(useThreadRouteTarget).mockReset();
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          proj.environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(useNowMinute).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+    });
+
+    const root = createRootRoute({
+      component: () => (
+        <SidebarProvider className="!min-h-0 h-[560px] w-64">
+          <div className="dark flex h-[560px] w-64 flex-col overflow-hidden bg-sidebar text-sidebar-foreground">
+            <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+          </div>
+        </SidebarProvider>
+      ),
+    });
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({ getParentRoute: () => root, path: "/" }),
+        createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
+      ]),
+      history: createMemoryHistory({ initialEntries: ["/local/inbox-main"] }),
+      disableGlobalCatchBoundary: true,
+    });
+
+    await using screen = await render(
+      <I18nProvider>
+        <RouterProvider router={router} />
+      </I18nProvider>,
+      { router: false },
+    );
+
+    const inboxShelf = screen.container.querySelector<HTMLElement>('[data-k3-shelf="inbox"]')!;
+    const workingShelf = screen.container.querySelector<HTMLElement>('[data-k3-shelf="working"]')!;
+    const settledShelf = screen.container.querySelector<HTMLElement>('[data-k3-shelf="settled"]')!;
+    expect(inboxShelf).not.toBeNull();
+    expect(workingShelf).not.toBeNull();
+    expect(settledShelf).not.toBeNull();
+
+    // All 3 shelves align horizontally with identical width, 10px rounded 1px static sheen frame
+    const inboxRect = inboxShelf.getBoundingClientRect();
+    const workingRect = workingShelf.getBoundingClientRect();
+    const settledRect = settledShelf.getBoundingClientRect();
+    expect(Math.abs(inboxRect.left - workingRect.left)).toBeLessThanOrEqual(1);
+    expect(Math.abs(inboxRect.left - settledRect.left)).toBeLessThanOrEqual(1);
+    expect(Math.abs(inboxRect.width - workingRect.width)).toBeLessThanOrEqual(1);
+    expect(Math.abs(inboxRect.width - settledRect.width)).toBeLessThanOrEqual(1);
+    expect(getComputedStyle(inboxShelf).borderRadius).toBe("10px");
+    expect(getComputedStyle(workingShelf).borderRadius).toBe("10px");
+    expect(getComputedStyle(settledShelf).borderRadius).toBe("10px");
+    expect(getComputedStyle(workingShelf).backgroundImage).toContain("linear-gradient(118deg");
+    expect(Math.round(settledRect.top - workingRect.bottom)).toBe(10);
+
+    // Drop placeholders stay directly above their shelf body rows in monotone DOM order
+    const activePlaceholder = screen.container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-active-placeholder"]',
+    )!;
+    const settledPlaceholder = screen.container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-settled-placeholder"]',
+    )!;
+    expect(inboxShelf.contains(activePlaceholder)).toBe(true);
+    expect(settledShelf.contains(settledPlaceholder)).toBe(true);
+    expect(
+      Boolean(
+        activePlaceholder.compareDocumentPosition(
+          screen.container.querySelector('[data-testid="k3-sidebar-inbox-row"]')!,
+        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      Boolean(
+        settledPlaceholder.compareDocumentPosition(
+          screen.container.querySelector('[data-testid="k3-sidebar-settled-row"]')!,
+        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // Unified 36px headers and 41px single-line rows across all 3 shelves
+    const workingToggle = screen.getByTestId("sidebar-working-shelf-toggle").element();
+    const settledToggle = screen.getByTestId("sidebar-settled-shelf-toggle").element();
+    expect(Math.round(workingToggle.getBoundingClientRect().height)).toBe(36);
+    expect(Math.round(settledToggle.getBoundingClientRect().height)).toBe(36);
+
+    const inboxRow = screen.container.querySelector<HTMLElement>(
+      '[data-testid="k3-sidebar-inbox-row"]',
+    )!;
+    const workingRows = Array.from(
+      screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-working-row"]'),
+    );
+    const settledRows = Array.from(
+      screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-settled-row"]'),
+    );
+    expect(Math.round(inboxRow.getBoundingClientRect().height)).toBe(41);
+    expect(workingRows.length).toBe(2);
+    expect(Math.round(workingRows[0]!.getBoundingClientRect().height)).toBe(41);
+    expect(settledRows.length).toBeGreaterThan(0);
+    expect(Math.round(settledRows[0]!.getBoundingClientRect().height)).toBe(41);
+
+    // Working shelf shows running (green dot + sr-only label + elapsed) and waiting (yellow dot + 待機中)
+    const waitingRow = screen.container.querySelector<HTMLElement>(
+      '[data-k3-working-state="waiting"] [data-testid="k3-sidebar-working-row"]',
+    )!;
+    const runningRow = screen.container.querySelector<HTMLElement>(
+      '[data-k3-working-state="running"] [data-testid="k3-sidebar-working-row"]',
+    )!;
+    expect(waitingRow).not.toBeNull();
+    expect(runningRow).not.toBeNull();
+    expect(waitingRow.querySelector('[data-k3-working-dot="waiting"]')).not.toBeNull();
+    expect(waitingRow.textContent).toContain("待機中");
+    expect(runningRow.querySelector('[data-k3-working-dot="running"]')).not.toBeNull();
+    expect(runningRow.textContent).toContain("実行中");
+
+    // Legacy Custom CSS on li[data-sidebar-section] must not bleed shadow or magenta background into shelf rows
+    const workingRowLi = workingRows[0]!.closest("li")!;
+    expect(getComputedStyle(workingRowLi).boxShadow).toBe("none");
+    expect(getComputedStyle(workingRowLi).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+
+    // Active row uses 6px rounded highlight; inactive Working row stays transparent; selection ring survives legacy CSS reset
+    expect(getComputedStyle(inboxRow).borderRadius).toBe("6px");
+    expect(getComputedStyle(inboxRow).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(workingRows[0]!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    await act(() => {
+      useThreadSelectionStore.setState({
+        selectedThreadKeys: new Set([runningRow.dataset.sidebarRow!]),
+        anchorThreadKey: runningRow.dataset.sidebarRow!,
+      });
+    });
+    expect(getComputedStyle(runningRow).boxShadow).not.toBe("none");
+    await act(() => {
+      useThreadSelectionStore.getState().clearSelection();
+    });
+
+    // Collapsing Working keeps identical shelf width and strictly hides all Working rows (including the open route)
+    const widthBeforeCollapse = workingShelf.getBoundingClientRect().width;
+    await userEvent.click(page.elementLocator(runningRow));
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/local/working-run"));
+    await userEvent.click(page.elementLocator(workingToggle));
+    expect(
+      Math.abs(workingShelf.getBoundingClientRect().width - widthBeforeCollapse),
+    ).toBeLessThanOrEqual(1);
+    expect(screen.container.querySelectorAll('[data-testid="k3-sidebar-working-row"]').length).toBe(
+      0,
+    );
+    expect(router.state.location.pathname).toBe("/local/working-run");
+
+    // Long Settled list scrolls cleanly and tail row remains clickable
+    const tailRow = settledRows.at(-1)!;
+    tailRow.scrollIntoView({ block: "end" });
+    await userEvent.click(page.elementLocator(tailRow));
+    await vi.waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/local/settled-${settledRows.length - 1}`),
+    );
+  });
+});
+
+describe("k3 sidebar scoped empty state", () => {
+  function setupScopedSidebarHarness(
+    stack: DisposableStack,
+    options: {
+      readonly projects: readonly Project[];
+      readonly threads: readonly EnvironmentThreadShell[];
+      readonly scopeKeys: readonly string[];
+      readonly k3InboxEnabled: boolean;
+    },
+  ) {
+    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:settled-expanded", "false");
+    setK3SidebarInboxEnabled(options.k3InboxEnabled);
+    stack.defer(() => setK3SidebarInboxEnabled(true));
+
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      boringSidebarEnabled: false,
+    });
+
+    const previousScopeKeys = useUiStateStore.getState().sidebarProjectScopeKeys;
+    useUiStateStore.getState().setSidebarProjectScopeKeys(options.scopeKeys);
+    stack.defer(() => useUiStateStore.getState().setSidebarProjectScopeKeys(previousScopeKeys));
+
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
+    vi.mocked(useProjects).mockReturnValue([...options.projects]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([...options.threads]);
+    vi.mocked(useHandleNewThread).mockReset();
+    vi.mocked(useThreadRouteTarget).mockReset();
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          EnvironmentId.make("local"),
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(useNowMinute).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useHandleNewThread).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+    });
+
+    return (
+      <SidebarProvider className="!min-h-0 h-[560px] w-64">
+        <div className="dark flex h-[560px] w-64 flex-col overflow-hidden bg-sidebar text-sidebar-foreground">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>
+    );
+  }
+
+  it("hides the redundant empty state block for single and multi project scopes when K3 inbox is enabled and settled threads exist", async () => {
+    using stack = new DisposableStack();
+    const alpha = project("alpha");
+    const beta = project("beta");
+    const threads = [
+      makeThreadFixture({
+        environmentId: alpha.environmentId,
+        id: ThreadId.make("alpha-settled-1"),
+        projectId: alpha.id,
+        title: "Alpha settled thread",
+        settledOverride: "settled",
+        settledAt: "2026-01-01T00:40:00.000Z",
+      }),
+      makeThreadFixture({
+        environmentId: beta.environmentId,
+        id: ThreadId.make("beta-settled-1"),
+        projectId: beta.id,
+        title: "Beta settled thread",
+        settledOverride: "settled",
+        settledAt: "2026-01-01T00:35:00.000Z",
+      }),
+    ];
+
+    const ui = setupScopedSidebarHarness(stack, {
+      projects: [alpha, beta],
+      threads,
+      scopeKeys: ["local:/projects/alpha"],
+      k3InboxEnabled: true,
+    });
+
+    await using screen = await render(ui);
+
+    await expect.element(screen.getByTestId("k3-sidebar-scope-header")).toBeVisible();
+    await expect
+      .element(screen.getByTestId("k3-sidebar-scope-header-label"))
+      .toHaveTextContent("alpha");
+    await expect.element(screen.getByTestId("k3-sidebar-inbox-header")).toBeVisible();
+    await expect.element(screen.getByTestId("k3-sidebar-inbox-empty")).toBeVisible();
+    expect(screen.container.querySelector('[data-k3-shelf="settled"]')).not.toBeNull();
+    expect(screen.container.textContent).not.toContain("No active threads in alpha");
+    expect(screen.container.textContent).not.toContain("Show all projects");
+
+    await act(() => {
+      useUiStateStore
+        .getState()
+        .setSidebarProjectScopeKeys(["local:/projects/alpha", "local:/projects/beta"]);
+    });
+
+    await expect
+      .element(screen.getByTestId("k3-sidebar-scope-header-label"))
+      .toHaveTextContent("alpha, beta");
+    await expect.element(screen.getByTestId("k3-sidebar-inbox-header")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("No active threads in these projects");
+    expect(screen.container.textContent).not.toContain("Show all projects");
+  });
+
+  it("keeps the scoped empty state block when K3 inbox is enabled and the scoped project has zero threads including settled", async () => {
+    using stack = new DisposableStack();
+    const emptyProj = project("empty-proj");
+    const otherProj = project("other-proj");
+    const otherSettled = makeThreadFixture({
+      environmentId: otherProj.environmentId,
+      id: ThreadId.make("other-settled-1"),
+      projectId: otherProj.id,
+      title: "Other project settled thread",
+      settledOverride: "settled",
+      settledAt: "2026-01-01T00:40:00.000Z",
+    });
+
+    const ui = setupScopedSidebarHarness(stack, {
+      projects: [emptyProj, otherProj],
+      threads: [otherSettled],
+      scopeKeys: ["local:/projects/empty-proj"],
+      k3InboxEnabled: true,
+    });
+
+    await using screen = await render(ui);
+
+    await expect.element(screen.getByTestId("k3-sidebar-scope-header")).toBeVisible();
+    await expect.element(screen.getByText("No threads in empty-proj yet")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Show all projects" })).toBeVisible();
+    expect(screen.container.querySelector('[data-testid="k3-sidebar-inbox-header"]')).toBeNull();
+  });
+
+  it("keeps the scoped empty state block when K3 inbox is disabled and settled threads exist", async () => {
+    using stack = new DisposableStack();
+    const alpha = project("alpha");
+    const settled = makeThreadFixture({
+      environmentId: alpha.environmentId,
+      id: ThreadId.make("alpha-settled-disabled"),
+      projectId: alpha.id,
+      title: "Alpha settled thread",
+      settledOverride: "settled",
+      settledAt: "2026-01-01T00:40:00.000Z",
+    });
+
+    const ui = setupScopedSidebarHarness(stack, {
+      projects: [alpha],
+      threads: [settled],
+      scopeKeys: ["local:/projects/alpha"],
+      k3InboxEnabled: false,
+    });
+
+    await using screen = await render(ui);
+
+    await expect.element(screen.getByText("No active threads in alpha")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Show all projects" })).toBeVisible();
+    expect(screen.container.querySelector('[data-testid="k3-sidebar-inbox-header"]')).toBeNull();
   });
 });

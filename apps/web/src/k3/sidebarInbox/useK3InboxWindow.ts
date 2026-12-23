@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { observeResize } from "~/lib/observeResize";
 
 const K3_INBOX_WINDOW_THRESHOLD = 80;
-const K3_INBOX_ROW_PITCH_PX = 40;
+export const K3_INBOX_ROW_PITCH_PX = 41;
 const K3_INBOX_OVERSCAN = 10;
 
 export interface K3InboxWindowRange {
@@ -26,8 +26,16 @@ function findScrollContainer(element: HTMLElement | null): HTMLElement | null {
   return null;
 }
 
+function resolveInboxBodyList(anchor: HTMLElement): HTMLElement | null {
+  const shelf = anchor.closest<HTMLElement>('[data-k3-shelf="inbox"]');
+  if (shelf !== null) {
+    return shelf.querySelector<HTMLElement>(':scope > ul[data-k3-shelf-body="true"]');
+  }
+  return anchor.parentElement;
+}
+
 function resolveUngroupedStartTopInScroll(anchor: HTMLElement, scroller: HTMLElement): number {
-  const list = anchor.parentElement;
+  const list = resolveInboxBodyList(anchor);
   const firstUngrouped =
     list?.querySelector<HTMLElement>(
       ':scope > li[data-k3-inbox-row="true"], :scope > li[data-k3-inbox-spacer]',
@@ -68,7 +76,7 @@ function computeWindow(
 }
 
 /**
- * Lightweight fixed-40px visible window that activates only when an expanded inbox
+ * Lightweight fixed-41px visible window that activates only when an expanded inbox
  * holds more than 80 ungrouped items, keeping 1000-thread collapse/expand/select fast
  * without introducing a heavy custom virtualizer.
  */
@@ -89,7 +97,10 @@ export function useK3InboxWindow(input: {
   useEffect(() => {
     if (!shouldWindow) return;
     const scroller = findScrollContainer(input.anchorElement);
-    const list = input.anchorElement?.parentElement ?? null;
+    const list = input.anchorElement ? resolveInboxBodyList(input.anchorElement) : null;
+    const shelf = input.anchorElement?.closest<HTMLElement>('[data-k3-shelf="inbox"]') ?? null;
+    const outerList =
+      input.anchorElement?.closest<HTMLElement>('[data-k3-sidebar-inbox-list="true"]') ?? null;
     let frameId: number | null = null;
     const update = () => {
       if (frameId !== null) {
@@ -113,9 +124,10 @@ export function useK3InboxWindow(input: {
       scroller.addEventListener("scroll", schedule, { passive: true });
     }
     const resizeTargets: HTMLElement[] = [];
-    if (scroller !== null) resizeTargets.push(scroller);
-    if (list !== null && list !== scroller) resizeTargets.push(list);
-    const stopResize = resizeTargets.length > 0 ? observeResize(resizeTargets, update) : null;
+    for (const target of [scroller, list, shelf, outerList]) {
+      if (target !== null && !resizeTargets.includes(target)) resizeTargets.push(target);
+    }
+    const stopResize = resizeTargets.length > 0 ? observeResize(resizeTargets, schedule) : null;
     return () => {
       if (frameId !== null) cancelAnimationFrame(frameId);
       if (scroller !== null) {

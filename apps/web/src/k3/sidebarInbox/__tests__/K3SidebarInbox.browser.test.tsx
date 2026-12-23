@@ -6,7 +6,9 @@ import {
   presentThreadShell,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import {
+  DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
@@ -23,15 +25,25 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../../test/render";
 import { resolveAdjacentThreadId } from "../../../components/Sidebar.logic";
-import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers";
+import {
+  SidebarDragBoundary,
+  SidebarSectionHeader,
+  SidebarSectionPlaceholder,
+} from "../../../components/sidebar/SidebarListMarkers";
+import { SidebarContent, SidebarGroup } from "../../../components/ui/sidebar";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import { attachSidebarTree } from "../../../lib/sidebarTree";
+import { buildSidebarProjectSnapshots } from "../../../sidebarProjectGrouping";
 import { useThreadSelectionStore } from "../../../threadSelectionStore";
+import type { Project } from "../../../types";
 import { K3_SIDEBAR_INBOX_EXPANDED_KEY, setK3SidebarInboxEnabled } from "../config";
 import {
   K3SidebarInboxEmptyRow,
   K3SidebarInboxHeader,
   K3SidebarInboxRow,
+  K3SidebarScopeHeader,
+  K3SidebarShelf,
+  K3SidebarShelfHeader,
   useK3SidebarInbox,
 } from "../index";
 
@@ -338,9 +350,6 @@ describe("K3 sidebar inbox browser behavior", () => {
     await expect
       .element(screen.getByTestId("k3-sidebar-inbox-decision-count"))
       .toHaveTextContent("判断待ち2");
-    await expect
-      .element(screen.getByTestId("k3-sidebar-inbox-report-count"))
-      .toHaveTextContent("報告1");
     expect(screen.container.querySelectorAll('[data-testid="k3-sidebar-inbox-row"]')).toHaveLength(
       0,
     );
@@ -360,17 +369,18 @@ describe("K3 sidebar inbox browser behavior", () => {
       keyOf(fx.viewed),
     ]);
 
-    // Check agreed dimensions (~42px header, ~40px row) and zero-gap continuity between header and rows
+    // Check unified dimensions (~36px header, ~41px row) and clean non-tinted row surface
     const headerRect = toggle.element().getBoundingClientRect();
     const row0Rect = rows[0]!.getBoundingClientRect();
-    expect(headerRect.height).toBeGreaterThanOrEqual(41);
-    expect(headerRect.height).toBeLessThanOrEqual(45);
-    expect(Math.round(row0Rect.height)).toBe(40);
+    expect(headerRect.height).toBeGreaterThanOrEqual(35);
+    expect(headerRect.height).toBeLessThanOrEqual(38);
+    expect(Math.round(row0Rect.height)).toBe(41);
     expect(rows[0]!.dataset.k3InboxBand).toBe("true");
     expect(rows[1]!.dataset.k3InboxBand).toBe("true");
     expect(rows[1]!.dataset.k3InboxBandEnd).toBe("true");
     expect(rows[2]!.dataset.k3InboxBand).toBe("false");
     expect(rows[2]!.querySelector('[data-testid="k3-sidebar-inbox-unread-dot"]')).not.toBeNull();
+    expect(getComputedStyle(rows[0]!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
 
     // Focusing a row via keyboard keeps its right-side Japanese status visible (only hover or focusing action buttons swaps in controls)
     rows[0]!.focus();
@@ -379,12 +389,14 @@ describe("K3 sidebar inbox browser behavior", () => {
     )!;
     expect(getComputedStyle(focusedStatus).opacity).toBe("1");
 
-    // Opening approval does not clear approval status or decision count
+    // Opening approval does not clear approval status or decision count, and applies 6px rounded active tint
     await userEvent.click(page.elementLocator(rows[0]!));
     await expect.element(screen.getByTestId("harness-route")).toHaveTextContent(keyOf(fx.approval));
     await expect
       .element(screen.getByTestId("k3-sidebar-inbox-decision-count"))
       .toHaveTextContent("判断待ち2");
+    expect(getComputedStyle(rows[0]!).borderRadius).toBe("6px");
+    expect(getComputedStyle(rows[0]!).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
 
     // Shift+Click selects unified range order (approval -> decision -> report)
     await userEvent.click(page.elementLocator(rows[2]!), { modifiers: ["Shift"] });
@@ -394,12 +406,9 @@ describe("K3 sidebar inbox browser behavior", () => {
       keyOf(fx.report),
     ]);
 
-    // Opening unread report immediately removes its unread dot and report count while keeping its slot
+    // Opening unread report immediately removes its unread dot while keeping its slot
     await userEvent.click(page.elementLocator(rows[2]!));
     await expect.element(screen.getByTestId("harness-route")).toHaveTextContent(keyOf(fx.report));
-    expect(
-      screen.container.querySelector('[data-testid="k3-sidebar-inbox-report-count"]'),
-    ).toBeNull();
     const rowsWhileOpen = Array.from(
       screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]'),
     );
@@ -466,6 +475,13 @@ describe("K3 sidebar inbox browser behavior", () => {
         border: 2px solid rgb(255, 0, 0);
         box-shadow: 0 0 0 3px rgb(0, 255, 0);
       }
+      li[data-sidebar-section],
+      li[data-testid="sidebar-working-header"],
+      li[data-testid="sidebar-settled-header"] {
+        background: rgb(255, 0, 255);
+        box-shadow: 0 4px 12px rgb(0, 0, 0);
+        margin: 12px;
+      }
     `;
     document.head.append(externalThemeStyle);
     using _cleanupStyle = { [Symbol.dispose]: () => externalThemeStyle.remove() };
@@ -473,7 +489,7 @@ describe("K3 sidebar inbox browser behavior", () => {
     const longThreads = Array.from({ length: 125 }, (_, index) =>
       makeShell(
         `t-${index}`,
-        `とても長い会話タイトルの確認用ケース番号_${index}_狭幅256pxでステータスや件数が切れないこと`,
+        `とても長い会話タイトルの確認用ケース番号_${index}_狭幅240pxでステータスや件数が切れないこと`,
         index < 12
           ? {
               pendingRuntimeRequest: {
@@ -505,9 +521,6 @@ describe("K3 sidebar inbox browser behavior", () => {
     await expect
       .element(screen.getByTestId("k3-sidebar-inbox-decision-count"))
       .toHaveTextContent("判断待ち12");
-    await expect
-      .element(screen.getByTestId("k3-sidebar-inbox-report-count"))
-      .toHaveTextContent("報告18");
 
     const toggle = screen.getByTestId("k3-sidebar-inbox-toggle");
     const headerBtn = toggle.element();
@@ -542,6 +555,47 @@ describe("K3 sidebar inbox browser behavior", () => {
     await expect
       .element(screen.getByTestId("k3-sidebar-inbox-empty"))
       .toHaveTextContent("受信箱は空です");
+  });
+
+  it("aligns the empty label with the inbox title inside the shelf", async () => {
+    using _env = setupEnvironment();
+    await using screen = await render(
+      <I18nProvider>
+        <div className="dark w-64 bg-sidebar p-2 text-sidebar-foreground">
+          <ul data-k3-sidebar-inbox-list="true">
+            <K3SidebarShelf
+              shelf="inbox"
+              expanded
+              hasBody
+              header={
+                <K3SidebarInboxHeader
+                  counts={{
+                    total: 0,
+                    approval: 0,
+                    decisionOnly: 0,
+                    decision: 0,
+                    unreadReport: 0,
+                    viewed: 0,
+                  }}
+                  expanded
+                  insideShelf
+                  onToggle={() => {}}
+                />
+              }
+            >
+              <K3SidebarInboxEmptyRow />
+            </K3SidebarShelf>
+          </ul>
+        </div>
+      </I18nProvider>,
+    );
+
+    const title = screen.getByText("受信箱", { exact: true }).element();
+    const emptyLabel = screen.getByText("受信箱は空です").element();
+    expect(emptyLabel.getBoundingClientRect().left).toBeCloseTo(
+      title.getBoundingClientRect().left,
+      0,
+    );
   });
 
   it("updates viewed order on revisit, clears stale mark-unread suppression after visit sync, and holds direct-link/late-arrival unread reports", async () => {
@@ -586,9 +640,6 @@ describe("K3 sidebar inbox browser behavior", () => {
         initialRouteKey={reportKey}
       />,
     );
-    expect(
-      screen.container.querySelector('[data-testid="k3-sidebar-inbox-report-count"]'),
-    ).toBeNull();
     const afterLateArrival = Array.from(
       screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]'),
     );
@@ -640,9 +691,6 @@ describe("K3 sidebar inbox browser behavior", () => {
         initialRouteKey={reportKey}
       />,
     );
-    await expect
-      .element(screen.getByTestId("k3-sidebar-inbox-report-count"))
-      .toHaveTextContent("報告1");
     const afterReUnread = Array.from(
       screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]'),
     );
@@ -650,5 +698,232 @@ describe("K3 sidebar inbox browser behavior", () => {
     expect(
       afterReUnread[0]!.querySelector('[data-testid="k3-sidebar-inbox-unread-dot"]'),
     ).not.toBeNull();
+  });
+
+  it("renders K3SidebarScopeHeader with icon and project name without prefix for single/multi scope, hides when empty or icon-collapsed", async () => {
+    using _env = setupEnvironment();
+    const makeProject = (id: string, title: string): Project => ({
+      id: ProjectId.make(id),
+      environmentId: ENV_ID,
+      title,
+      workspaceRoot: `/workspace/${id}`,
+      repositoryIdentity: null,
+      defaultModelSelection: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      scripts: [],
+    });
+    const groups = buildSidebarProjectSnapshots({
+      projects: [
+        makeProject("proj-addness", "AddnessTech"),
+        makeProject("proj-t3code", "T3 Code"),
+        makeProject("proj-agents", "agents"),
+      ],
+      settings: selectProjectGroupingSettings(DEFAULT_CLIENT_SETTINGS),
+      primaryEnvironmentId: ENV_ID,
+      resolveEnvironmentLabel: () => null,
+    });
+    const addness = groups.find((g) => g.displayName === "AddnessTech")!;
+    const t3code = groups.find((g) => g.displayName === "T3 Code")!;
+    const agents = groups.find((g) => g.displayName === "agents")!;
+
+    await using screen = await render(
+      <div className="group dark w-64 bg-sidebar text-sidebar-foreground" data-collapsible="">
+        <K3SidebarScopeHeader scopedProjectGroups={[]} />
+      </div>,
+    );
+    expect(screen.container.querySelector('[data-testid="k3-sidebar-scope-header"]')).toBeNull();
+
+    await screen.rerender(
+      <div className="group dark w-64 bg-sidebar text-sidebar-foreground" data-collapsible="">
+        <K3SidebarScopeHeader scopedProjectGroups={[addness]} />
+      </div>,
+    );
+    const singleHeader = screen.getByTestId("k3-sidebar-scope-header").element();
+    expect(
+      singleHeader.querySelector('[data-testid="k3-sidebar-scope-header-label"]')?.textContent,
+    ).toBe("AddnessTech");
+    expect(singleHeader.textContent).not.toContain("Projects:");
+    expect(singleHeader.textContent).not.toContain("プロジェクト:");
+    const singleIcons = singleHeader.querySelectorAll<HTMLElement>(
+      '[data-slot="project-monogram"]',
+    );
+    expect(singleIcons).toHaveLength(1);
+    expect(Math.round(singleIcons[0]!.getBoundingClientRect().width)).toBe(24);
+    expect(Math.round(singleIcons[0]!.getBoundingClientRect().height)).toBe(24);
+
+    await screen.rerender(
+      <div className="group dark w-64 bg-sidebar text-sidebar-foreground" data-collapsible="">
+        <K3SidebarScopeHeader scopedProjectGroups={[addness, t3code, agents]} />
+      </div>,
+    );
+    const multiHeader = screen.getByTestId("k3-sidebar-scope-header").element();
+    expect(
+      multiHeader.querySelector('[data-testid="k3-sidebar-scope-header-label"]')?.textContent,
+    ).toBe("AddnessTech, T3 Code, agents");
+    expect(multiHeader.textContent).not.toContain("Projects:");
+    expect(multiHeader.textContent).not.toContain("プロジェクト:");
+    expect(multiHeader.querySelectorAll('[data-slot="project-monogram"]')).toHaveLength(2);
+
+    await screen.rerender(
+      <div className="group dark w-64 bg-sidebar text-sidebar-foreground" data-collapsible="icon">
+        <K3SidebarScopeHeader scopedProjectGroups={[addness]} />
+      </div>,
+    );
+    const collapsedHeader = screen.container.querySelector<HTMLElement>(
+      '[data-testid="k3-sidebar-scope-header"]',
+    )!;
+    expect(getComputedStyle(collapsedHeader).display).toBe("none");
+  });
+
+  it("keeps the inbox shelf top border inside scroll-area-viewport and matches collapsed shelf heights under legacy Ocean CSS", async () => {
+    using _env = setupEnvironment();
+    const oceanSheet = new CSSStyleSheet();
+    oceanSheet.replaceSync(`
+      [data-slot="sidebar-content"] ul[role="presentation"] {
+        padding: 0;
+      }
+      [data-slot="sidebar-content"] ul[role="presentation"]:has(> li[data-testid="sidebar-active-placeholder"]) {
+        padding-block-start: 9px !important;
+      }
+    `);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, oceanSheet];
+    using _cleanupOcean = {
+      [Symbol.dispose]: () => {
+        document.adoptedStyleSheets = document.adoptedStyleSheets.filter(
+          (sheet) => sheet !== oceanSheet,
+        );
+      },
+    };
+
+    await using screen = await render(
+      <div className="dark flex h-96 w-64 flex-col bg-sidebar text-sidebar-foreground">
+        <SidebarContent
+          className="min-h-full"
+          fixedHeader={
+            <SidebarGroup className="z-[1]">
+              <div className="h-8">Search</div>
+            </SidebarGroup>
+          }
+        >
+          <SidebarGroup className="flex-1" role="presentation">
+            <DndContext>
+              <SortableContext items={[]}>
+                <ul
+                  data-k3-sidebar-inbox-list="true"
+                  role="presentation"
+                  className="relative flex flex-1 flex-col gap-px"
+                >
+                  <SidebarDragBoundary
+                    marker="pinned-header"
+                    label="Pinned"
+                    visible={false}
+                    isDropTarget={false}
+                  />
+                  <SidebarDragBoundary
+                    marker="pinned-divider"
+                    label="Active"
+                    visible={false}
+                    isDropTarget={false}
+                  />
+                  <K3SidebarShelf
+                    shelf="inbox"
+                    expanded={false}
+                    hasBody={false}
+                    placeholder={
+                      <SidebarSectionPlaceholder
+                        marker="active-placeholder"
+                        label="Active"
+                        showHint={false}
+                        isDropTarget={false}
+                      />
+                    }
+                    header={
+                      <K3SidebarInboxHeader
+                        insideShelf
+                        counts={{
+                          total: 2,
+                          decision: 1,
+                          approval: 1,
+                          decisionOnly: 0,
+                          unreadReport: 1,
+                          viewed: 0,
+                        }}
+                        expanded={false}
+                        hasBodyRows={false}
+                        onToggle={() => {}}
+                      />
+                    }
+                  />
+                  <li
+                    aria-hidden
+                    data-k3-shelf-spacer="true"
+                    className="min-h-2.5 flex-1 shrink-0 list-none"
+                  />
+                  <K3SidebarShelf
+                    shelf="working"
+                    expanded={false}
+                    hasBody={false}
+                    header={
+                      <K3SidebarShelfHeader
+                        marker="working-header"
+                        shelf="working"
+                        label="Working"
+                        count={1}
+                        expanded={false}
+                        onToggle={() => {}}
+                      />
+                    }
+                  />
+                  <K3SidebarShelf
+                    shelf="settled"
+                    expanded={false}
+                    hasBody={false}
+                    placeholder={
+                      <SidebarSectionPlaceholder
+                        marker="settled-placeholder"
+                        label="Settled"
+                        showHint={false}
+                        isDropTarget={false}
+                      />
+                    }
+                    header={
+                      <K3SidebarShelfHeader
+                        marker="settled-header"
+                        shelf="settled"
+                        label="Settled"
+                        count={3}
+                        expanded={false}
+                        onToggle={() => {}}
+                      />
+                    }
+                  />
+                </ul>
+              </SortableContext>
+            </DndContext>
+          </SidebarGroup>
+        </SidebarContent>
+      </div>,
+    );
+
+    const viewport = screen.container.querySelector<HTMLElement>(
+      '[data-slot="scroll-area-viewport"]',
+    )!;
+    const inboxShelf = screen.container.querySelector<HTMLElement>('[data-k3-shelf="inbox"]')!;
+    const workingShelf = screen.container.querySelector<HTMLElement>('[data-k3-shelf="working"]')!;
+    const settledShelf = screen.container.querySelector<HTMLElement>('[data-k3-shelf="settled"]')!;
+    const placeholderList = inboxShelf.querySelector<HTMLElement>(
+      'ul[role="presentation"]:not([data-k3-shelf-body="true"])',
+    )!;
+
+    const viewportRect = viewport.getBoundingClientRect();
+    const inboxRect = inboxShelf.getBoundingClientRect();
+    const workingRect = workingShelf.getBoundingClientRect();
+    const settledRect = settledShelf.getBoundingClientRect();
+
+    expect(inboxRect.top).toBeGreaterThanOrEqual(viewportRect.top + 0.5);
+    expect(getComputedStyle(placeholderList).paddingTop).toBe("0px");
+    expect(Math.abs(inboxRect.height - workingRect.height)).toBeLessThan(0.5);
+    expect(Math.abs(inboxRect.height - settledRect.height)).toBeLessThan(0.5);
   });
 });
