@@ -219,6 +219,20 @@ function UserMessagePullRequestContextChip(props: {
   );
 }
 
+function UserMessageThreadContextChip(props: {
+  record: Extract<KnownComposerContextRecord, { kind: "thread" }>;
+  copyMarkdown: string;
+}) {
+  const timelineRow = use(TimelineRowCtx);
+  return (
+    <ThreadContextChip
+      record={props.record}
+      panelRef={timelineRow?.threadRef ?? null}
+      copyMarkdown={props.copyMarkdown}
+    />
+  );
+}
+
 function UserMessagePreviewAnnotationDetails(props: {
   record: Extract<KnownComposerContextRecord, { kind: "preview-annotation" }>;
   image: ChatImageAttachment | null;
@@ -399,7 +413,7 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
       canRender: (record) => record.kind === "thread",
       render: (record, context) =>
         record.kind === "thread" ? (
-          <ThreadContextChip record={record} copyMarkdown={context.copyMarkdown} />
+          <UserMessageThreadContextChip record={record} copyMarkdown={context.copyMarkdown} />
         ) : (
           <UnavailableUserMessageContextChip {...context} />
         ),
