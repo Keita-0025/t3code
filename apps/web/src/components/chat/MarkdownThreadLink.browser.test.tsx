@@ -17,6 +17,7 @@ import {
   __setClientSettingsForTests,
   getClientSettings,
 } from "../../hooks/useSettings";
+import { openUnloadedThreadLink } from "../../k3/threadLinkPanel/resolveThreadLinkOpen";
 import { isMacPlatform } from "../../lib/utils";
 import { linkedThreadSurface } from "../../linkedThreadSurface";
 import {
@@ -145,6 +146,38 @@ function makeThreadShell(input: {
       ...(input.sideChat ? { sideChat: true } : {}),
     },
   };
+}
+
+const NATIVE_ONLY_GESTURES = [
+  ["click", { button: 0, metaKey: true }],
+  ["click", { button: 0, ctrlKey: true }],
+  ["mousedown", { button: 1 }],
+  ["auxclick", { button: 1 }],
+  ["keydown", { key: "Enter", metaKey: true }],
+  ["keydown", { key: "Enter", ctrlKey: true }],
+] as const;
+const NATIVE_ONLY_GESTURES_UNPREVENTED = NATIVE_ONLY_GESTURES.map(([type, init]) => ({
+  type,
+  init,
+  defaultPrevented: false,
+}));
+
+// Reads defaultPrevented after React's root listener, then cancels so the browser stays on this page.
+function dispatchNativeOnlyGestures(element: Element) {
+  return NATIVE_ONLY_GESTURES.map(([type, init]) => {
+    let defaultPrevented: boolean | null = null;
+    const observe = (event: Event) => {
+      defaultPrevented = event.defaultPrevented;
+      event.preventDefault();
+    };
+    document.addEventListener(type, observe, { once: true });
+    const options = { ...init, bubbles: true, cancelable: true };
+    element.dispatchEvent(
+      type === "keydown" ? new KeyboardEvent(type, options) : new MouseEvent(type, options),
+    );
+    document.removeEventListener(type, observe);
+    return { type, init, defaultPrevented };
+  });
 }
 
 function setup() {
@@ -479,10 +512,78 @@ it("resolves completed subagents omitted from shell via family read on click onl
   await vi.waitFor(() => expect(panel().activeSurfaceId).toBe(`thread:${child1}`));
   expect(panel().surfaces).toHaveLength(2);
 
-  await link2.click({ modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control"] });
-  await vi.waitFor(() =>
-    expect(screen.router?.state.location.pathname).toBe(`/environment/${child2}`),
+  // Until the family read says what it is, a modified or middle click stays the browser's.
+  const callsBefore = state.familyAtomCalls.length;
+  expect(dispatchNativeOnlyGestures(link2.element())).toEqual(NATIVE_ONLY_GESTURES_UNPREVENTED);
+  expect(state.familyAtomCalls).toHaveLength(callsBefore);
+  expect(screen.router?.state.location.pathname).toBe("/environment/here");
+  expect(panel().activeSurfaceId).toBe(`thread:${child1}`);
+  expect(panel().surfaces).toHaveLength(2);
+});
+
+it("keeps a superseded unloaded click dead after a later click has settled", async () => {
+  const { registry } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const environmentId = EnvironmentId.make("environment");
+  const staleId = ThreadId.make("sub-stale");
+  const settledId = ThreadId.make("normal-settled");
+  const latestId = ThreadId.make("sub-latest");
+  state.shells.set("environment:here", makeThreadShell({ id: "here", title: "Parent thread" }));
+  const pendingFamily = (threadId: ThreadId) => {
+    const atom = Atom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily, unknown>>(
+      AsyncResult.initial(),
+    );
+    state.families.set(`environment:${threadId}`, atom);
+    return atom;
+  };
+  const childFamily = (threadId: ThreadId) =>
+    AsyncResult.success({
+      snapshotSequence: 2,
+      threads: [
+        makeThreadShell({
+          id: threadId,
+          title: threadId,
+          parentThreadId: "here",
+          relationshipToParent: "subagent",
+        }) as never,
+      ],
+    });
+  const staleFamily = pendingFamily(staleId);
+  const latestFamily = pendingFamily(latestId);
+  state.families.set(
+    `environment:${settledId}`,
+    Atom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily, unknown>>(
+      AsyncResult.success({
+        snapshotSequence: 2,
+        threads: [makeThreadShell({ id: settledId, title: "Settled" }) as never],
+      }),
+    ),
   );
+  const navigated: Array<ThreadId> = [];
+  const click = (threadId: ThreadId) =>
+    openUnloadedThreadLink({
+      registry,
+      targetRef: scopeThreadRef(environmentId, threadId),
+      panelRef: HERE,
+      intent: "primary",
+      fromPopout: false,
+      isLocationUnchanged: () => true,
+      navigateToThread: (ref) => navigated.push(ref.threadId),
+    });
+
+  const staleClick = click(staleId);
+  await click(settledId);
+  expect(navigated).toEqual([settledId]);
+  const latestClick = click(latestId);
+
+  registry.set(staleFamily, childFamily(staleId));
+  await staleClick;
+  expect(panel().isOpen).toBe(false);
+  expect(navigated).toEqual([settledId]);
+
+  registry.set(latestFamily, childFamily(latestId));
+  await latestClick;
+  expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: `thread:${latestId}` });
 });
 
 it("opens normal threads and failed family reads in the main view", async () => {
@@ -535,7 +636,16 @@ it("opens normal threads and failed family reads in the main view", async () => 
     { router: "/environment/here" },
   );
 
-  await screen.getByRole("link", { name: "Thread, Normal Older" }).click();
+  const normalLink = screen.getByRole("link", { name: "Thread, Normal Older" });
+  await expect.element(normalLink).toBeVisible();
+  expect(dispatchNativeOnlyGestures(normalLink.element())).toEqual(
+    NATIVE_ONLY_GESTURES_UNPREVENTED,
+  );
+  expect(state.familyAtomCalls).toEqual([]);
+  expect(screen.router?.state.location.pathname).toBe("/environment/here");
+  expect(panel().isOpen).toBe(false);
+
+  await normalLink.click();
   await vi.waitFor(() =>
     expect(screen.router?.state.location.pathname).toBe(`/environment/${normalId}`),
   );
