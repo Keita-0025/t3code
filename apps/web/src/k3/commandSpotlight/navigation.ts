@@ -11,9 +11,7 @@ export interface SpotlightNavKeyEventLike {
   readonly isComposing?: boolean | undefined;
 }
 
-export function resolveSpotlightNavKey(
-  event: SpotlightNavKeyEventLike,
-): SpotlightNavIntent | null {
+export function resolveSpotlightNavKey(event: SpotlightNavKeyEventLike): SpotlightNavIntent | null {
   if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) {
     return null;
   }
@@ -57,8 +55,7 @@ export function isSpotlightActionActive(
   if (activeSurface === null) return false;
   if (action.kind === "detail-panel") {
     return (
-      activeSurface.kind === "k3-command-detail" &&
-      activeSurface.itemId === action.surface.itemId
+      activeSurface.kind === "k3-command-detail" && activeSurface.itemId === action.surface.itemId
     );
   }
   if (action.kind === "open-file") {
