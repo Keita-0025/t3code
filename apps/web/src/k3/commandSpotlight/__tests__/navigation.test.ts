@@ -4,7 +4,12 @@ import {
   K3_COMMAND_DETAIL_SURFACE_ID,
   type K3CommandDetailSurface,
 } from "../../commandDetail/surface";
-import { isSpotlightActionActive, resolveSpotlightNavKey, stepSpotlightIndex } from "../navigation";
+import {
+  findActiveSpotlightIndex,
+  isSpotlightActionActive,
+  resolveSpotlightNavKey,
+  stepSpotlightIndex,
+} from "../navigation";
 
 const PLAIN = { metaKey: false, ctrlKey: false, altKey: false };
 
@@ -84,5 +89,17 @@ describe("isSpotlightActionActive", () => {
     ).toBe(false);
     expect(isSpotlightActionActive({ kind: "external-link" }, detailSurface)).toBe(false);
     expect(isSpotlightActionActive({ kind: "inline" }, null)).toBe(false);
+
+    const actions = [
+      { kind: "open-file" as const, path: "/skills/known/SKILL.md" },
+      {
+        kind: "detail-panel" as const,
+        ref: { environmentId: "env-1" as never, threadId: "thread-1" as never },
+        surface: detailSurface,
+      },
+    ];
+    expect(findActiveSpotlightIndex(actions, fileSurface)).toBe(0);
+    expect(findActiveSpotlightIndex(actions, detailSurface)).toBe(1);
+    expect(findActiveSpotlightIndex(actions, null)).toBe(-1);
   });
 });

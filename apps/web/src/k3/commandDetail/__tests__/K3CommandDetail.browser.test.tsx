@@ -481,4 +481,56 @@ describe("K3 command detail panel", () => {
     press(row1, "Escape");
     expect(document.activeElement).not.toBe(row1);
   });
+
+  it("still navigates with j/k when focus leaves the row button, ignores inputs, and resets on Escape", async () => {
+    using _reset = resetRightPanelStore();
+    const first = commandItem("cmd-win-1", "aws sts get-caller-identity", "win-out-1", 0);
+    const second = commandItem("cmd-win-2", "aws ecs list-clusters", "win-out-2", 0);
+    using _thread = seedThread([first, second]);
+
+    await using screen = await render(
+      <>
+        {spotlightTree(makeCtx(), entriesOf([first, second]))}
+        <input aria-label="Composer stub" />
+      </>,
+    );
+    await screen.getByRole("button", { name: "コマンド・スキル (2)" }).click();
+
+    const row1 = screen.container.querySelector<HTMLElement>(
+      '[data-k3-spotlight-item="cmd-win-1"] [data-k3-spotlight-row-trigger]',
+    )!;
+    const row2 = screen.container.querySelector<HTMLElement>(
+      '[data-k3-spotlight-item="cmd-win-2"] [data-k3-spotlight-row-trigger]',
+    )!;
+    const input = screen.container.querySelector<HTMLInputElement>("input")!;
+
+    const press = (target: EventTarget, key: string) => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    };
+
+    row1.click();
+    await expect.element(screen.getByText("win-out-1")).toBeInTheDocument();
+
+    row1.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    press(document.body, "j");
+    expect(document.activeElement).toBe(row2);
+    await expect.element(screen.getByText("win-out-2")).toBeInTheDocument();
+
+    input.focus();
+    press(input, "k");
+    await expect.element(screen.getByText("win-out-2")).toBeInTheDocument();
+
+    input.blur();
+    press(document.body, "Escape");
+    press(document.body, "k");
+    await expect.element(screen.getByText("win-out-2")).toBeInTheDocument();
+
+    row1.click();
+    await expect.element(screen.getByText("win-out-1")).toBeInTheDocument();
+    row1.blur();
+    press(document.body, "j");
+    await expect.element(screen.getByText("win-out-2")).toBeInTheDocument();
+  });
 });

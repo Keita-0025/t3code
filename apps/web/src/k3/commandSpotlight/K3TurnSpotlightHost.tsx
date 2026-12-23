@@ -12,12 +12,15 @@ import {
   use,
   useEffect,
   useEffectEvent,
+  useRef,
   useState,
-  type KeyboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type ReactNode,
 } from "react";
 import { TimelineRowCtx } from "../../components/chat/timelineRowContext";
+import { isEditableFocused } from "../../lib/editableFocus";
+import { isTerminalFocused } from "../../lib/terminalFocus";
 import {
   selectActiveRightPanelSurface,
   useRightPanelStore,
@@ -42,6 +45,8 @@ import { adaptTurnFoldRow, type K3SpotlightItem, type MessagesTimelineRow } from
 import { K3CommandSpotlightCtx } from "./K3CommandSpotlightProvider";
 import { normalizeSingleLine } from "./liveLabel";
 import {
+  findActiveSpotlightIndex,
+  isInsideSpotlightOverlay,
   isSpotlightActionActive,
   resolveSpotlightNavKey,
   stepSpotlightIndex,
@@ -69,11 +74,13 @@ function K3SpotlightRowItem({
   item,
   expanded,
   activeSurface,
+  onActivateRow,
   onToggle,
 }: {
   readonly item: K3SpotlightItem;
   readonly expanded: boolean;
   readonly activeSurface: RightPanelSurface | null;
+  readonly onActivateRow: () => void;
   readonly onToggle: () => void;
 }) {
   const ctx = use(TimelineRowCtx);
@@ -104,7 +111,12 @@ function K3SpotlightRowItem({
 
   const opensElsewhere = action.kind === "open-file" || action.kind === "detail-panel";
   const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
+    const doc = event.currentTarget.ownerDocument;
+    if (doc.activeElement instanceof HTMLElement && doc.activeElement !== event.currentTarget) {
+      doc.activeElement.blur();
+    }
     event.currentTarget.focus({ preventScroll: true });
+    onActivateRow();
     openSpotlightSelection(action, ctx, { fromKeyboard: false, onToggle });
   };
   const inspector: K3InspectorProps = {
@@ -198,8 +210,35 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
   const activeSurface = useRightPanelStore((state) =>
     expanded ? selectActiveRightPanelSurface(state.byThreadKey, ctx.threadRef) : null,
   );
+  const actions = expanded ? items.map((item) => classifyK3Selection(item, ctx)) : [];
+  const activeIndex = expanded ? findActiveSpotlightIndex(actions, activeSurface) : -1;
+  const listRef = useRef<HTMLUListElement>(null);
+  const navDismissedRef = useRef(false);
+  const [navDismissed, setNavDismissed] = useState(false);
 
-  const handleListKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
+  const setNavDismissedSync = (value: boolean) => {
+    navDismissedRef.current = value;
+    setNavDismissed(value);
+  };
+
+  const stepFromIndex = (currentIndex: number, direction: "next" | "prev") => {
+    const nextIndex = stepSpotlightIndex(currentIndex, direction, items.length);
+    if (nextIndex === null) return;
+    setNavDismissedSync(false);
+    spotlight.setActiveNavTurnKey(turnKey);
+    const triggers = listRef.current
+      ? Array.from(listRef.current.querySelectorAll<HTMLElement>("[data-k3-spotlight-row-trigger]"))
+      : [];
+    const nextTrigger = triggers[nextIndex];
+    nextTrigger?.focus({ preventScroll: true });
+    nextTrigger?.scrollIntoView({ block: "nearest" });
+    const nextAction = actions[nextIndex];
+    if (nextAction) {
+      openSpotlightSelection(nextAction, ctx, { fromKeyboard: true });
+    }
+  };
+
+  const handleListKeyDown = (event: ReactKeyboardEvent<HTMLUListElement>) => {
     const intent = resolveSpotlightNavKey({
       key: event.key,
       metaKey: event.metaKey,
@@ -218,6 +257,8 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
     event.stopPropagation();
 
     if (intent === "blur") {
+      setNavDismissedSync(true);
+      spotlight.setActiveNavTurnKey(null);
       trigger.blur();
       return;
     }
@@ -225,16 +266,71 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
     const triggers = Array.from(
       event.currentTarget.querySelectorAll<HTMLElement>("[data-k3-spotlight-row-trigger]"),
     );
-    const nextIndex = stepSpotlightIndex(triggers.indexOf(trigger), intent, items.length);
-    if (nextIndex === null) return;
-    const nextTrigger = triggers[nextIndex];
-    nextTrigger?.focus({ preventScroll: true });
-    nextTrigger?.scrollIntoView({ block: "nearest" });
-    const nextItem = items[nextIndex];
-    if (nextItem) {
-      openSpotlightSelection(classifyK3Selection(nextItem, ctx), ctx, { fromKeyboard: true });
-    }
+    stepFromIndex(triggers.indexOf(trigger), intent);
   };
+
+  const canHandleWindowNav =
+    expanded &&
+    items.length > 0 &&
+    activeIndex >= 0 &&
+    !navDismissed &&
+    (spotlight.activeNavTurnKey === null || spotlight.activeNavTurnKey === turnKey);
+
+  const onWindowKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || navDismissedRef.current) return;
+    const list = listRef.current;
+    const doc = list?.ownerDocument ?? document;
+    if (
+      isEditableFocused(event.target) ||
+      isEditableFocused(doc.activeElement) ||
+      isTerminalFocused(doc) ||
+      isInsideSpotlightOverlay(event.target) ||
+      isInsideSpotlightOverlay(doc.activeElement)
+    ) {
+      return;
+    }
+    const intent = resolveSpotlightNavKey({
+      key: event.key,
+      metaKey: event.metaKey,
+      ctrlKey: event.ctrlKey,
+      altKey: event.altKey,
+      isComposing: event.isComposing,
+    });
+    if (intent === null) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (intent === "blur") {
+      setNavDismissedSync(true);
+      spotlight.setActiveNavTurnKey(null);
+      if (doc.activeElement instanceof HTMLElement && list?.contains(doc.activeElement)) {
+        doc.activeElement.blur();
+      }
+      return;
+    }
+
+    const triggers = list
+      ? Array.from(list.querySelectorAll<HTMLElement>("[data-k3-spotlight-row-trigger]"))
+      : [];
+    const focusedTrigger =
+      doc.activeElement instanceof HTMLElement
+        ? doc.activeElement.closest<HTMLElement>("[data-k3-spotlight-row-trigger]")
+        : null;
+    const focusedIndex =
+      focusedTrigger && list?.contains(focusedTrigger) ? triggers.indexOf(focusedTrigger) : -1;
+    stepFromIndex(focusedIndex >= 0 ? focusedIndex : activeIndex, intent);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Holds a window keydown listener while a row is active, so j/k still work after focus leaves the list.
+  useEffect(() => {
+    if (!canHandleWindowNav) return;
+    const view = listRef.current?.ownerDocument.defaultView ?? window;
+    view.addEventListener("keydown", onWindowKeyDown);
+    return () => {
+      view.removeEventListener("keydown", onWindowKeyDown);
+    };
+  }, [canHandleWindowNav]);
 
   const [failed, setFailed] = useState(false);
 
@@ -310,6 +406,10 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
     const nextExpanded = !expanded;
     ctx.onToggleWorkEntry(row.id);
     setFailed(false);
+    setNavDismissedSync(false);
+    if (!nextExpanded && spotlight.activeNavTurnKey === turnKey) {
+      spotlight.setActiveNavTurnKey(null);
+    }
     spotlight.setTurnExpanded(turnKey, nextExpanded);
     syncLayout();
   };
@@ -385,13 +485,17 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
             ) : null}
 
             {items.length > 0 ? (
-              <ul className="space-y-0.5" onKeyDown={handleListKeyDown}>
+              <ul ref={listRef} className="space-y-0.5" onKeyDown={handleListKeyDown}>
                 {items.map((item) => (
                   <K3SpotlightRowItem
                     key={item.id}
                     item={item}
                     expanded={spotlight.expandedItemIds.has(item.id)}
                     activeSurface={activeSurface}
+                    onActivateRow={() => {
+                      setNavDismissedSync(false);
+                      spotlight.setActiveNavTurnKey(turnKey);
+                    }}
                     onToggle={() => {
                       ctx.onToggleWorkEntry(row.id);
                       spotlight.toggleItem(item.id);

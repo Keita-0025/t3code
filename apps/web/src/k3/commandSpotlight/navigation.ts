@@ -11,9 +11,7 @@ export interface SpotlightNavKeyEventLike {
   readonly isComposing?: boolean | undefined;
 }
 
-export function resolveSpotlightNavKey(
-  event: SpotlightNavKeyEventLike,
-): SpotlightNavIntent | null {
+export function resolveSpotlightNavKey(event: SpotlightNavKeyEventLike): SpotlightNavIntent | null {
   if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) {
     return null;
   }
@@ -43,6 +41,13 @@ export function stepSpotlightIndex(
   return currentIndex - 1 >= 0 ? currentIndex - 1 : null;
 }
 
+const OVERLAY_WIDGET_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+export function isInsideSpotlightOverlay(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(OVERLAY_WIDGET_SELECTOR) !== null;
+}
+
 export function isSpotlightActionActive(
   action: K3SelectionAction,
   activeSurface: RightPanelSurface | null,
@@ -50,12 +55,19 @@ export function isSpotlightActionActive(
   if (activeSurface === null) return false;
   if (action.kind === "detail-panel") {
     return (
-      activeSurface.kind === "k3-command-detail" &&
-      activeSurface.itemId === action.surface.itemId
+      activeSurface.kind === "k3-command-detail" && activeSurface.itemId === action.surface.itemId
     );
   }
   if (action.kind === "open-file") {
     return activeSurface.kind === "file" && activeSurface.relativePath === action.path;
   }
   return false;
+}
+
+export function findActiveSpotlightIndex(
+  actions: ReadonlyArray<K3SelectionAction>,
+  activeSurface: RightPanelSurface | null,
+): number {
+  if (activeSurface === null) return -1;
+  return actions.findIndex((action) => isSpotlightActionActive(action, activeSurface));
 }
