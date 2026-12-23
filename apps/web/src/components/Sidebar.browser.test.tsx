@@ -2482,3 +2482,172 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
     );
   });
 });
+
+describe("k3 sidebar scoped empty state", () => {
+  function setupScopedSidebarHarness(
+    stack: DisposableStack,
+    options: {
+      readonly projects: readonly Project[];
+      readonly threads: readonly EnvironmentThreadShell[];
+      readonly scopeKeys: readonly string[];
+      readonly k3InboxEnabled: boolean;
+    },
+  ) {
+    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");
+    setScopedLocalStorageValue(stack, "t3code:sidebar:settled-expanded", "false");
+    setK3SidebarInboxEnabled(options.k3InboxEnabled);
+    stack.defer(() => setK3SidebarInboxEnabled(true));
+
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      boringSidebarEnabled: false,
+    });
+
+    const previousScopeKeys = useUiStateStore.getState().sidebarProjectScopeKeys;
+    useUiStateStore.getState().setSidebarProjectScopeKeys(options.scopeKeys);
+    stack.defer(() => useUiStateStore.getState().setSidebarProjectScopeKeys(previousScopeKeys));
+
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
+    vi.mocked(useProjects).mockReturnValue([...options.projects]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([...options.threads]);
+    vi.mocked(useHandleNewThread).mockReset();
+    vi.mocked(useThreadRouteTarget).mockReset();
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          EnvironmentId.make("local"),
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(useNowMinute).mockReset();
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useHandleNewThread).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+    });
+
+    return (
+      <SidebarProvider className="!min-h-0 h-[560px] w-64">
+        <div className="dark flex h-[560px] w-64 flex-col overflow-hidden bg-sidebar text-sidebar-foreground">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>
+    );
+  }
+
+  it("hides the redundant empty state block for single and multi project scopes when K3 inbox is enabled and settled threads exist", async () => {
+    using stack = new DisposableStack();
+    const alpha = project("alpha");
+    const beta = project("beta");
+    const threads = [
+      makeThreadFixture({
+        environmentId: alpha.environmentId,
+        id: ThreadId.make("alpha-settled-1"),
+        projectId: alpha.id,
+        title: "Alpha settled thread",
+        settledOverride: "settled",
+        settledAt: "2026-01-01T00:40:00.000Z",
+      }),
+      makeThreadFixture({
+        environmentId: beta.environmentId,
+        id: ThreadId.make("beta-settled-1"),
+        projectId: beta.id,
+        title: "Beta settled thread",
+        settledOverride: "settled",
+        settledAt: "2026-01-01T00:35:00.000Z",
+      }),
+    ];
+
+    const ui = setupScopedSidebarHarness(stack, {
+      projects: [alpha, beta],
+      threads,
+      scopeKeys: ["local:/projects/alpha"],
+      k3InboxEnabled: true,
+    });
+
+    await using screen = await render(ui);
+
+    await expect.element(screen.getByTestId("k3-sidebar-scope-header")).toBeVisible();
+    await expect
+      .element(screen.getByTestId("k3-sidebar-scope-header-label"))
+      .toHaveTextContent("alpha");
+    await expect.element(screen.getByTestId("k3-sidebar-inbox-header")).toBeVisible();
+    await expect.element(screen.getByTestId("k3-sidebar-inbox-empty")).toBeVisible();
+    expect(screen.container.querySelector('[data-k3-shelf="settled"]')).not.toBeNull();
+    expect(screen.container.textContent).not.toContain("No active threads in alpha");
+    expect(screen.container.textContent).not.toContain("Show all projects");
+
+    await act(() => {
+      useUiStateStore
+        .getState()
+        .setSidebarProjectScopeKeys(["local:/projects/alpha", "local:/projects/beta"]);
+    });
+
+    await expect
+      .element(screen.getByTestId("k3-sidebar-scope-header-label"))
+      .toHaveTextContent("alpha, beta");
+    await expect.element(screen.getByTestId("k3-sidebar-inbox-header")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("No active threads in these projects");
+    expect(screen.container.textContent).not.toContain("Show all projects");
+  });
+
+  it("keeps the scoped empty state block when K3 inbox is enabled and the scoped project has zero threads including settled", async () => {
+    using stack = new DisposableStack();
+    const emptyProj = project("empty-proj");
+    const otherProj = project("other-proj");
+    const otherSettled = makeThreadFixture({
+      environmentId: otherProj.environmentId,
+      id: ThreadId.make("other-settled-1"),
+      projectId: otherProj.id,
+      title: "Other project settled thread",
+      settledOverride: "settled",
+      settledAt: "2026-01-01T00:40:00.000Z",
+    });
+
+    const ui = setupScopedSidebarHarness(stack, {
+      projects: [emptyProj, otherProj],
+      threads: [otherSettled],
+      scopeKeys: ["local:/projects/empty-proj"],
+      k3InboxEnabled: true,
+    });
+
+    await using screen = await render(ui);
+
+    await expect.element(screen.getByTestId("k3-sidebar-scope-header")).toBeVisible();
+    await expect.element(screen.getByText("No threads in empty-proj yet")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Show all projects" })).toBeVisible();
+    expect(screen.container.querySelector('[data-testid="k3-sidebar-inbox-header"]')).toBeNull();
+  });
+
+  it("keeps the scoped empty state block when K3 inbox is disabled and settled threads exist", async () => {
+    using stack = new DisposableStack();
+    const alpha = project("alpha");
+    const settled = makeThreadFixture({
+      environmentId: alpha.environmentId,
+      id: ThreadId.make("alpha-settled-disabled"),
+      projectId: alpha.id,
+      title: "Alpha settled thread",
+      settledOverride: "settled",
+      settledAt: "2026-01-01T00:40:00.000Z",
+    });
+
+    const ui = setupScopedSidebarHarness(stack, {
+      projects: [alpha],
+      threads: [settled],
+      scopeKeys: ["local:/projects/alpha"],
+      k3InboxEnabled: false,
+    });
+
+    await using screen = await render(ui);
+
+    await expect.element(screen.getByText("No active threads in alpha")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Show all projects" })).toBeVisible();
+    expect(screen.container.querySelector('[data-testid="k3-sidebar-inbox-header"]')).toBeNull();
+  });
+});

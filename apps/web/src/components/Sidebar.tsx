@@ -2487,13 +2487,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   };
   const hasProjectFolders = projectFolders !== null && projectFolders.length > 0;
+  const k3InboxShelvesEnabled = k3Inbox.enabled && projectFolders === null;
   // Subscribe to draft content only when an otherwise empty sidebar could toggle its empty state.
   const canShowEmptyState =
     !isSearchingThreads &&
     !hasProjectFolders &&
     pinnedThreads.length + activeThreads.length + workingThreads.length + snoozedThreads.length ===
       0 &&
-    (settledCount === 0 || scopedProjectGroups.length > 0);
+    (settledCount === 0 || (!k3InboxShelvesEnabled && scopedProjectGroups.length > 0));
   const showEmptyState = useComposerDraftStore(
     (store) =>
       canShowEmptyState &&
