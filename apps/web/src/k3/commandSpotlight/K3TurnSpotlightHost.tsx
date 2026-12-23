@@ -322,6 +322,7 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
     stepFromIndex(focusedIndex >= 0 ? focusedIndex : activeIndex, intent);
   });
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Holds a window keydown listener while a row is active, so j/k still work after focus leaves the list.
   useEffect(() => {
     if (!canHandleWindowNav) return;
     const view = listRef.current?.ownerDocument.defaultView ?? window;
