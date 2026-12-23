@@ -175,22 +175,24 @@ export function useThreadLinkPanelTrigger(input: {
           ) {
             return;
           }
+          // Until the family read says the link is a side thread, only a plain click is ours.
+          if (state.mode === "async" && (event.metaKey || event.ctrlKey)) return;
           event.preventDefault();
           triggerHandlers.onClick(event);
         },
         onMouseDown: (event) => {
           const state = inspectSyncEligibility();
-          if (state.mode !== "side-thread" && state.mode !== "async") return;
+          if (state.mode !== "side-thread") return;
           triggerHandlers.onMouseDown?.(event);
         },
         onAuxClick: (event) => {
           const state = inspectSyncEligibility();
-          if (state.mode !== "side-thread" && state.mode !== "async") return;
+          if (state.mode !== "side-thread") return;
           triggerHandlers.onAuxClick?.(event);
         },
         onKeyDown: (event) => {
           const state = inspectSyncEligibility();
-          if (state.mode !== "side-thread" && state.mode !== "async") return;
+          if (state.mode !== "side-thread") return;
           triggerHandlers.onKeyDown?.(event);
         },
         ...(knownKind !== null

@@ -150,12 +150,14 @@ export function applyThreadLinkOpenDecision(input: {
 }
 
 // Keyed by right-panel host so a newer click (sync or async) in the same panel cancels earlier unloaded lookups.
+// Generations come from one counter so a settled entry's deletion never lets a number repeat.
 const pendingHostClicks = new Map<string, number>();
+let lastClickGeneration = 0;
 
 export function invalidatePendingThreadLinkClicks(panelRef: ScopedThreadRef): void {
   const hostKey = scopedThreadKey(rightPanelHostRef(panelRef));
   if (!pendingHostClicks.has(hostKey)) return;
-  pendingHostClicks.set(hostKey, (pendingHostClicks.get(hostKey) ?? 0) + 1);
+  pendingHostClicks.set(hostKey, ++lastClickGeneration);
 }
 
 export async function openUnloadedThreadLink(input: {
@@ -170,7 +172,7 @@ export async function openUnloadedThreadLink(input: {
   const startHostRef = rightPanelHostRef(input.panelRef);
   const startHostKey = scopedThreadKey(startHostRef);
   const startPanelRevision = useRightPanelStore.getState().getUserActionRevision(startHostRef);
-  const generation = (pendingHostClicks.get(startHostKey) ?? 0) + 1;
+  const generation = ++lastClickGeneration;
   pendingHostClicks.set(startHostKey, generation);
 
   try {
