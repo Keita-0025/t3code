@@ -557,6 +557,47 @@ describe("K3 sidebar inbox browser behavior", () => {
       .toHaveTextContent("受信箱は空です");
   });
 
+  it("aligns the empty label with the inbox title inside the shelf", async () => {
+    using _env = setupEnvironment();
+    await using screen = await render(
+      <I18nProvider>
+        <div className="dark w-64 bg-sidebar p-2 text-sidebar-foreground">
+          <ul data-k3-sidebar-inbox-list="true">
+            <K3SidebarShelf
+              shelf="inbox"
+              expanded
+              hasBody
+              header={
+                <K3SidebarInboxHeader
+                  counts={{
+                    total: 0,
+                    approval: 0,
+                    decisionOnly: 0,
+                    decision: 0,
+                    unreadReport: 0,
+                    viewed: 0,
+                  }}
+                  expanded
+                  insideShelf
+                  onToggle={() => {}}
+                />
+              }
+            >
+              <K3SidebarInboxEmptyRow />
+            </K3SidebarShelf>
+          </ul>
+        </div>
+      </I18nProvider>,
+    );
+
+    const title = screen.getByText("受信箱", { exact: true }).element();
+    const emptyLabel = screen.getByText("受信箱は空です").element();
+    expect(emptyLabel.getBoundingClientRect().left).toBeCloseTo(
+      title.getBoundingClientRect().left,
+      0,
+    );
+  });
+
   it("updates viewed order on revisit, clears stale mark-unread suppression after visit sync, and holds direct-link/late-arrival unread reports", async () => {
     using _env = setupEnvironment();
     window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");

@@ -180,6 +180,11 @@
   background: transparent !important;
 }
 
+/* Start the label under the header title: 10px header padding + 14px chevron + 6px gap - 4px body padding */
+[data-k3-sidebar-inbox-list="true"] [data-k3-shelf] li[data-testid="k3-sidebar-inbox-empty"] {
+  padding: 0 10px 0 26px !important;
+}
+
 [data-k3-sidebar-inbox-list="true"]
   [data-k3-shelf]
   li[data-sidebar-section]:not([data-k3-inbox-dragging="true"]),
