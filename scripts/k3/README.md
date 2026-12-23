@@ -18,6 +18,7 @@
 | `sidebar-unified-shelves`         | Inbox / Working / Settled 統合シェルフ     | `k3/v0.1.16`                         | `sidebar-inbox`, `sidebar-inbox-default-collapsed`                            |
 | `strict-section-collapse`         | 折りたたみセクションの厳格非表示           | `k3/strict-section-collapse`         | `sidebar-inbox`, `sidebar-inbox-default-collapsed`, `sidebar-unified-shelves` |
 | `project-last-thread`             | 単一プロジェクト切替の前回チャット復帰     | `k3/project-last-thread`             | なし                                                                          |
+| `thread-link-panel`               | 子セッションリンクの右パネルタブ展開       | `k3/thread-link-panel`               | なし                                                                          |
 
 - 履歴が積み上がった既存ブランチ (`k3/command-detail-panel`, `k3/sidebar-inbox`, 後続の統合コミット群) は `baseSha..pinnedSha` の対象範囲だけを切り出し、さらに未選択機能の混入検査と分離適用（de-stack）を行うことで、不要機能の混入を防ぎます。
 - 既存ブランチや公式履歴の書き換えは一切行いません。検証はすべて OS 一時領域の分離ワークツリー (`git worktree add --detach`) で行い、終了時に自動削除します。
