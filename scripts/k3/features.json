@@ -403,6 +403,67 @@
         }
       ],
       "fixHint": "ブランチ k3/project-last-thread の apps/web/src/components/Sidebar.tsx および apps/web/src/k3/projectLastThread/"
+    },
+    {
+      "id": "thread-link-panel",
+      "name": "子セッションリンクの右パネルタブ展開 (Thread Link Panel)",
+      "enabled": true,
+      "branch": "k3/thread-link-panel",
+      "originUpstreamSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "pinnedSha": "ed44eccd4655da10aeb557ac13bb5cdb2e4f19fc",
+      "dependsOn": [],
+      "allowedPaths": [
+        "apps/web/src/components/ThreadContextChip.tsx",
+        "apps/web/src/components/chat/MarkdownThreadLink.tsx",
+        "apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx",
+        "apps/web/src/components/chat/UserMessageContextChips.tsx",
+        "apps/web/src/k3/threadLinkPanel/**"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": ["apps/web/src/k3/threadLinkPanel/", "k3/threadLinkPanel"],
+      "tests": [
+        {
+          "name": "thread-link-panel-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/threadLinkPanel/__tests__/resolveThreadLinkOpen.test.ts"
+          ],
+          "requiresBrowser": false
+        },
+        {
+          "name": "thread-link-panel-markdown-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/components/chat/MarkdownThreadLink.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        },
+        {
+          "name": "thread-link-panel-integration-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/threadLinkPanel/__tests__/K3ThreadLinkPanel.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "ブランチ k3/thread-link-panel の ThreadContextChip.tsx、MarkdownThreadLink.tsx、UserMessageContextChips.tsx および apps/web/src/k3/threadLinkPanel/"
     }
   ]
 }
