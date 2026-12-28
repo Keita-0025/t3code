@@ -1,0 +1,1895 @@
+diff --git a/apps/web/src/components/ThreadContextChip.tsx b/apps/web/src/components/ThreadContextChip.tsx
+index 4c7cb496..4f13819c 100644
+--- a/apps/web/src/components/ThreadContextChip.tsx
++++ b/apps/web/src/components/ThreadContextChip.tsx
+@@ -4,17 +4,16 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+ import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+ import type { ThreadContextRecord } from "@t3tools/contracts/composerContext";
+-import { Link, useNavigate } from "@tanstack/react-router";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { Link } from "@tanstack/react-router";
+ import { MessagesSquareIcon } from "lucide-react";
+ import { useGT } from "gt-react";
+ 
+ import { useClientSettings } from "~/hooks/useSettings";
++import { useThreadLinkPanelTrigger } from "~/k3/threadLinkPanel";
+ import { useProjectIconFallbacks } from "~/state/projects";
+-import { useOwnerWindow } from "~/lib/ownerWindow";
+-import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
+ import { textDirection } from "~/textDirection";
+-import { buildThreadRouteParams } from "~/threadRoutes";
+-import { readThreadShell, useProject } from "~/state/entities";
++import { useProject } from "~/state/entities";
+ import { orchestrationEnvironment } from "~/state/orchestration";
+ import { useEnvironmentQuery } from "~/state/query";
+ import { environmentThreadShells } from "~/state/threads";
+@@ -32,6 +31,7 @@ const selectShellProjectId = (shell: EnvironmentThreadShell | null) =>
+ export function ThreadContextChip(props: {
+   record: Pick<ThreadContextRecord, "environmentId" | "threadId" | "title">;
+   projectId?: ProjectId | null;
++  panelRef?: ScopedThreadRef | null;
+   copyMarkdown?: string;
+   unreadable?: boolean;
+ }) {
+@@ -55,8 +55,10 @@ export function ThreadContextChip(props: {
+   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
+   const iconFallbacks = useProjectIconFallbacks(project, groupingSettings);
+   const title = shellTitle || metadata?.title.trim() || props.record.title;
+-  const navigate = useNavigate();
+-  const view = useOwnerWindow();
++  const linkHandlers = useThreadLinkPanelTrigger({
++    targetRef: threadRef,
++    panelRef: props.panelRef ?? null,
++  });
+   return (
+     <Tooltip>
+       <TooltipTrigger
+@@ -68,19 +70,7 @@ export function ThreadContextChip(props: {
+               <Link
+                 to="/$environmentId/$threadId"
+                 params={{ environmentId, threadId }}
+-                onClick={(event) => {
+-                  const shell = readThreadShell(threadRef);
+-                  if (shell?.lineage.sideChat !== true || event.button !== 0) return;
+-                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+-                  // A side chat opens as a tab beside its parent, not as its own page.
+-                  event.preventDefault();
+-                  void navigate({
+-                    to: "/$environmentId/$threadId",
+-                    params: buildThreadRouteParams(
+-                      resolveThreadOpenRoute(threadRef, shell, view !== window),
+-                    ),
+-                  });
+-                }}
++                {...linkHandlers}
+                 draggable={false}
+               />
+             }
+diff --git a/apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx b/apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx
+index ddfa7cd4..72e03480 100644
+--- a/apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx
++++ b/apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx
+@@ -1,21 +1,34 @@
+ import { RegistryContext } from "@effect/atom-react";
+ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2ThreadFamily } from "@t3tools/contracts/orchestrationV2";
+ import * as Cause from "effect/Cause";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+ import * as Atom from "effect/reactivity/Atom";
+ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+ import { Profiler } from "react";
+ import { expect, it, vi } from "vite-plus/test";
++import { userEvent } from "vite-plus/test/browser";
+ 
+ import { act, render } from "../../../test/render";
++import {
++  __resetClientSettingsPersistenceForTests,
++  __setClientSettingsForTests,
++  getClientSettings,
++} from "../../hooks/useSettings";
++import { openUnloadedThreadLink } from "../../k3/threadLinkPanel/resolveThreadLinkOpen";
+ import { isMacPlatform } from "../../lib/utils";
+ import { linkedThreadSurface } from "../../linkedThreadSurface";
+-import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
++import {
++  hostRightPanel,
++  selectThreadRightPanelState,
++  useRightPanelStore,
++} from "../../rightPanelStore";
+ import { MarkdownThreadLink } from "./MarkdownThreadLink";
+ 
+ const HERE = scopeThreadRef(EnvironmentId.make("environment"), ThreadId.make("here"));
+-const panel = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, HERE);
++const panel = (ref = HERE) =>
++  selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
+ 
+ type TestCatalogEntry = { readonly target: { readonly label: string } };
+ type TestCatalogState = {
+@@ -39,41 +52,72 @@ const state = vi.hoisted(() => ({
+   reply: null as unknown,
+   remote: null as unknown,
+   cached: null as unknown,
++  shells: new Map<string, unknown>(),
++  families: new Map<
++    string,
++    Atom.Atom<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily, unknown>>
++  >(),
++  familyAtomCalls: [] as Array<string>,
+   linkedLinksAtom: null as Atom.Writable<
+     AsyncResult.AsyncResult<{ readonly links: ReadonlyArray<TestPeerLink> }, never>
+   > | null,
+   catalogAtom: null as Atom.Writable<TestCatalogState> | null,
+   phasesAtom: null as Atom.Writable<ReadonlyMap<EnvironmentId, TestConnectionPhase>> | null,
+ }));
+-vi.mock(import("../../state/threads"), async () => {
+-  const { Atom: EffectAtom } = await import("effect/reactivity");
+-  const byEnvironment = new Map<string, Atom.Atom<unknown>>();
++vi.mock(import("../../state/threads"), async (importOriginal) => {
++  const [{ Atom: EffectAtom, AsyncResult: EffectAsyncResult }, actual] = await Promise.all([
++    import("effect/reactivity"),
++    importOriginal(),
++  ]);
++  const byThread = new Map<string, Atom.Atom<unknown>>();
+   return {
++    ...actual,
+     environmentThreadShells: {
+-      quietThreadShellAtom: (ref: { environmentId: string }) => {
+-        let atom = byEnvironment.get(ref.environmentId);
++      ...actual.environmentThreadShells,
++      quietThreadShellAtom: (ref: { environmentId: string; threadId: string }) => {
++        const key = `${ref.environmentId}:${ref.threadId}`;
++        let atom = byThread.get(key);
+         if (atom === undefined) {
+-          atom = EffectAtom.make(() =>
+-            ref.environmentId === "remote"
++          atom = EffectAtom.make(() => {
++            if (state.shells.has(key)) return state.shells.get(key) ?? null;
++            return ref.environmentId === "remote"
+               ? state.remote
+               : ref.environmentId === "saved-vm"
+                 ? state.cached
+-                : null,
+-          );
+-          byEnvironment.set(ref.environmentId, atom);
++                : null;
++          });
++          byThread.set(key, atom);
+         }
+         return atom;
+       },
+     } as never,
++    threadFamilies: {
++      ...actual.threadFamilies,
++      familyAtom: ((environmentId: EnvironmentId, threadId: ThreadId) => {
++        const key = `${environmentId}:${threadId}`;
++        state.familyAtomCalls.push(key);
++        return (
++          state.families.get(key) ??
++          EffectAtom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily, unknown>>(
++            EffectAsyncResult.success({ snapshotSequence: 1, threads: [] }),
++          )
++        );
++      }) as never,
++      refresh: () => undefined,
++    },
+   };
+ });
+ vi.mock(import("../../state/entities"), () => ({
+-  readThreadShell: ((ref: { environmentId: string } | null) =>
+-    ref?.environmentId === "remote"
++  readThreadShell: ((ref: { environmentId: string; threadId: string } | null) => {
++    if (ref === null) return null;
++    const key = `${ref.environmentId}:${ref.threadId}`;
++    if (state.shells.has(key)) return state.shells.get(key) ?? null;
++    return ref.environmentId === "remote"
+       ? state.remote
+-      : ref?.environmentId === "saved-vm"
++      : ref.environmentId === "saved-vm"
+         ? state.cached
+-        : null) as never,
++        : null;
++  }) as never,
+   // oxlint-disable-next-line typescript/no-useless-default-assignment -- mirrors the real useThreadRefs(enabled = true), which callers may call with no argument
+   useThreadRefs: (enabled = true) =>
+     enabled
+@@ -165,12 +209,74 @@ vi.mock(import("../../state/orchestration"), () => ({
+   orchestrationEnvironment: { threadLinkMetadata: () => state.reply } as never,
+ }));
+ 
++function makeThreadShell(input: {
++  environmentId?: string;
++  id: string;
++  title: string;
++  parentThreadId?: string | null;
++  rootThreadId?: string;
++  relationshipToParent?: "subagent" | null;
++  sideChat?: boolean;
++}) {
++  const environmentId = EnvironmentId.make(input.environmentId ?? "environment");
++  const id = ThreadId.make(input.id);
++  const parentThreadId = input.parentThreadId ? ThreadId.make(input.parentThreadId) : null;
++  return {
++    environmentId,
++    id,
++    title: input.title,
++    projectId: ProjectId.make("essay-project"),
++    lineage: {
++      rootThreadId: ThreadId.make(input.rootThreadId ?? parentThreadId ?? input.id),
++      parentThreadId,
++      relationshipToParent: input.relationshipToParent ?? null,
++      ...(input.sideChat ? { sideChat: true } : {}),
++    },
++  };
++}
++
++const NATIVE_ONLY_GESTURES = [
++  ["click", { button: 0, metaKey: true }],
++  ["click", { button: 0, ctrlKey: true }],
++  ["mousedown", { button: 1 }],
++  ["auxclick", { button: 1 }],
++  ["keydown", { key: "Enter", metaKey: true }],
++  ["keydown", { key: "Enter", ctrlKey: true }],
++] as const;
++const NATIVE_ONLY_GESTURES_UNPREVENTED = NATIVE_ONLY_GESTURES.map(([type, init]) => ({
++  type,
++  init,
++  defaultPrevented: false,
++}));
++
++// Reads defaultPrevented after React's root listener, then cancels so the browser stays on this page.
++function dispatchNativeOnlyGestures(element: Element) {
++  return NATIVE_ONLY_GESTURES.map(([type, init]) => {
++    let defaultPrevented: boolean | null = null;
++    const observe = (event: Event) => {
++      defaultPrevented = event.defaultPrevented;
++      event.preventDefault();
++    };
++    document.addEventListener(type, observe, { once: true });
++    const options = { ...init, bubbles: true, cancelable: true };
++    element.dispatchEvent(
++      type === "keydown" ? new KeyboardEvent(type, options) : new MouseEvent(type, options),
++    );
++    document.removeEventListener(type, observe);
++    return { type, init, defaultPrevented };
++  });
++}
++
+ function setup() {
++  __resetClientSettingsPersistenceForTests();
+   const reply = Atom.make<
+     AsyncResult.AsyncResult<Record<string, { title: string; projectId: ProjectId | null }>, string>
+   >(AsyncResult.initial());
+   const registry = AtomRegistry.make();
+   state.reply = reply;
++  state.shells = new Map();
++  state.families = new Map();
++  state.familyAtomCalls = [];
+   state.cached = null;
+   registry.set(state.linkedLinksAtom!, AsyncResult.success({ links: [] }));
+   registry.set(state.catalogAtom!, {
+@@ -427,3 +533,464 @@ it("becomes unreachable when its target environment is removed", async () => {
+     .element(screen.getByText("Thread on another machine", { exact: true }))
+     .toBeVisible();
+ });
++
++it("opens running subagent links as right-panel tabs without changing main route and honors modifiers and settings", async () => {
++  const { registry } = setup();
++  using _registry = { [Symbol.dispose]: () => registry.dispose() };
++  const environmentId = EnvironmentId.make("environment");
++  const child1 = ThreadId.make("sub-running-1");
++  const child2 = ThreadId.make("sub-running-2");
++  state.shells.set("environment:here", makeThreadShell({ id: "here", title: "Parent thread" }));
++  state.shells.set(
++    `environment:${child1}`,
++    makeThreadShell({
++      id: child1,
++      title: "Running Child 1",
++      parentThreadId: "here",
++      relationshipToParent: "subagent",
++    }),
++  );
++  state.shells.set(
++    `environment:${child2}`,
++    makeThreadShell({
++      id: child2,
++      title: "Running Child 2",
++      parentThreadId: "here",
++      relationshipToParent: "subagent",
++    }),
++  );
++
++  await using screen = await render(
++    <RegistryContext value={registry}>
++      <div>
++        <MarkdownThreadLink
++          environmentId={environmentId}
++          threadRef={HERE}
++          link={{ environmentId, threadId: child1 }}
++          label={null}
++        />
++        <MarkdownThreadLink
++          environmentId={environmentId}
++          threadRef={HERE}
++          link={{ environmentId, threadId: child2 }}
++          label={null}
++        />
++      </div>
++    </RegistryContext>,
++    { router: "/environment/here" },
++  );
++
++  const link1 = screen.getByRole("link", { name: "Thread, Running Child 1" });
++  const link2 = screen.getByRole("link", { name: "Thread, Running Child 2" });
++
++  await link1.click();
++  expect(panel()).toMatchObject({
++    isOpen: true,
++    activeSurfaceId: `thread:${child1}`,
++    surfaces: [{ id: `thread:${child1}`, kind: "thread", threadId: child1 }],
++  });
++  expect(screen.router?.state.location.pathname).toBe("/environment/here");
++
++  // Clicking a second subagent appends another tab instead of replacing the first.
++  await link2.click();
++  expect(panel().activeSurfaceId).toBe(`thread:${child2}`);
++  expect(panel().surfaces.map((surface) => surface.id)).toEqual([
++    `thread:${child1}`,
++    `thread:${child2}`,
++  ]);
++  expect(screen.router?.state.location.pathname).toBe("/environment/here");
++
++  // Clicking the first subagent again activates its existing tab without duplicating it.
++  await link1.click();
++  expect(panel().activeSurfaceId).toBe(`thread:${child1}`);
++  expect(panel().surfaces.map((surface) => surface.id)).toEqual([
++    `thread:${child1}`,
++    `thread:${child2}`,
++  ]);
++
++  // Enter opens in the panel; middle-click opens on the opposite side (main view).
++  const link2El = link2.element() as HTMLElement;
++  link2El.focus();
++  await userEvent.keyboard("{Enter}");
++  expect(panel().activeSurfaceId).toBe(`thread:${child2}`);
++  expect(screen.router?.state.location.pathname).toBe("/environment/here");
++
++  await link1.click({ button: "middle" });
++  await vi.waitFor(() =>
++    expect(screen.router?.state.location.pathname).toBe(`/environment/${child1}`),
++  );
++
++  // When sideThreadOpenTarget is "main", plain click goes to main and modifier opens the panel.
++  await screen.router?.navigate({
++    to: "/$environmentId/$threadId",
++    params: { environmentId, threadId: ThreadId.make("here") },
++  });
++  useRightPanelStore.setState({ byThreadKey: {} });
++  __setClientSettingsForTests({ ...getClientSettings(), sideThreadOpenTarget: "main" });
++
++  await link1.click({ modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control"] });
++  expect(panel().activeSurfaceId).toBe(`thread:${child1}`);
++  expect(screen.router?.state.location.pathname).toBe("/environment/here");
++
++  await link2.click();
++  await vi.waitFor(() =>
++    expect(screen.router?.state.location.pathname).toBe(`/environment/${child2}`),
++  );
++  expect(state.familyAtomCalls).toEqual([]);
++});
++
++it("resolves completed subagents omitted from shell via family read on click only", async () => {
++  const { reply, registry } = setup();
++  using _registry = { [Symbol.dispose]: () => registry.dispose() };
++  const environmentId = EnvironmentId.make("environment");
++  const child1 = ThreadId.make("sub-done-1");
++  const child2 = ThreadId.make("sub-done-2");
++  state.shells.set("environment:here", makeThreadShell({ id: "here", title: "Parent thread" }));
++  const completed1 = makeThreadShell({
++    id: child1,
++    title: "Completed Child 1",
++    parentThreadId: "here",
++    relationshipToParent: "subagent",
++  });
++  const completed2 = makeThreadShell({
++    id: child2,
++    title: "Completed Child 2",
++    parentThreadId: "here",
++    relationshipToParent: "subagent",
++  });
++  const familyAtom = Atom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily, unknown>>(
++    AsyncResult.success({
++      snapshotSequence: 2,
++      threads: [completed1 as never, completed2 as never],
++    }),
++  );
++  state.families.set(`environment:${child1}`, familyAtom);
++  state.families.set(`environment:${child2}`, familyAtom);
++  registry.set(
++    reply,
++    AsyncResult.success({
++      [child1]: { title: "Completed Child 1", projectId: ProjectId.make("essay-project") },
++      [child2]: { title: "Completed Child 2", projectId: ProjectId.make("essay-project") },
++    }),
++  );
++
++  await using screen = await render(
++    <RegistryContext value={registry}>
++      <div>
++        <MarkdownThreadLink
++          environmentId={environmentId}
++          threadRef={HERE}
++          link={{ environmentId, threadId: child1 }}
++          label={null}
++        />
++        <MarkdownThreadLink
++          environmentId={environmentId}
++          threadRef={HERE}
++          link={{ environmentId, threadId: child2 }}
++          label={null}
++        />
++      </div>
++    </RegistryContext>,
++    { router: "/environment/here" },
++  );
++
++  const link1 = screen.getByRole("link", { name: "Thread, Completed Child 1" });
++  const link2 = screen.getByRole("link", { name: "Thread, Completed Child 2" });
++  await expect.element(link1).toBeVisible();
++  await expect.element(link2).toBeVisible();
++  // Rendering links must not eagerly read thread families.
++  expect(state.familyAtomCalls).toEqual([]);
++
++  await link1.click();
++  await vi.waitFor(() => expect(panel().activeSurfaceId).toBe(`thread:${child1}`));
++  expect(screen.router?.state.location.pathname).toBe("/environment/here");
++
++  await link2.click();
++  await vi.waitFor(() => expect(panel().activeSurfaceId).toBe(`thread:${child2}`));
++  expect(panel().surfaces.map((surface) => surface.id)).toEqual([
++    `thread:${child1}`,
++    `thread:${child2}`,
++  ]);
++
++  await link1.click();
++  await vi.waitFor(() => expect(panel().activeSurfaceId).toBe(`thread:${child1}`));
++  expect(panel().surfaces).toHaveLength(2);
++
++  // Until the family read says what it is, a modified or middle click stays the browser's.
++  const callsBefore = state.familyAtomCalls.length;
++  expect(dispatchNativeOnlyGestures(link2.element())).toEqual(NATIVE_ONLY_GESTURES_UNPREVENTED);
++  expect(state.familyAtomCalls).toHaveLength(callsBefore);
++  expect(screen.router?.state.location.pathname).toBe("/environment/here");
++  expect(panel().activeSurfaceId).toBe(`thread:${child1}`);
++  expect(panel().surfaces).toHaveLength(2);
++});
++
++it("keeps a superseded unloaded click dead after a later click has settled", async () => {
++  const { registry } = setup();
++  using _registry = { [Symbol.dispose]: () => registry.dispose() };
++  const environmentId = EnvironmentId.make("environment");
++  const staleId = ThreadId.make("sub-stale");
++  const settledId = ThreadId.make("normal-settled");
++  const latestId = ThreadId.make("sub-latest");
++  state.shells.set("environment:here", makeThreadShell({ id: "here", title: "Parent thread" }));
++  const pendingFamily = (threadId: ThreadId) => {
++    const atom = Atom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily, unknown>>(
++      AsyncResult.initial(),
++    );
++    state.families.set(`environment:${threadId}`, atom);
++    return atom;
++  };
++  const childFamily = (threadId: ThreadId) =>
++    AsyncResult.success({
++      snapshotSequence: 2,
++      threads: [
++        makeThreadShell({
++          id: threadId,
++          title: threadId,
++          parentThreadId: "here",
++          relationshipToParent: "subagent",
++        }) as never,
++      ],
++    });
++  const staleFamily = pendingFamily(staleId);
++  const latestFamily = pendingFamily(latestId);
++  state.families.set(
++    `environment:${settledId}`,
++    Atom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily, unknown>>(
++      AsyncResult.success({
++        snapshotSequence: 2,
++        threads: [makeThreadShell({ id: settledId, title: "Settled" }) as never],
++      }),
++    ),
++  );
++  const navigated: Array<ThreadId> = [];
++  const click = (threadId: ThreadId) =>
++    openUnloadedThreadLink({
++      registry,
++      targetRef: scopeThreadRef(environmentId, threadId),
++      panelRef: HERE,
++      intent: "primary",
++      fromPopout: false,
++      isLocationUnchanged: () => true,
++      navigateToThread: (ref) => navigated.push(ref.threadId),
++    });
++
++  const staleClick = click(staleId);
++  await click(settledId);
++  expect(navigated).toEqual([settledId]);
++  const latestClick = click(latestId);
++
++  registry.set(staleFamily, childFamily(staleId));
++  await staleClick;
++  expect(panel().isOpen).toBe(false);
++  expect(navigated).toEqual([settledId]);
++
++  registry.set(latestFamily, childFamily(latestId));
++  await latestClick;
++  expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: `thread:${latestId}` });
++});
++
++it("opens normal threads and failed family reads in the main view", async () => {
++  const { reply, registry } = setup();
++  using _registry = { [Symbol.dispose]: () => registry.dispose() };
++  const environmentId = EnvironmentId.make("environment");
++  const normalId = ThreadId.make("normal-older");
++  const failedId = ThreadId.make("family-failed");
++  state.shells.set("environment:here", makeThreadShell({ id: "here", title: "Parent thread" }));
++  state.families.set(
++    `environment:${normalId}`,
++    Atom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily, unknown>>(
++      AsyncResult.success({
++        snapshotSequence: 3,
++        threads: [makeThreadShell({ id: normalId, title: "Normal Older" }) as never],
++      }),
++    ),
++  );
++  state.families.set(
++    `environment:${failedId}`,
++    Atom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily, unknown>>(
++      AsyncResult.failure<OrchestrationV2ThreadFamily, string>(Cause.fail("rpc error")),
++    ),
++  );
++  registry.set(
++    reply,
++    AsyncResult.success({
++      [normalId]: { title: "Normal Older", projectId: ProjectId.make("essay-project") },
++      [failedId]: { title: "Unknown Child", projectId: ProjectId.make("essay-project") },
++    }),
++  );
++
++  await using screen = await render(
++    <RegistryContext value={registry}>
++      <div>
++        <MarkdownThreadLink
++          environmentId={environmentId}
++          threadRef={HERE}
++          link={{ environmentId, threadId: normalId }}
++          label={null}
++        />
++        <MarkdownThreadLink
++          environmentId={environmentId}
++          threadRef={HERE}
++          link={{ environmentId, threadId: failedId }}
++          label={null}
++        />
++      </div>
++    </RegistryContext>,
++    { router: "/environment/here" },
++  );
++
++  const normalLink = screen.getByRole("link", { name: "Thread, Normal Older" });
++  await expect.element(normalLink).toBeVisible();
++  expect(dispatchNativeOnlyGestures(normalLink.element())).toEqual(
++    NATIVE_ONLY_GESTURES_UNPREVENTED,
++  );
++  expect(state.familyAtomCalls).toEqual([]);
++  expect(screen.router?.state.location.pathname).toBe("/environment/here");
++  expect(panel().isOpen).toBe(false);
++
++  await normalLink.click();
++  await vi.waitFor(() =>
++    expect(screen.router?.state.location.pathname).toBe(`/environment/${normalId}`),
++  );
++  expect(panel().isOpen).toBe(false);
++
++  await screen.getByRole("link", { name: "Thread, Unknown Child" }).click();
++  await vi.waitFor(() =>
++    expect(screen.router?.state.location.pathname).toBe(`/environment/${failedId}`),
++  );
++  expect(panel().isOpen).toBe(false);
++});
++
++it("routes subagent links inside a hosted child pane to the parent panel and keeps own-parent, side-chat, and cross-env links intact", async () => {
++  const { registry } = setup();
++  using _registry = { [Symbol.dispose]: () => registry.dispose() };
++  const environmentId = EnvironmentId.make("environment");
++  const child1 = scopeThreadRef(environmentId, ThreadId.make("hosted-child-1"));
++  const child2 = ThreadId.make("hosted-child-2");
++  const grandParent = ThreadId.make("grand-parent");
++  const midParent = ThreadId.make("mid-parent");
++  const leafChild = scopeThreadRef(environmentId, ThreadId.make("leaf-child"));
++  const sideChat = ThreadId.make("side-chat-1");
++  const remoteEnv = EnvironmentId.make("remote");
++  const remoteSub = ThreadId.make("remote-sub");
++
++  state.shells.set("environment:here", makeThreadShell({ id: "here", title: "Parent" }));
++  state.shells.set(
++    `environment:${child1.threadId}`,
++    makeThreadShell({
++      id: child1.threadId,
++      title: "Hosted Child 1",
++      parentThreadId: "here",
++      relationshipToParent: "subagent",
++    }),
++  );
++  state.shells.set(
++    `environment:${child2}`,
++    makeThreadShell({
++      id: child2,
++      title: "Hosted Child 2",
++      parentThreadId: "here",
++      relationshipToParent: "subagent",
++    }),
++  );
++  state.shells.set(
++    `environment:${midParent}`,
++    makeThreadShell({
++      id: midParent,
++      title: "Mid Parent",
++      parentThreadId: grandParent,
++      rootThreadId: grandParent,
++      relationshipToParent: "subagent",
++    }),
++  );
++  state.shells.set(
++    `environment:${leafChild.threadId}`,
++    makeThreadShell({
++      id: leafChild.threadId,
++      title: "Leaf Child",
++      parentThreadId: midParent,
++      rootThreadId: grandParent,
++      relationshipToParent: "subagent",
++    }),
++  );
++  state.shells.set(
++    `environment:${sideChat}`,
++    makeThreadShell({
++      id: sideChat,
++      title: "Side Chat 1",
++      parentThreadId: "here",
++      sideChat: true,
++    }),
++  );
++  state.shells.set(
++    `remote:${remoteSub}`,
++    makeThreadShell({
++      environmentId: "remote",
++      id: remoteSub,
++      title: "Remote Subagent",
++      parentThreadId: "remote-parent",
++      relationshipToParent: "subagent",
++    }),
++  );
++
++  const unhost = hostRightPanel(child1, HERE);
++  using _unhost = { [Symbol.dispose]: unhost };
++
++  await using screen = await render(
++    <RegistryContext value={registry}>
++      <div>
++        <MarkdownThreadLink
++          environmentId={environmentId}
++          threadRef={child1}
++          link={{ environmentId, threadId: child2 }}
++          label={null}
++        />
++        <MarkdownThreadLink
++          environmentId={environmentId}
++          threadRef={HERE}
++          link={{ environmentId, threadId: sideChat }}
++          label={null}
++        />
++        <MarkdownThreadLink
++          environmentId={environmentId}
++          threadRef={leafChild}
++          link={{ environmentId, threadId: midParent }}
++          label={null}
++        />
++        <MarkdownThreadLink
++          environmentId={environmentId}
++          threadRef={HERE}
++          link={{ environmentId: remoteEnv, threadId: remoteSub }}
++          label={null}
++        />
++      </div>
++    </RegistryContext>,
++    { router: "/environment/here" },
++  );
++
++  // Link inside hosted right-panel child opens in parent's right panel.
++  await screen.getByRole("link", { name: "Thread, Hosted Child 2" }).click();
++  expect(panel(HERE).activeSurfaceId).toBe(`thread:${child2}`);
++  expect(screen.router?.state.location.pathname).toBe("/environment/here");
++
++  // Side chat link inside parent opens in parent's right panel without switching main route.
++  await screen.getByRole("link", { name: "Thread, Side Chat 1" }).click();
++  expect(panel(HERE).surfaces.map((surface) => surface.id)).toEqual([
++    `thread:${child2}`,
++    `thread:${sideChat}`,
++  ]);
++  expect(screen.router?.state.location.pathname).toBe("/environment/here");
++
++  // Link to displayed thread's own parent navigates to main view even if parent is a subagent.
++  await screen.getByRole("link", { name: "Thread, Mid Parent" }).click();
++  await vi.waitFor(() =>
++    expect(screen.router?.state.location.pathname).toBe(`/environment/${midParent}`),
++  );
++
++  // Cross-environment subagent link navigates to main view.
++  await screen.getByRole("link", { name: "Thread, Remote Subagent" }).click();
++  await vi.waitFor(() =>
++    expect(screen.router?.state.location.pathname).toBe(`/remote/${remoteSub}`),
++  );
++});
+diff --git a/apps/web/src/components/chat/MarkdownThreadLink.tsx b/apps/web/src/components/chat/MarkdownThreadLink.tsx
+index 7b6e44bb..4858eb44 100644
+--- a/apps/web/src/components/chat/MarkdownThreadLink.tsx
++++ b/apps/web/src/components/chat/MarkdownThreadLink.tsx
+@@ -160,6 +160,7 @@ export function MarkdownThreadLink(props: {
+     <ThreadContextChip
+       record={{ ...ref, title }}
+       projectId={resolved?.metadata.projectId ?? null}
++      panelRef={panelRef}
+       copyMarkdown={formatHostedThreadLink(ref, title, configuredHostedAppUrl())}
+     />
+   );
+diff --git a/apps/web/src/components/chat/UserMessageContextChips.tsx b/apps/web/src/components/chat/UserMessageContextChips.tsx
+index d8162d78..a7ba60c6 100644
+--- a/apps/web/src/components/chat/UserMessageContextChips.tsx
++++ b/apps/web/src/components/chat/UserMessageContextChips.tsx
+@@ -223,6 +223,20 @@ function UserMessagePullRequestContextChip(props: {
+   );
+ }
+ 
++function UserMessageThreadContextChip(props: {
++  record: Extract<KnownComposerContextRecord, { kind: "thread" }>;
++  copyMarkdown: string;
++}) {
++  const timelineRow = use(TimelineRowCtx);
++  return (
++    <ThreadContextChip
++      record={props.record}
++      panelRef={timelineRow?.threadRef ?? null}
++      copyMarkdown={props.copyMarkdown}
++    />
++  );
++}
++
+ function UserMessagePreviewAnnotationDetails(props: {
+   record: Extract<KnownComposerContextRecord, { kind: "preview-annotation" }>;
+   image: ChatImageAttachment | null;
+@@ -416,7 +430,7 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
+       canRender: (record) => record.kind === "thread",
+       render: (record, context) =>
+         record.kind === "thread" ? (
+-          <ThreadContextChip record={record} copyMarkdown={context.copyMarkdown} />
++          <UserMessageThreadContextChip record={record} copyMarkdown={context.copyMarkdown} />
+         ) : (
+           <UnavailableUserMessageContextChip {...context} />
+         ),
+diff --git a/apps/web/src/k3/threadLinkPanel/__tests__/K3ThreadLinkPanel.browser.test.tsx b/apps/web/src/k3/threadLinkPanel/__tests__/K3ThreadLinkPanel.browser.test.tsx
+new file mode 100644
+index 00000000..232ffa19
+--- /dev/null
++++ b/apps/web/src/k3/threadLinkPanel/__tests__/K3ThreadLinkPanel.browser.test.tsx
+@@ -0,0 +1,427 @@
++import { createMemoryHistory } from "@tanstack/react-router";
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { ThreadId } from "@t3tools/contracts/baseSchemas";
++import { ComposerContextId } from "@t3tools/contracts/composerContext";
++import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
++import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
++import { formatHostedThreadLink } from "@t3tools/shared/threadLinks";
++import type * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import * as Schema from "effect/Schema";
++import { expect, it, vi } from "vite-plus/test";
++import { page } from "vite-plus/test/browser";
++
++import { AppRoot } from "~/AppRoot";
++import "~/components/ChatView";
++import { TimelineRowCtx, type TimelineRowSharedState } from "~/components/chat/timelineRowContext";
++import { UserMessageContextReferenceChip } from "~/components/chat/UserMessageContextChips";
++import {
++  __resetClientSettingsPersistenceForTests,
++  __setClientSettingsForTests,
++} from "~/hooks/useSettings";
++import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
++import { getRouter } from "~/router";
++import { readThreadShell } from "~/state/entities";
++import {
++  ENVIRONMENT_ID,
++  PROJECT_ID,
++  answerRpc,
++  installFakeEnvironment,
++  threadWithHistory,
++  type FakeDriver,
++  type FakeThread,
++} from "../../../../test/fakeEnvironment";
++import { render } from "../../../../test/render";
++
++// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- installs fakeEnvironment's ConnectionDriver transport for real shellThreadFamilies RPC coverage
++vi.mock(
++  "../../../../../../packages/client-runtime/src/connection/driver.ts",
++  async (importOriginal) => {
++    const [actual, { fakeDriver }, Layer] = await Promise.all([
++      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
++      import("../../../../test/fakeEnvironment"),
++      import("effect/Layer"),
++    ]);
++    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
++  },
++);
++
++function withAssistantMarkdown(thread: FakeThread, title: string, markdown: string): FakeThread {
++  return {
++    ...thread,
++    title,
++    items: thread.items.map((item) =>
++      item.type === "assistant_message" ? { ...item, text: markdown } : item,
++    ),
++  };
++}
++
++function resetTestSettings(): Disposable {
++  __setClientSettingsForTests({
++    ...DEFAULT_CLIENT_SETTINGS,
++    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
++    sideThreadOpenTarget: "panel",
++  });
++  return {
++    [Symbol.dispose]: () => {
++      __resetClientSettingsPersistenceForTests();
++    },
++  };
++}
++
++it("opens running and shell-omitted completed subagent markdown links as right-panel tabs via real threadFamilies RPC", async () => {
++  const parentId = ThreadId.make("parent-main");
++  const runningSubId = ThreadId.make("sub-live");
++  const completedSub1Id = ThreadId.make("sub-completed-1");
++  const completedSub2Id = ThreadId.make("sub-completed-2");
++  const normalId = ThreadId.make("normal-chat");
++
++  const parentRef = scopeThreadRef(ENVIRONMENT_ID, parentId);
++  const runningRef = scopeThreadRef(ENVIRONMENT_ID, runningSubId);
++  const completed1Ref = scopeThreadRef(ENVIRONMENT_ID, completedSub1Id);
++  const completed2Ref = scopeThreadRef(ENVIRONMENT_ID, completedSub2Id);
++  const normalRef = scopeThreadRef(ENVIRONMENT_ID, normalId);
++
++  const parentThread = withAssistantMarkdown(
++    threadWithHistory(parentId, 1),
++    "Main Feature Task",
++    [
++      "Child sessions:",
++      `- ${formatHostedThreadLink(completed1Ref, "Completed Worker 1")}`,
++      `- ${formatHostedThreadLink(runningRef, "Active Worker")}`,
++      `- ${formatHostedThreadLink(normalRef, "Unrelated Chat")}`,
++    ].join("\n"),
++  );
++
++  const runningSub: FakeThread = {
++    ...withAssistantMarkdown(
++      threadWithHistory(runningSubId, 1),
++      "Active Worker",
++      `Follow-up report: ${formatHostedThreadLink(completed2Ref, "Completed Worker 2")}`,
++    ),
++    providerSubagentOf: parentId,
++  };
++
++  const completedSub1: FakeThread = {
++    ...withAssistantMarkdown(
++      threadWithHistory(completedSub1Id, 1),
++      "Completed Worker 1",
++      "Completed Worker 1 summary body.",
++    ),
++    providerSubagentOf: parentId,
++    olderSettled: true,
++  };
++
++  const completedSub2: FakeThread = {
++    ...withAssistantMarkdown(
++      threadWithHistory(completedSub2Id, 1),
++      "Completed Worker 2",
++      "Completed Worker 2 summary body.",
++    ),
++    providerSubagentOf: parentId,
++    olderSettled: true,
++  };
++
++  const normalThread = withAssistantMarkdown(
++    threadWithHistory(normalId, 1),
++    "Unrelated Chat",
++    "Unrelated chat body.",
++  );
++
++  useRightPanelStore.setState({ byThreadKey: {} });
++  using _settings = resetTestSettings();
++  using _environment = installFakeEnvironment([
++    parentThread,
++    runningSub,
++    completedSub1,
++    completedSub2,
++    normalThread,
++  ]);
++  using _linkMetadata = answerRpc(
++    ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata,
++    (input: { readonly threadIds: ReadonlyArray<ThreadId> }) =>
++      Effect.succeed(
++        Object.fromEntries(
++          input.threadIds.flatMap((id) => {
++            if (id === completedSub1Id) {
++              return [[id, { title: "Completed Worker 1", projectId: PROJECT_ID }]];
++            }
++            if (id === completedSub2Id) {
++              return [[id, { title: "Completed Worker 2", projectId: PROJECT_ID }]];
++            }
++            return [];
++          }),
++        ),
++      ),
++  );
++
++  const previousViewport = { width: window.innerWidth, height: window.innerHeight };
++  await using _viewport = {
++    [Symbol.asyncDispose]: () => page.viewport(previousViewport.width, previousViewport.height),
++  };
++  await page.viewport(1400, 900);
++
++  const router = getRouter(
++    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${parentId}`] }),
++  );
++  await router.load();
++  await using _app = await render(<AppRoot router={router} />, {
++    // AppRoot brings its own router.
++    router: false,
++  });
++
++  const completedLink1 = page.getByRole("link", { name: "Thread, Completed Worker 1" });
++  const runningLink = page.getByRole("link", { name: "Thread, Active Worker" });
++  const normalLink = page.getByRole("link", { name: "Thread, Unrelated Chat" });
++
++  await expect.element(completedLink1).toBeVisible();
++  await expect.element(runningLink).toBeVisible();
++  await expect.element(normalLink).toBeVisible();
++
++  // Confirm shellThreadFamilies omitted the completed subagent from the live shell before click.
++  expect(readThreadShell(completed1Ref)).toBeNull();
++  expect(readThreadShell(runningRef)).not.toBeNull();
++
++  // 1. Click completed subagent omitted from shell -> resolves via real getThreadFamily RPC and opens right panel tab.
++  await completedLink1.click();
++  await vi.waitFor(() => {
++    const panelState = selectThreadRightPanelState(
++      useRightPanelStore.getState().byThreadKey,
++      parentRef,
++    );
++    expect(panelState.isOpen).toBe(true);
++    expect(panelState.activeSurfaceId).toBe(`thread:${completedSub1Id}`);
++    expect(panelState.surfaces.map((surface) => surface.id)).toEqual([`thread:${completedSub1Id}`]);
++  });
++  expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${parentId}`);
++  await expect.element(page.getByText("Completed Worker 1 summary body.")).toBeVisible();
++
++  // 2. Click running subagent -> appends second tab without leaving the main chat.
++  await runningLink.click();
++  await vi.waitFor(() => {
++    const panelState = selectThreadRightPanelState(
++      useRightPanelStore.getState().byThreadKey,
++      parentRef,
++    );
++    expect(panelState.activeSurfaceId).toBe(`thread:${runningSubId}`);
++    expect(panelState.surfaces.map((surface) => surface.id)).toEqual([
++      `thread:${completedSub1Id}`,
++      `thread:${runningSubId}`,
++    ]);
++  });
++  expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${parentId}`);
++
++  // 3. Click a completed subagent link inside the right-panel child -> appends third tab in the same parent panel.
++  const nestedCompletedLink = page.getByRole("link", { name: "Thread, Completed Worker 2" });
++  await expect.element(nestedCompletedLink).toBeVisible();
++  await nestedCompletedLink.click();
++  await vi.waitFor(() => {
++    const panelState = selectThreadRightPanelState(
++      useRightPanelStore.getState().byThreadKey,
++      parentRef,
++    );
++    expect(panelState.activeSurfaceId).toBe(`thread:${completedSub2Id}`);
++    expect(panelState.surfaces.map((surface) => surface.id)).toEqual([
++      `thread:${completedSub1Id}`,
++      `thread:${runningSubId}`,
++      `thread:${completedSub2Id}`,
++    ]);
++  });
++  expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${parentId}`);
++
++  // 4. Clicking an already-open child switches to its tab without duplicating.
++  await completedLink1.click();
++  await vi.waitFor(() => {
++    const panelState = selectThreadRightPanelState(
++      useRightPanelStore.getState().byThreadKey,
++      parentRef,
++    );
++    expect(panelState.activeSurfaceId).toBe(`thread:${completedSub1Id}`);
++    expect(panelState.surfaces).toHaveLength(3);
++  });
++
++  // 5. Clicking a normal thread still navigates the main view.
++  await normalLink.click();
++  await vi.waitFor(() =>
++    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${normalId}`),
++  );
++});
++
++it("falls back to main on real getThreadFamily failure, cancels stale async clicks when another link is clicked, and opens UserMessageContextChips subagent in right panel", async () => {
++  const parentId = ThreadId.make("parent-race");
++  const slowCompletedId = ThreadId.make("sub-slow");
++  const failingCompletedId = ThreadId.make("sub-fail");
++  const liveSubId = ThreadId.make("sub-live-race");
++
++  const parentRef = scopeThreadRef(ENVIRONMENT_ID, parentId);
++  const slowRef = scopeThreadRef(ENVIRONMENT_ID, slowCompletedId);
++  const failRef = scopeThreadRef(ENVIRONMENT_ID, failingCompletedId);
++  const liveRef = scopeThreadRef(ENVIRONMENT_ID, liveSubId);
++
++  const parentThread = withAssistantMarkdown(
++    threadWithHistory(parentId, 1),
++    "Race Parent",
++    [
++      `- ${formatHostedThreadLink(slowRef, "Slow Completed")}`,
++      `- ${formatHostedThreadLink(failRef, "Failing Completed")}`,
++      `- ${formatHostedThreadLink(liveRef, "Live Sibling")}`,
++    ].join("\n"),
++  );
++  const slowSub: FakeThread = {
++    ...withAssistantMarkdown(threadWithHistory(slowCompletedId, 1), "Slow Completed", "Slow body"),
++    providerSubagentOf: parentId,
++    olderSettled: true,
++  };
++  const failSub: FakeThread = {
++    ...withAssistantMarkdown(
++      threadWithHistory(failingCompletedId, 1),
++      "Failing Completed",
++      "Fail body",
++    ),
++    providerSubagentOf: parentId,
++    olderSettled: true,
++  };
++  const liveSub: FakeThread = {
++    ...withAssistantMarkdown(threadWithHistory(liveSubId, 1), "Live Sibling", "Live body"),
++    providerSubagentOf: parentId,
++  };
++
++  class FamilyReadFailed extends Schema.TaggedError<FamilyReadFailed>()("FamilyReadFailed", {}) {}
++  let releaseSlow = () => {};
++  const slowGate = new Promise<void>((resolve) => {
++    releaseSlow = resolve;
++  });
++
++  useRightPanelStore.setState({ byThreadKey: {} });
++  using _settings = resetTestSettings();
++  using _environment = installFakeEnvironment([parentThread, slowSub, failSub, liveSub]);
++  using _linkMetadata = answerRpc(
++    ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata,
++    (input: { readonly threadIds: ReadonlyArray<ThreadId> }) =>
++      Effect.succeed(
++        Object.fromEntries(
++          input.threadIds.flatMap((id) => {
++            if (id === slowCompletedId) {
++              return [[id, { title: "Slow Completed", projectId: PROJECT_ID }]];
++            }
++            if (id === failingCompletedId) {
++              return [[id, { title: "Failing Completed", projectId: PROJECT_ID }]];
++            }
++            return [];
++          }),
++        ),
++      ),
++  );
++  using _familyOverride = answerRpc(
++    ORCHESTRATION_V2_WS_METHODS.getThreadFamily,
++    (input: { readonly threadId: ThreadId }) => {
++      if (input.threadId === failingCompletedId) {
++        return Effect.fail(new FamilyReadFailed());
++      }
++      if (input.threadId === slowCompletedId) {
++        return Effect.promise(() => slowGate).pipe(
++          Effect.as({
++            snapshotSequence: 99,
++            threads: [
++              {
++                ...readThreadShell(liveRef)!.source,
++                id: slowCompletedId,
++                title: "Slow Completed",
++              },
++            ],
++          }),
++        );
++      }
++      return Effect.succeed({ snapshotSequence: 99, threads: [] });
++    },
++  );
++
++  const previousViewport = { width: window.innerWidth, height: window.innerHeight };
++  await using _viewport = {
++    [Symbol.asyncDispose]: () => page.viewport(previousViewport.width, previousViewport.height),
++  };
++  await page.viewport(1400, 900);
++
++  const router = getRouter(
++    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${parentId}`] }),
++  );
++  await router.load();
++  await using _app = await render(<AppRoot router={router} />, {
++    // AppRoot brings its own router.
++    router: false,
++  });
++
++  const slowLink = page.getByRole("link", { name: "Thread, Slow Completed" });
++  const liveLink = page.getByRole("link", { name: "Thread, Live Sibling" });
++  const failLink = page.getByRole("link", { name: "Thread, Failing Completed" });
++  await expect.element(slowLink).toBeVisible();
++  await expect.element(liveLink).toBeVisible();
++  await expect.element(failLink).toBeVisible();
++
++  // Click slow unloaded link, then immediately click live sibling before slow RPC resolves.
++  await slowLink.click();
++  await liveLink.click();
++  await vi.waitFor(() => {
++    const panelState = selectThreadRightPanelState(
++      useRightPanelStore.getState().byThreadKey,
++      parentRef,
++    );
++    expect(panelState.activeSurfaceId).toBe(`thread:${liveSubId}`);
++  });
++
++  // Resolve slow RPC afterwards: it must NOT steal focus or add a tab.
++  releaseSlow();
++  await vi.waitFor(() => {
++    const panelState = selectThreadRightPanelState(
++      useRightPanelStore.getState().byThreadKey,
++      parentRef,
++    );
++    expect(panelState.activeSurfaceId).toBe(`thread:${liveSubId}`);
++    expect(panelState.surfaces.map((surface) => surface.id)).toEqual([`thread:${liveSubId}`]);
++  });
++
++  // Clicking a failing family link falls back to main navigation.
++  await failLink.click();
++  await vi.waitFor(() =>
++    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${failingCompletedId}`),
++  );
++
++  // UserMessageContextReferenceChip inside TimelineRowCtx opens a subagent in the right panel.
++  useRightPanelStore.setState({ byThreadKey: {} });
++  const rowCtx = { threadRef: parentRef } as unknown as TimelineRowSharedState;
++  await using chipScreen = await render(
++    <TimelineRowCtx value={rowCtx}>
++      <UserMessageContextReferenceChip
++        reference={{
++          kind: "thread",
++          contextId: "ctx-1",
++          label: "Live Sibling",
++        }}
++        record={{
++          version: 1,
++          kind: "thread",
++          contextId: ComposerContextId.make("ctx-1"),
++          label: "Live Sibling",
++          environmentId: ENVIRONMENT_ID,
++          threadId: liveSubId,
++          title: "Live Sibling",
++        }}
++        annotationImage={null}
++        attachment={null}
++        onExpandImage={() => {}}
++        onExpandVideo={() => {}}
++        onOpenFile={() => {}}
++      />
++    </TimelineRowCtx>,
++    { router: `/${ENVIRONMENT_ID}/${parentId}` },
++  );
++
++  await chipScreen.getByRole("link", { name: "Thread, Live Sibling" }).click();
++  const chipPanel = selectThreadRightPanelState(
++    useRightPanelStore.getState().byThreadKey,
++    parentRef,
++  );
++  expect(chipPanel.isOpen).toBe(true);
++  expect(chipPanel.activeSurfaceId).toBe(`thread:${liveSubId}`);
++  expect(chipScreen.router?.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${parentId}`);
++});
+diff --git a/apps/web/src/k3/threadLinkPanel/__tests__/resolveThreadLinkOpen.test.ts b/apps/web/src/k3/threadLinkPanel/__tests__/resolveThreadLinkOpen.test.ts
+new file mode 100644
+index 00000000..95ae4499
+--- /dev/null
++++ b/apps/web/src/k3/threadLinkPanel/__tests__/resolveThreadLinkOpen.test.ts
+@@ -0,0 +1,198 @@
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { describe, expect, it } from "vite-plus/test";
++
++import {
++  resolveThreadLinkOpenDecision,
++  type ThreadLinkLineageSubject,
++} from "../resolveThreadLinkOpen";
++
++const ENV_A = EnvironmentId.make("env-a");
++const ENV_B = EnvironmentId.make("env-b");
++const PARENT = scopeThreadRef(ENV_A, ThreadId.make("parent"));
++const OTHER = scopeThreadRef(ENV_A, ThreadId.make("other"));
++const SUB_1 = scopeThreadRef(ENV_A, ThreadId.make("sub-1"));
++const SIDE_1 = scopeThreadRef(ENV_A, ThreadId.make("side-1"));
++const REMOTE_SUB = scopeThreadRef(ENV_B, ThreadId.make("remote-sub"));
++
++function lineageOf(input: {
++  parentThreadId?: ThreadId | null;
++  rootThreadId?: ThreadId;
++  relationshipToParent?: "subagent" | null;
++  sideChat?: boolean;
++  creationSource?: "provider" | "web";
++}): ThreadLinkLineageSubject {
++  return {
++    lineage: {
++      rootThreadId: input.rootThreadId ?? input.parentThreadId ?? PARENT.threadId,
++      parentThreadId: input.parentThreadId ?? null,
++      relationshipToParent: input.relationshipToParent ?? null,
++      ...(input.sideChat ? { sideChat: true } : {}),
++    },
++    ...(input.creationSource ? { creationSource: input.creationSource } : {}),
++  };
++}
++
++describe("resolveThreadLinkOpenDecision", () => {
++  it("routes subagents and provider-subagents to side-thread when panelRef is in the same environment", () => {
++    for (const creationSource of ["web", "provider"] as const) {
++      expect(
++        resolveThreadLinkOpenDecision({
++          targetRef: SUB_1,
++          targetThread: lineageOf({
++            parentThreadId: PARENT.threadId,
++            relationshipToParent: "subagent",
++            creationSource,
++          }),
++          panelRef: PARENT,
++          panelHostRef: PARENT,
++          panelParentThreadId: null,
++          intent: "primary",
++          fromPopout: false,
++          targetPoppedOut: false,
++        }),
++      ).toEqual({ kind: "side-thread" });
++    }
++  });
++
++  it("keeps normal threads and unknown threads on main", () => {
++    expect(
++      resolveThreadLinkOpenDecision({
++        targetRef: OTHER,
++        targetThread: lineageOf({}),
++        panelRef: PARENT,
++        panelHostRef: PARENT,
++        panelParentThreadId: null,
++        intent: "primary",
++        fromPopout: false,
++        targetPoppedOut: false,
++      }),
++    ).toEqual({ kind: "main" });
++
++    expect(
++      resolveThreadLinkOpenDecision({
++        targetRef: SUB_1,
++        targetThread: null,
++        panelRef: PARENT,
++        panelHostRef: PARENT,
++        panelParentThreadId: null,
++        intent: "primary",
++        fromPopout: false,
++        targetPoppedOut: false,
++      }),
++    ).toEqual({ kind: "main" });
++  });
++
++  it("keeps links to the displayed thread's own parent on main even if parent is a subagent", () => {
++    expect(
++      resolveThreadLinkOpenDecision({
++        targetRef: SUB_1,
++        targetThread: lineageOf({
++          parentThreadId: PARENT.threadId,
++          relationshipToParent: "subagent",
++        }),
++        panelRef: scopeThreadRef(ENV_A, ThreadId.make("grandchild")),
++        panelHostRef: PARENT,
++        panelParentThreadId: SUB_1.threadId,
++        intent: "primary",
++        fromPopout: false,
++        targetPoppedOut: false,
++      }),
++    ).toEqual({ kind: "main" });
++  });
++
++  it("keeps cross-environment subagent links and links without panelRef on main", () => {
++    expect(
++      resolveThreadLinkOpenDecision({
++        targetRef: REMOTE_SUB,
++        targetThread: lineageOf({
++          parentThreadId: ThreadId.make("remote-parent"),
++          relationshipToParent: "subagent",
++        }),
++        panelRef: PARENT,
++        panelHostRef: PARENT,
++        panelParentThreadId: null,
++        intent: "primary",
++        fromPopout: false,
++        targetPoppedOut: false,
++      }),
++    ).toEqual({ kind: "main" });
++
++    expect(
++      resolveThreadLinkOpenDecision({
++        targetRef: SUB_1,
++        targetThread: lineageOf({
++          parentThreadId: PARENT.threadId,
++          relationshipToParent: "subagent",
++        }),
++        panelRef: null,
++        panelHostRef: null,
++        panelParentThreadId: null,
++        intent: "primary",
++        fromPopout: false,
++        targetPoppedOut: false,
++      }),
++    ).toEqual({ kind: "main" });
++  });
++
++  it("opens side chats via side-thread inside their own parent host and preserves side-chat-parent elsewhere", () => {
++    const sideChatThread = lineageOf({
++      parentThreadId: PARENT.threadId,
++      sideChat: true,
++    });
++
++    expect(
++      resolveThreadLinkOpenDecision({
++        targetRef: SIDE_1,
++        targetThread: sideChatThread,
++        panelRef: PARENT,
++        panelHostRef: PARENT,
++        panelParentThreadId: null,
++        intent: "primary",
++        fromPopout: false,
++        targetPoppedOut: false,
++      }),
++    ).toEqual({ kind: "side-thread" });
++
++    // From a different thread or without a panel, primary click preserves parent-route behavior.
++    expect(
++      resolveThreadLinkOpenDecision({
++        targetRef: SIDE_1,
++        targetThread: sideChatThread,
++        panelRef: OTHER,
++        panelHostRef: OTHER,
++        panelParentThreadId: null,
++        intent: "primary",
++        fromPopout: false,
++        targetPoppedOut: false,
++      }),
++    ).toEqual({ kind: "side-chat-parent" });
++
++    expect(
++      resolveThreadLinkOpenDecision({
++        targetRef: SIDE_1,
++        targetThread: sideChatThread,
++        panelRef: OTHER,
++        panelHostRef: OTHER,
++        panelParentThreadId: null,
++        intent: "alternate",
++        fromPopout: false,
++        targetPoppedOut: false,
++      }),
++    ).toEqual({ kind: "main" });
++
++    // From a pop-out targeting a popped-out side chat, preserve resolveThreadOpenRoute behavior.
++    expect(
++      resolveThreadLinkOpenDecision({
++        targetRef: SIDE_1,
++        targetThread: sideChatThread,
++        panelRef: PARENT,
++        panelHostRef: PARENT,
++        panelParentThreadId: null,
++        intent: "primary",
++        fromPopout: true,
++        targetPoppedOut: true,
++      }),
++    ).toEqual({ kind: "side-chat-parent" });
++  });
++});
+diff --git a/apps/web/src/k3/threadLinkPanel/index.ts b/apps/web/src/k3/threadLinkPanel/index.ts
+new file mode 100644
+index 00000000..2b8c49b0
+--- /dev/null
++++ b/apps/web/src/k3/threadLinkPanel/index.ts
+@@ -0,0 +1 @@
++export { useThreadLinkPanelTrigger } from "./useThreadLinkPanelTrigger";
+diff --git a/apps/web/src/k3/threadLinkPanel/resolveThreadLinkOpen.ts b/apps/web/src/k3/threadLinkPanel/resolveThreadLinkOpen.ts
+new file mode 100644
+index 00000000..cf12275c
+--- /dev/null
++++ b/apps/web/src/k3/threadLinkPanel/resolveThreadLinkOpen.ts
+@@ -0,0 +1,224 @@
++import { scopedThreadKey } from "@t3tools/client-runtime/environment";
++import { sideThreadKindOf, type SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
++import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
++import type { ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import type {
++  OrchestrationV2ThreadFamily,
++  OrchestrationV2ThreadShell,
++} from "@t3tools/contracts/orchestrationV2";
++import * as Effect from "effect/Effect";
++import * as AtomRegistry from "effect/reactivity/AtomRegistry";
++
++import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
++import { rightPanelHostRef, useRightPanelStore } from "../../rightPanelStore";
++import { appAtomRegistry } from "../../rpc/atomRegistry";
++import { readThreadShell } from "../../state/entities";
++import { environmentShell } from "../../state/shell";
++import {
++  environmentThreadDetails,
++  environmentThreadShells,
++  threadFamilies,
++} from "../../state/threads";
++import { isThreadPoppedOut } from "../../threadPopoutStore";
++
++export type ThreadLinkLineageSubject = Pick<OrchestrationV2ThreadShell, "lineage"> &
++  Partial<Pick<OrchestrationV2ThreadShell, "creationSource">>;
++
++export type ThreadLinkOpenDecision =
++  | { readonly kind: "side-thread" }
++  | { readonly kind: "side-chat-parent" }
++  | { readonly kind: "main" };
++
++const FAMILY_READ_TIMEOUT_MS = 5_000;
++
++export function resolveThreadLinkOpenDecision(input: {
++  readonly targetRef: ScopedThreadRef;
++  readonly targetThread: ThreadLinkLineageSubject | null;
++  readonly panelRef: ScopedThreadRef | null;
++  readonly panelHostRef: ScopedThreadRef | null;
++  readonly panelParentThreadId: ThreadId | null;
++  readonly intent: SideThreadOpenIntent;
++  readonly fromPopout: boolean;
++  readonly targetPoppedOut: boolean;
++}): ThreadLinkOpenDecision {
++  const sideThreadKind = sideThreadKindOf(input.targetThread);
++  if (sideThreadKind === null) {
++    return { kind: "main" };
++  }
++
++  if (sideThreadKind === "side-chat") {
++    const parentThreadId = input.targetThread?.lineage.parentThreadId ?? null;
++    const inOwnParentHost =
++      input.panelRef !== null &&
++      input.panelHostRef !== null &&
++      input.panelParentThreadId !== input.targetRef.threadId &&
++      input.panelHostRef.environmentId === input.targetRef.environmentId &&
++      input.panelHostRef.threadId === parentThreadId &&
++      !(input.fromPopout && input.targetPoppedOut);
++    if (inOwnParentHost) {
++      return { kind: "side-thread" };
++    }
++    return input.intent === "primary" ? { kind: "side-chat-parent" } : { kind: "main" };
++  }
++
++  if (
++    input.panelRef === null ||
++    input.panelHostRef === null ||
++    input.panelParentThreadId === input.targetRef.threadId ||
++    input.panelHostRef.environmentId !== input.targetRef.environmentId
++  ) {
++    return { kind: "main" };
++  }
++
++  return { kind: "side-thread" };
++}
++
++export function readShellForRegistry(
++  registry: AtomRegistry.AtomRegistry,
++  ref: ScopedThreadRef,
++): ThreadLinkLineageSubject | null {
++  const fromApp = readThreadShell(ref);
++  if (fromApp !== null) return fromApp;
++  if (registry !== appAtomRegistry) {
++    return registry.get(environmentThreadShells.quietThreadShellAtom(ref));
++  }
++  return null;
++}
++
++export function readSourceParentThreadId(
++  registry: AtomRegistry.AtomRegistry,
++  panelRef: ScopedThreadRef,
++  family: OrchestrationV2ThreadFamily | null,
++): ThreadId | null {
++  const fromShell = readShellForRegistry(registry, panelRef);
++  if (fromShell !== null) {
++    return fromShell.lineage.parentThreadId;
++  }
++  const fromDetail = registry.get(environmentThreadDetails.quietThreadAtom(panelRef))?.projection
++    .thread;
++  if (fromDetail !== undefined) {
++    return fromDetail.lineage.parentThreadId;
++  }
++  return (
++    family?.threads.find((row) => row.id === panelRef.threadId)?.lineage.parentThreadId ?? null
++  );
++}
++
++function readThreadFamilyOnClick(
++  registry: AtomRegistry.AtomRegistry,
++  ref: ScopedThreadRef,
++  timeoutMs = FAMILY_READ_TIMEOUT_MS,
++): Promise<OrchestrationV2ThreadFamily | null> {
++  const atom = threadFamilies.familyAtom(ref.environmentId, ref.threadId);
++  if (threadFamilyRead(registry.get(atom)) === "failed") {
++    threadFamilies.refresh(registry, ref.environmentId, ref.threadId);
++  }
++  return Effect.runPromise(
++    AtomRegistry.getResult(registry, atom, { suspendOnWaiting: true }).pipe(
++      Effect.timeout(`${timeoutMs} millis`),
++      Effect.catchCause(() => Effect.succeed(null)),
++    ),
++  );
++}
++
++export function applyThreadLinkOpenDecision(input: {
++  readonly decision: ThreadLinkOpenDecision;
++  readonly targetRef: ScopedThreadRef;
++  readonly targetThread: ThreadLinkLineageSubject | null;
++  readonly panelRef: ScopedThreadRef | null;
++  readonly intent: SideThreadOpenIntent;
++  readonly fromPopout: boolean;
++  readonly navigateToThread: (ref: ScopedThreadRef) => void;
++}): void {
++  if (input.decision.kind === "side-thread" && input.panelRef !== null) {
++    openSideThread({
++      threadRef: input.targetRef,
++      panelRef: input.panelRef,
++      intent: input.intent,
++      navigate: input.navigateToThread,
++    });
++    return;
++  }
++  if (input.decision.kind === "side-chat-parent") {
++    input.navigateToThread(
++      resolveThreadOpenRoute(input.targetRef, input.targetThread, input.fromPopout),
++    );
++    return;
++  }
++  input.navigateToThread(input.targetRef);
++}
++
++// Keyed by right-panel host so a newer click (sync or async) in the same panel cancels earlier unloaded lookups.
++// Generations come from one counter so a settled entry's deletion never lets a number repeat.
++const pendingHostClicks = new Map<string, number>();
++let lastClickGeneration = 0;
++
++export function invalidatePendingThreadLinkClicks(panelRef: ScopedThreadRef): void {
++  const hostKey = scopedThreadKey(rightPanelHostRef(panelRef));
++  if (!pendingHostClicks.has(hostKey)) return;
++  pendingHostClicks.set(hostKey, ++lastClickGeneration);
++}
++
++export async function openUnloadedThreadLink(input: {
++  readonly registry: AtomRegistry.AtomRegistry;
++  readonly targetRef: ScopedThreadRef;
++  readonly panelRef: ScopedThreadRef;
++  readonly intent: SideThreadOpenIntent;
++  readonly fromPopout: boolean;
++  readonly isLocationUnchanged: () => boolean;
++  readonly navigateToThread: (ref: ScopedThreadRef) => void;
++}): Promise<void> {
++  const startHostRef = rightPanelHostRef(input.panelRef);
++  const startHostKey = scopedThreadKey(startHostRef);
++  const startPanelRevision = useRightPanelStore.getState().getUserActionRevision(startHostRef);
++  const generation = ++lastClickGeneration;
++  pendingHostClicks.set(startHostKey, generation);
++
++  try {
++    const family = await readThreadFamilyOnClick(input.registry, input.targetRef);
++    const isLatest = pendingHostClicks.get(startHostKey) === generation;
++    const currentHostRef = rightPanelHostRef(input.panelRef);
++    const hostUnchanged = scopedThreadKey(currentHostRef) === startHostKey;
++    const panelUnchanged =
++      useRightPanelStore.getState().getUserActionRevision(startHostRef) === startPanelRevision;
++    if (!isLatest || !hostUnchanged || !panelUnchanged || !input.isLocationUnchanged()) {
++      return;
++    }
++
++    const removedAt = input.registry
++      .get(environmentShell.stateValueAtom(input.targetRef.environmentId))
++      .removedAt.get(input.targetRef.threadId);
++    const targetFromFamily =
++      family !== null && (removedAt ?? -1) <= family.snapshotSequence
++        ? (family.threads.find(
++            (row) => row.id === input.targetRef.threadId && row.deletedAt == null,
++          ) ?? null)
++        : null;
++    const targetThread = readShellForRegistry(input.registry, input.targetRef) ?? targetFromFamily;
++    const panelParentThreadId = readSourceParentThreadId(input.registry, input.panelRef, family);
++    const decision = resolveThreadLinkOpenDecision({
++      targetRef: input.targetRef,
++      targetThread,
++      panelRef: input.panelRef,
++      panelHostRef: currentHostRef,
++      panelParentThreadId,
++      intent: input.intent,
++      fromPopout: input.fromPopout,
++      targetPoppedOut: isThreadPoppedOut(input.targetRef),
++    });
++    applyThreadLinkOpenDecision({
++      decision,
++      targetRef: input.targetRef,
++      targetThread,
++      panelRef: input.panelRef,
++      intent: input.intent,
++      fromPopout: input.fromPopout,
++      navigateToThread: input.navigateToThread,
++    });
++  } finally {
++    if (pendingHostClicks.get(startHostKey) === generation) {
++      pendingHostClicks.delete(startHostKey);
++    }
++  }
++}
+diff --git a/apps/web/src/k3/threadLinkPanel/useThreadLinkPanelTrigger.ts b/apps/web/src/k3/threadLinkPanel/useThreadLinkPanelTrigger.ts
+new file mode 100644
+index 00000000..b4c379fe
+--- /dev/null
++++ b/apps/web/src/k3/threadLinkPanel/useThreadLinkPanelTrigger.ts
+@@ -0,0 +1,233 @@
++import { RegistryContext, useAtomValue } from "@effect/atom-react";
++import { sideThreadKindOf, type SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { useNavigate, useRouter } from "@tanstack/react-router";
++import { use, type KeyboardEvent, type MouseEvent } from "react";
++
++import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
++import { useOwnerWindow } from "../../lib/ownerWindow";
++import { resolveThreadOpenRoute } from "../../lib/sideChatPane";
++import { isMacPlatform } from "../../lib/utils";
++import { rightPanelHostRef } from "../../rightPanelStore";
++import { environmentThreadShells } from "../../state/threads";
++import { isThreadPoppedOut } from "../../threadPopoutStore";
++import { buildThreadRouteParams } from "../../threadRoutes";
++import {
++  applyThreadLinkOpenDecision,
++  invalidatePendingThreadLinkClicks,
++  openUnloadedThreadLink,
++  readShellForRegistry,
++  readSourceParentThreadId,
++  resolveThreadLinkOpenDecision,
++} from "./resolveThreadLinkOpen";
++
++export interface ThreadLinkPanelHandlers {
++  readonly onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
++  readonly onMouseDown?: (event: MouseEvent<HTMLAnchorElement>) => void;
++  readonly onAuxClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
++  readonly onKeyDown?: (event: KeyboardEvent<HTMLAnchorElement>) => void;
++  readonly onContextMenu?: (event: MouseEvent<HTMLAnchorElement>) => void;
++}
++
++type TargetShellKind = "unloaded" | "main" | NonNullable<ReturnType<typeof sideThreadKindOf>>;
++
++const selectTargetShellKind = (shell: EnvironmentThreadShell | null): TargetShellKind => {
++  if (shell === null) return "unloaded";
++  return sideThreadKindOf(shell) ?? "main";
++};
++
++export function useThreadLinkPanelTrigger(input: {
++  readonly targetRef: ScopedThreadRef;
++  readonly panelRef: ScopedThreadRef | null;
++}): ThreadLinkPanelHandlers {
++  const navigate = useNavigate();
++  const router = useRouter();
++  const view = useOwnerWindow();
++  const registry = use(RegistryContext);
++  const trigger = useSideThreadTrigger();
++
++  const { targetRef, panelRef } = input;
++  const targetShellKind = useAtomValue(
++    environmentThreadShells.quietThreadShellAtom(targetRef),
++    selectTargetShellKind,
++  );
++  const knownKind =
++    targetShellKind === "unloaded" || targetShellKind === "main" ? null : targetShellKind;
++  const isUnloaded = targetShellKind === "unloaded";
++  const canResolveInPanel = panelRef !== null && panelRef.environmentId === targetRef.environmentId;
++
++  const navigateToThread = (ref: ScopedThreadRef) => {
++    void navigate({
++      to: "/$environmentId/$threadId",
++      params: buildThreadRouteParams(ref),
++    });
++  };
++
++  const handleLegacySideChatClick = (event: MouseEvent<HTMLAnchorElement>) => {
++    if (event.button !== 0) return;
++    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
++    const shell = readShellForRegistry(registry, targetRef);
++    event.preventDefault();
++    if (panelRef !== null) invalidatePendingThreadLinkClicks(panelRef);
++    navigateToThread(resolveThreadOpenRoute(targetRef, shell, view !== window));
++  };
++
++  if (canResolveInPanel && (knownKind !== null || isUnloaded)) {
++    const inspectSyncEligibility = () => {
++      const fromPopout = view !== window;
++      const panelHostRef = rightPanelHostRef(panelRef);
++      const panelParentThreadId = readSourceParentThreadId(registry, panelRef, null);
++      const shell = readShellForRegistry(registry, targetRef);
++      if (shell === null) {
++        return {
++          mode: "async" as const,
++          fromPopout,
++          panelHostRef,
++          panelParentThreadId,
++          canOpenInPanel:
++            panelHostRef.environmentId === targetRef.environmentId &&
++            panelHostRef.threadId !== targetRef.threadId &&
++            !isThreadPoppedOut(panelHostRef),
++        };
++      }
++      const decision = resolveThreadLinkOpenDecision({
++        targetRef,
++        targetThread: shell,
++        panelRef,
++        panelHostRef,
++        panelParentThreadId,
++        intent: "primary",
++        fromPopout,
++        targetPoppedOut: isThreadPoppedOut(targetRef),
++      });
++      if (decision.kind === "side-thread") {
++        return {
++          mode: "side-thread" as const,
++          fromPopout,
++          panelHostRef,
++          panelParentThreadId,
++          canOpenInPanel:
++            panelHostRef.environmentId === targetRef.environmentId &&
++            panelHostRef.threadId !== targetRef.threadId &&
++            !isThreadPoppedOut(panelHostRef),
++        };
++      }
++      if (decision.kind === "side-chat-parent") {
++        return {
++          mode: "legacy-side-chat" as const,
++          fromPopout,
++          panelHostRef,
++          panelParentThreadId,
++          canOpenInPanel: false,
++        };
++      }
++      return {
++        mode: "native-link" as const,
++        fromPopout,
++        panelHostRef,
++        panelParentThreadId,
++        canOpenInPanel: false,
++      };
++    };
++
++    const open = (intent: SideThreadOpenIntent) => {
++      const fromPopout = view !== window;
++      const shell = readShellForRegistry(registry, targetRef);
++      if (shell !== null) {
++        invalidatePendingThreadLinkClicks(panelRef);
++        const decision = resolveThreadLinkOpenDecision({
++          targetRef,
++          targetThread: shell,
++          panelRef,
++          panelHostRef: rightPanelHostRef(panelRef),
++          panelParentThreadId: readSourceParentThreadId(registry, panelRef, null),
++          intent,
++          fromPopout,
++          targetPoppedOut: isThreadPoppedOut(targetRef),
++        });
++        applyThreadLinkOpenDecision({
++          decision,
++          targetRef,
++          targetThread: shell,
++          panelRef,
++          intent,
++          fromPopout,
++          navigateToThread,
++        });
++        return;
++      }
++
++      const startHref = router.state.location.href;
++      void openUnloadedThreadLink({
++        registry,
++        targetRef,
++        panelRef,
++        intent,
++        fromPopout,
++        isLocationUnchanged: () => router.state.location.href === startHref,
++        navigateToThread,
++      });
++    };
++
++    const triggerHandlers = trigger(open, { panel: true });
++    if (triggerHandlers.onClick) {
++      const mac = isMacPlatform(navigator.platform);
++      return {
++        onClick: (event) => {
++          const state = inspectSyncEligibility();
++          if (state.mode === "native-link") {
++            invalidatePendingThreadLinkClicks(panelRef);
++            return;
++          }
++          if (state.mode === "legacy-side-chat") {
++            handleLegacySideChatClick(event);
++            return;
++          }
++          if (
++            event.button !== 0 ||
++            event.shiftKey ||
++            event.altKey ||
++            (mac ? event.ctrlKey : event.metaKey)
++          ) {
++            return;
++          }
++          // Until the family read says the link is a side thread, only a plain click is ours.
++          if (state.mode === "async" && (event.metaKey || event.ctrlKey)) return;
++          event.preventDefault();
++          triggerHandlers.onClick(event);
++        },
++        onMouseDown: (event) => {
++          const state = inspectSyncEligibility();
++          if (state.mode !== "side-thread") return;
++          triggerHandlers.onMouseDown?.(event);
++        },
++        onAuxClick: (event) => {
++          const state = inspectSyncEligibility();
++          if (state.mode !== "side-thread") return;
++          triggerHandlers.onAuxClick?.(event);
++        },
++        onKeyDown: (event) => {
++          const state = inspectSyncEligibility();
++          if (state.mode !== "side-thread") return;
++          triggerHandlers.onKeyDown?.(event);
++        },
++        ...(knownKind !== null
++          ? {
++              onContextMenu: (event: MouseEvent<HTMLAnchorElement>) => {
++                const state = inspectSyncEligibility();
++                if (state.mode !== "side-thread") return;
++                trigger(open, { panel: state.canOpenInPanel }).onContextMenu?.(event);
++              },
++            }
++          : {}),
++      };
++    }
++  }
++
++  if (knownKind === "side-chat") {
++    return { onClick: handleLegacySideChatClick };
++  }
++
++  return {};
++}

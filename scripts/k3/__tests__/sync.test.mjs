@@ -1,5 +1,6 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -10,7 +11,9 @@ const assert = NodeAssert;
 const { describe, it } = NodeTest;
 
 import { computeFileIntegrity, encodeAsarHeader, runPatchCommand } from "../apply-web-patch.mjs";
+import { loadTargetsRegistry, verifyBundleIntegrity } from "../recover.mjs";
 import {
+  applyFeatureToWorktree,
   assertSafeGitRef,
   assertSafeOutDir,
   buildDestackedFileTexts,
@@ -18,9 +21,16 @@ import {
   DEFAULT_MANIFEST_PATH,
   DEFAULT_REPO_ROOT,
   ensureWithinDir,
+  inspectFeatureDiff,
+  isFormatOnlyEquivalent,
   K3_SYNC_ARTIFACT_KIND,
+  loadCompatManifest,
   loadFeatureManifest,
+  normalizeCodeFormattingTokens,
+  parsePatchTouchedPaths,
+  parseSyncCliArgs,
   publishArtifactAtomically,
+  resolveVerifiedCompatPatch,
   rewriteNoIndexDiffHeaders,
   runK3Sync,
   selectRequestedFeatures,
@@ -29,6 +39,13 @@ import {
 
 const TEST_DIR = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
 const K3_CLI = NodePath.resolve(TEST_DIR, "..", "k3");
+const V18_COMPAT_MANIFEST_PATH = NodePath.resolve(
+  TEST_DIR,
+  "..",
+  "compat",
+  "v0.1.18",
+  "manifest.json",
+);
 
 function runGit(cwd, args) {
   const res = NodeChildProcess.spawnSync("git", args, {
@@ -280,25 +297,34 @@ function makeFakePassCombined() {
 }
 
 describe("K3 manual sync tool (scripts/k3/sync.mjs)", () => {
-  it("1. validates real features.json, topological sorting, and real CLI --dry-run on v0.1.16", () => {
+  it("1. validates real 14-feature features.json, topological sorting, default strict CLI args, and real CLI --dry-run on v0.1.16", () => {
     const manifest = loadFeatureManifest(DEFAULT_MANIFEST_PATH);
-    assert.equal(manifest.features.length, 10);
+    assert.equal(manifest.features.length, 14);
     const ordered = sortFeaturesTopologically(manifest.features);
     const ids = ordered.map((f) => f.id);
     assert.ok(ids.indexOf("command-spotlight") < ids.indexOf("command-detail-panel"));
     assert.ok(ids.indexOf("command-detail-panel") < ids.indexOf("skill-content-panel"));
+    assert.ok(ids.indexOf("skill-content-panel") < ids.indexOf("spotlight-jk-window-nav"));
     assert.ok(ids.indexOf("sidebar-inbox") < ids.indexOf("sidebar-inbox-default-collapsed"));
     assert.ok(
       ids.indexOf("sidebar-inbox-default-collapsed") < ids.indexOf("sidebar-unified-shelves"),
     );
     assert.ok(ids.indexOf("sidebar-unified-shelves") < ids.indexOf("strict-section-collapse"));
+    assert.ok(ids.indexOf("sidebar-unified-shelves") < ids.indexOf("sidebar-scope-header"));
+    assert.ok(ids.indexOf("sidebar-unified-shelves") < ids.indexOf("sidebar-scoped-empty-state"));
+    assert.ok(ids.indexOf("sidebar-unified-shelves") < ids.indexOf("sidebar-empty-inbox-align"));
     assert.ok(ids.includes("project-last-thread"));
     assert.ok(ids.includes("thread-link-panel"));
+
+    // Verify CLI strict default and --allow-partial opt-out
+    assert.equal(parseSyncCliArgs([]).strict, true);
+    assert.equal(parseSyncCliArgs(["--strict"]).strict, true);
+    assert.equal(parseSyncCliArgs(["--allow-partial"]).strict, false);
 
     const { selected, disabled } = selectRequestedFeatures(manifest, {
       disable: ["sidebar-inbox"],
     });
-    assert.equal(selected.length, 9);
+    assert.equal(selected.length, 13);
     assert.deepEqual(
       disabled.map((f) => f.id),
       ["sidebar-inbox"],
@@ -316,7 +342,9 @@ describe("K3 manual sync tool (scripts/k3/sync.mjs)", () => {
     const payload = JSON.parse(cliRes.stdout);
     assert.equal(payload.overallStatus, "dry_run_ok");
     assert.equal(payload.reflected, false);
-    assert.equal(payload.selectedFeatures.length, 10);
+    assert.equal(payload.strict, true);
+    assert.equal(payload.syncMode, "git-commits");
+    assert.equal(payload.selectedFeatures.length, 14);
     assert.ok(payload.selectedFeatures.every((f) => f.valid));
   });
 
@@ -494,13 +522,35 @@ describe("K3 manual sync tool (scripts/k3/sync.mjs)", () => {
         );
       };
 
-      // Run 1 against v0.1.17: feat-timeline conflicts -> quarantined, feat-detail -> dependency_held, feat-follow -> passes!
+      // Run 0 (default strict mode): partial failure MUST fail closed with exitCode 1 and zero artifact writes!
       writeManifest(repo.v16Sha, repo.featTimelineSha);
+      const strictDefaultRun = runK3Sync({
+        repoRoot: repo.dir,
+        manifestPath,
+        base: "v0.1.17",
+        outDir,
+        _ensureWorktreeDependencies: makeFakeDepsOk(),
+        _runFeatureTests: makeFakePassTests(),
+        _runCombinedVerification: makeFakePassCombined(),
+      });
+      assert.equal(strictDefaultRun.overallStatus, "failed");
+      assert.equal(strictDefaultRun.exitCode, 1);
+      assert.equal(strictDefaultRun.reflected, false);
+      assert.equal(strictDefaultRun.strict, true);
+      assert.equal(
+        NodeFS.existsSync(outDir),
+        false,
+        "Default strict failure must not touch outDir",
+      );
+
+      // Run 1 against v0.1.17 with explicit strict: false (--allow-partial):
+      // feat-timeline conflicts -> quarantined, feat-detail -> dependency_held, feat-follow -> passes!
       const run1 = runK3Sync({
         repoRoot: repo.dir,
         manifestPath,
         base: "v0.1.17",
         outDir,
+        strict: false,
         _ensureWorktreeDependencies: makeFakeDepsOk(),
         _runFeatureTests: makeFakePassTests(),
         _runCombinedVerification: makeFakePassCombined(),
@@ -1005,6 +1055,458 @@ describe("K3 manual sync tool (scripts/k3/sync.mjs)", () => {
       } finally {
         NodeFS.rmSync(repo.dir, { recursive: true, force: true });
       }
+    } finally {
+      NodeFS.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
+  it("8. v0.1.16 omission-detection regression: 14-feature sync reconstructs k3/v0.1.16 product tree with 0 diffs and detects omitting any of #9/#11/#12/#13", () => {
+    const V16_BASE_SHA = "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff";
+    const K3_V16_TIP_SHA = "8f4e33e88bce73afcadf3051a7e6fb25926a800a";
+    const isNonTestProductFile = (relPath) =>
+      !/\/__tests__\//.test(relPath) && !/\.(?:browser\.)?test\.[cm]?[jt]sx?$/.test(relPath);
+
+    const listProductDiffsAgainstTip = (worktreeDir) => {
+      const diffOut = runGit(worktreeDir, [
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--name-only",
+        K3_V16_TIP_SHA,
+        "--",
+        "apps/web/src",
+        "packages/client-runtime/src",
+        "apps/mobile/src",
+      ]);
+      return diffOut
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .filter(isNonTestProductFile);
+    };
+
+    const tmpOut = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "k3-v16-omission-out-"));
+    const outDir = NodePath.join(tmpOut, "bundle");
+    let capturedProductDiffs = null;
+    try {
+      // Positive check: full 14-feature runK3Sync on bare v0.1.16 (Phase 1 isolated + Phase 2 combined + real contamination check)
+      const syncRes = runK3Sync({
+        repoRoot: DEFAULT_REPO_ROOT,
+        base: V16_BASE_SHA,
+        outDir,
+        _ensureWorktreeDependencies: makeFakeDepsOk(),
+        _runFeatureTests: makeFakePassTests(),
+        _runCombinedVerification: (wt, survivingFeatures) => {
+          capturedProductDiffs = listProductDiffsAgainstTip(wt);
+          return makeFakePassCombined()(wt, survivingFeatures);
+        },
+      });
+      assert.equal(syncRes.overallStatus, "passed", syncRes.reason || "");
+      assert.equal(syncRes.exitCode, 0);
+      assert.equal(syncRes.reflected, true);
+      assert.equal(syncRes.syncMode, "git-commits");
+      assert.equal(syncRes.featureResults.length, 14);
+      assert.ok(syncRes.featureResults.every((r) => r.status === "passed"));
+      assert.deepEqual(
+        capturedProductDiffs,
+        [],
+        `Expected 0 product code omissions vs k3/v0.1.16 (${K3_V16_TIP_SHA}), found: ${(capturedProductDiffs || []).join(", ")}`,
+      );
+
+      // Verify generated v0.1.16 bundle also passes recover.mjs verifyBundleIntegrity!
+      const registry = loadTargetsRegistry();
+      const verified = verifyBundleIntegrity({
+        bundleDir: syncRes.artifact.artifactDir,
+        distDir: syncRes.artifact.distDir,
+        targetEntry: registry.targets["v0.1.16"],
+        appCommit: V16_BASE_SHA,
+      });
+      assert.equal(verified.verified, true);
+      assert.equal(verified.syncReport.includedFeatureIds.length, 14);
+      assert.ok(verified.proof !== null);
+
+      // Negative check: omitting any of #9/#11/#12/#13 MUST produce non-zero product file diffs!
+      const manifest = loadFeatureManifest(DEFAULT_MANIFEST_PATH);
+      const ordered = sortFeaturesTopologically(manifest.features);
+      const inspectedMap = new Map();
+      for (const f of ordered) {
+        const ins = inspectFeatureDiff(DEFAULT_REPO_ROOT, f);
+        assert.equal(ins.ok, true, `inspect failed for ${f.id}: ${ins.reason}`);
+        inspectedMap.set(f.id, ins);
+      }
+
+      const wtParent = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "k3-v16-neg-"));
+      const wt = NodePath.join(wtParent, "wt");
+      try {
+        runGit(DEFAULT_REPO_ROOT, ["worktree", "add", "--detach", wt, V16_BASE_SHA]);
+        for (const omittedId of [
+          "sidebar-scope-header",
+          "sidebar-scoped-empty-state",
+          "sidebar-empty-inbox-align",
+          "spotlight-jk-window-nav",
+        ]) {
+          runGit(wt, ["reset", "--hard", V16_BASE_SHA]);
+          runGit(wt, ["clean", "-fd"]);
+          for (const f of ordered) {
+            if (f.id === omittedId) continue;
+            const applied = applyFeatureToWorktree(
+              DEFAULT_REPO_ROOT,
+              wt,
+              f,
+              inspectedMap.get(f.id),
+            );
+            assert.equal(applied.ok, true, `Failed applying ${f.id} when omitting ${omittedId}`);
+            commitAll(wt, `apply ${f.id}`);
+          }
+          const diffs = listProductDiffsAgainstTip(wt);
+          assert.ok(
+            diffs.length > 0,
+            `Negative check failed: omitting "${omittedId}" must report non-zero product diffs`,
+          );
+        }
+      } finally {
+        NodeChildProcess.spawnSync("git", ["worktree", "remove", "--force", wt], {
+          cwd: DEFAULT_REPO_ROOT,
+        });
+        NodeFS.rmSync(wtParent, { recursive: true, force: true });
+      }
+    } finally {
+      NodeFS.rmSync(tmpOut, { recursive: true, force: true });
+    }
+  });
+
+  it("9. v0.1.18 compat-patches: validates manifest/SHA-256, dry-run, full 14-feature sync -> recover.mjs verifyBundleIntegrity, and tamper fail-closed", () => {
+    const V18_BASE_SHA = "54edf6af83e72fefa86c2977afdd762b9075101c";
+    const registry = loadTargetsRegistry();
+    const v18Target = registry.targets["v0.1.18"];
+
+    // 1. Validate compat manifest schema + all 14 feature IDs & SHA-256 digests
+    const compatManifest = loadCompatManifest(V18_COMPAT_MANIFEST_PATH, V18_BASE_SHA);
+    assert.equal(compatManifest.mode, "compat-patches");
+    assert.equal(compatManifest.features.length, 14);
+    assert.deepEqual(
+      new Set(compatManifest.features.map((f) => f.id)),
+      new Set(v18Target.requiredFeatureIds),
+    );
+    for (const f of compatManifest.features) {
+      const ins = inspectFeatureDiff(DEFAULT_REPO_ROOT, f);
+      assert.equal(ins.ok, true, `v0.1.18 compat inspect failed for ${f.id}: ${ins.reason}`);
+      assert.equal(ins.patchSha256, f.patchSha256);
+    }
+
+    // 2. Real CLI --base v0.1.18 --dry-run --json auto-switches to compat-patches via targets.json
+    const cliRes = NodeChildProcess.spawnSync(
+      K3_CLI,
+      ["sync", "--base", "v0.1.18", "--dry-run", "--json"],
+      {
+        cwd: DEFAULT_REPO_ROOT,
+        encoding: "utf8",
+      },
+    );
+    assert.equal(cliRes.status, 0, cliRes.stderr || cliRes.stdout);
+    const dryPayload = JSON.parse(cliRes.stdout);
+    assert.equal(dryPayload.overallStatus, "dry_run_ok");
+    assert.equal(dryPayload.syncMode, "compat-patches");
+    assert.equal(dryPayload.target, "v0.1.18");
+    assert.equal(dryPayload.strict, true);
+    assert.equal(dryPayload.selectedFeatures.length, 14);
+    assert.ok(dryPayload.selectedFeatures.every((f) => f.valid && f.patchFile && f.patchSha256));
+
+    // 3. Full Phase 1 + Phase 2 apply + real contamination check + MANIFEST.sha256 + proof.json -> verifyBundleIntegrity!
+    const tmpBase = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "k3-v18-compat-"));
+    const outDir = NodePath.join(tmpBase, "v18-bundle");
+    let capturedTouchedFiles = null;
+    try {
+      const syncRes = runK3Sync({
+        repoRoot: DEFAULT_REPO_ROOT,
+        base: "v0.1.18",
+        outDir,
+        _ensureWorktreeDependencies: makeFakeDepsOk(),
+        _runFeatureTests: makeFakePassTests(),
+        _runCombinedVerification: (wt, survivingFeatures, opts) => {
+          capturedTouchedFiles = opts._touchedFiles;
+          return makeFakePassCombined()(wt, survivingFeatures);
+        },
+      });
+      assert.equal(syncRes.overallStatus, "passed", syncRes.reason || "");
+      assert.equal(syncRes.exitCode, 0);
+      assert.equal(syncRes.reflected, true);
+      assert.equal(syncRes.syncMode, "compat-patches");
+      assert.equal(syncRes.target, "v0.1.18");
+      assert.equal(syncRes.featureResults.length, 14);
+      assert.ok(
+        syncRes.featureResults.every(
+          (r) => r.status === "passed" && r.applyMethod === "compat-patch-3way",
+        ),
+      );
+      assert.ok(
+        Array.isArray(capturedTouchedFiles) &&
+          capturedTouchedFiles.includes("packages/client-runtime/src/state/threadListLayout.ts"),
+        "Expected v0.1.18 strict-section-collapse to touch packages/client-runtime/src/state/threadListLayout.ts",
+      );
+      assert.ok(syncRes.commands.dryRunRecover.includes("k3 recover --bundle"));
+      assert.ok(syncRes.commands.applyRecover.includes("k3 recover --bundle"));
+      assert.ok(NodeFS.existsSync(syncRes.artifact.manifestPath));
+      assert.ok(NodeFS.existsSync(syncRes.artifact.proofPath));
+
+      const verified = verifyBundleIntegrity({
+        bundleDir: syncRes.artifact.artifactDir,
+        distDir: syncRes.artifact.distDir,
+        targetEntry: v18Target,
+        appCommit: V18_BASE_SHA,
+      });
+      assert.equal(verified.verified, true);
+      assert.equal(verified.distFileCount, 1);
+      assert.equal(verified.syncReport.includedFeatureIds.length, 14);
+      assert.ok(verified.proof !== null);
+      assert.equal(verified.proof.upstreamCommit, V18_BASE_SHA);
+      assert.equal(verified.proof.requiredFeatureCount, 14);
+
+      // 4. Tamper test: mutate 1 byte of a compat .patch file -> runK3Sync MUST fail closed with SHA-256 mismatch!
+      const tamperedCompatDir = NodePath.join(tmpBase, "tampered-v18");
+      const tamperedPatchesDir = NodePath.join(tamperedCompatDir, "patches");
+      NodeFS.mkdirSync(tamperedPatchesDir, { recursive: true });
+      const origCompatDir = NodePath.dirname(V18_COMPAT_MANIFEST_PATH);
+      NodeFS.copyFileSync(
+        V18_COMPAT_MANIFEST_PATH,
+        NodePath.join(tamperedCompatDir, "manifest.json"),
+      );
+      for (const file of NodeFS.readdirSync(NodePath.join(origCompatDir, "patches"))) {
+        NodeFS.copyFileSync(
+          NodePath.join(origCompatDir, "patches", file),
+          NodePath.join(tamperedPatchesDir, file),
+        );
+      }
+      const victimPatch = NodePath.join(tamperedPatchesDir, "sidebar-empty-inbox-align.patch");
+      NodeFS.appendFileSync(victimPatch, " ", "utf8");
+
+      const tamperOutDir = NodePath.join(tmpBase, "tamper-out");
+      const tamperRes = runK3Sync({
+        repoRoot: DEFAULT_REPO_ROOT,
+        manifestPath: NodePath.join(tamperedCompatDir, "manifest.json"),
+        manifestPathExplicit: true,
+        base: "v0.1.18",
+        outDir: tamperOutDir,
+        _ensureWorktreeDependencies: makeFakeDepsOk(),
+        _runFeatureTests: makeFakePassTests(),
+        _runCombinedVerification: makeFakePassCombined(),
+      });
+      assert.equal(tamperRes.overallStatus, "failed");
+      assert.equal(tamperRes.exitCode, 1);
+      assert.equal(tamperRes.reflected, false);
+      assert.equal(NodeFS.existsSync(tamperOutDir), false);
+      const victimRes = tamperRes.featureResults.find((r) => r.id === "sidebar-empty-inbox-align");
+      assert.equal(victimRes.status, "failed");
+      assert.match(victimRes.reason, /SHA-256/);
+    } finally {
+      NodeFS.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
+  it("10. parsePatchTouchedPaths ignores hunk-body ---/+++ lines and supports copy from / copy to headers", () => {
+    const patchWithTrickyHunk = [
+      "From: someone",
+      "--- a/should-be-ignored-preamble.ts",
+      "+++ b/also-ignored-preamble.ts",
+      "diff --git a/apps/web/src/k3/demo.ts b/apps/web/src/k3/demo.ts",
+      "index 1111111..2222222 100644",
+      "--- a/apps/web/src/k3/demo.ts",
+      "+++ b/apps/web/src/k3/demo.ts",
+      "@@ -1,4 +1,4 @@",
+      " const keep = 1;",
+      "--- a/apps/server/src/fake-deleted-hunk-line.ts",
+      "+++ b/apps/server/src/fake-added-hunk-line.ts",
+      "-rename from apps/server/src/not-a-header.ts",
+      "+copy to apps/server/src/not-a-header-either.ts",
+      "diff --git a/apps/web/src/k3/template.ts b/apps/web/src/k3/copied.ts",
+      "similarity index 100%",
+      "copy from apps/web/src/k3/template.ts",
+      "copy to apps/web/src/k3/copied.ts",
+      "diff --git a/apps/web/src/k3/icon.bin b/apps/web/src/k3/icon.bin",
+      "GIT binary patch",
+      "--- a/apps/server/src/fake-binary-body.ts",
+      "+++ b/apps/server/src/fake-binary-body.ts",
+      "",
+    ].join("\n");
+
+    const touched = parsePatchTouchedPaths(patchWithTrickyHunk);
+    assert.deepEqual(touched, [
+      "apps/web/src/k3/demo.ts",
+      "apps/web/src/k3/template.ts",
+      "apps/web/src/k3/copied.ts",
+      "apps/web/src/k3/icon.bin",
+    ]);
+
+    // Copy headers with a path distinct from diff --git or referencing source/dest are captured cleanly
+    const copyHeaderOnly = [
+      "diff --git a/apps/web/src/k3/a.ts b/apps/web/src/k3/b.ts",
+      "copy from apps/web/src/k3/origin.ts",
+      "copy to apps/web/src/k3/dest.ts",
+      "",
+    ].join("\n");
+    const copyTouched = parsePatchTouchedPaths(copyHeaderOnly);
+    assert.ok(copyTouched.includes("apps/web/src/k3/origin.ts"));
+    assert.ok(copyTouched.includes("apps/web/src/k3/dest.ts"));
+  });
+
+  it("11. normalizeCodeFormattingTokens protects string/comment literals, preserves ASI newlines, and skips non-JS/TS files like .css", () => {
+    // 1. String literals (single, double, template, $-escapes) and comments MUST remain verbatim
+    assert.notEqual(
+      normalizeCodeFormattingTokens('const msg = "a, b";'),
+      normalizeCodeFormattingTokens('const msg = "a,b";'),
+    );
+    assert.notEqual(
+      normalizeCodeFormattingTokens("const s = 'a, ]';"),
+      normalizeCodeFormattingTokens("const s = 'a]';"),
+    );
+    assert.notEqual(
+      normalizeCodeFormattingTokens("const t = `a, b`;"),
+      normalizeCodeFormattingTokens("const t = `a,b`;"),
+    );
+    assert.notEqual(
+      normalizeCodeFormattingTokens("// keep, space\nconst x = 1;"),
+      normalizeCodeFormattingTokens("// keep,space\nconst x = 1;"),
+    );
+    assert.notEqual(
+      normalizeCodeFormattingTokens("/* keep, space */ const x = 1;"),
+      normalizeCodeFormattingTokens("/* keep,space */ const x = 1;"),
+    );
+    // Replacer must not corrupt $1 / $& inside protected strings
+    assert.ok(normalizeCodeFormattingTokens('const r = "$1 $& , ";').includes('"$1 $& , "'));
+
+    // 2. ASI-sensitive keywords MUST preserve separating line breaks
+    assert.notEqual(
+      normalizeCodeFormattingTokens("function f() {\n  return\n  x;\n}"),
+      normalizeCodeFormattingTokens("function f() {\n  return x;\n}"),
+    );
+    assert.notEqual(
+      normalizeCodeFormattingTokens("function f() {\n  return\n  (a + b);\n}"),
+      normalizeCodeFormattingTokens("function f() {\n  return (a + b);\n}"),
+    );
+    assert.notEqual(
+      normalizeCodeFormattingTokens("function f() {\n  return /* c */\n  x;\n}"),
+      normalizeCodeFormattingTokens("function f() {\n  return /* c */ x;\n}"),
+    );
+    assert.notEqual(
+      normalizeCodeFormattingTokens("function f() {\n  throw\n  err;\n}"),
+      normalizeCodeFormattingTokens("function f() {\n  throw err;\n}"),
+    );
+    assert.notEqual(
+      normalizeCodeFormattingTokens("outer: for (;;) {\n  break\n  outer;\n}"),
+      normalizeCodeFormattingTokens("outer: for (;;) {\n  break outer;\n}"),
+    );
+    assert.notEqual(
+      normalizeCodeFormattingTokens("outer: for (;;) {\n  continue\n  outer;\n}"),
+      normalizeCodeFormattingTokens("outer: for (;;) {\n  continue outer;\n}"),
+    );
+    assert.notEqual(
+      normalizeCodeFormattingTokens("function* g() {\n  yield\n  val;\n}"),
+      normalizeCodeFormattingTokens("function* g() {\n  yield val;\n}"),
+    );
+
+    // 3. Non-JS/TS files (.css, .json, .md) MUST NEVER use formatting-only equivalence
+    assert.equal(
+      isFormatOnlyEquivalent(
+        "apps/web/src/styles/app.css",
+        ".foo [bar] { color: red; }",
+        ".foo[bar] { color: red; }",
+      ),
+      false,
+    );
+    assert.equal(isFormatOnlyEquivalent("apps/web/package.json", '{ "a": 1 }', '{"a":1}'), false);
+
+    // 4. Genuine import formatting whitespace & trailing-comma differences in .ts/.tsx STILL match
+    assert.equal(
+      isFormatOnlyEquivalent(
+        "apps/web/src/components/Sidebar.tsx",
+        'import { alpha, beta } from "./mod";\nexport const x = [1, 2];\n',
+        'import {\n  alpha,\n  beta,\n} from "./mod";\nexport const x = [\n  1,\n  2,\n];\n',
+      ),
+      true,
+    );
+  });
+
+  it("12. rejects compat patch inside symlinked parent directory escaping compatDir and rejects symlinks inside artifact dist dir", () => {
+    const tmpBase = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "k3-symlink-guard-"));
+    try {
+      // A. Symlinked parent directory (compatDir/patches -> outsideDir) MUST be rejected fail-closed!
+      const compatDir = NodePath.join(tmpBase, "compat");
+      const outsideDir = NodePath.join(tmpBase, "outside-patches");
+      NodeFS.mkdirSync(compatDir, { recursive: true });
+      NodeFS.mkdirSync(outsideDir, { recursive: true });
+
+      const patchBody = [
+        "diff --git a/apps/web/src/k3/escaped.ts b/apps/web/src/k3/escaped.ts",
+        "new file mode 100644",
+        "--- /dev/null",
+        "+++ b/apps/web/src/k3/escaped.ts",
+        "@@ -0,0 +1 @@",
+        "+export const escaped = true;",
+        "",
+      ].join("\n");
+      const outsidePatchFile = NodePath.join(outsideDir, "escaped.patch");
+      NodeFS.writeFileSync(outsidePatchFile, patchBody, "utf8");
+      const patchSha256 = NodeCrypto.createHash("sha256").update(patchBody, "utf8").digest("hex");
+
+      // Symlink parent dir `patches` -> `outsideDir` so leaf `lstatSync` sees a regular file!
+      NodeFS.symlinkSync(outsideDir, NodePath.join(compatDir, "patches"), "dir");
+
+      const feature = {
+        id: "escaped-feat",
+        name: "Escaped Patch Feature",
+        patchFile: "patches/escaped.patch",
+        patchSha256,
+        allowedPaths: ["apps/web/src/k3/**"],
+        tests: [],
+        _compatDir: compatDir,
+      };
+
+      const verified = resolveVerifiedCompatPatch(feature);
+      assert.equal(verified.ok, false);
+      assert.match(verified.reason, /compatDir 外へ脱出|シンボリックリンク/);
+
+      const inspected = inspectFeatureDiff(DEFAULT_REPO_ROOT, feature);
+      assert.equal(inspected.ok, false);
+      assert.equal(inspected.status, "failed");
+      assert.match(inspected.reason, /compatDir 外へ脱出|シンボリックリンク/);
+
+      const applyRes = applyFeatureToWorktree(DEFAULT_REPO_ROOT, tmpBase, feature, {
+        compatDir,
+        patchPath: NodePath.join(compatDir, "patches", "escaped.patch"),
+        targetFiles: ["apps/web/src/k3/escaped.ts"],
+      });
+      assert.equal(applyRes.ok, false);
+      assert.equal(applyRes.status, "failed");
+      assert.match(applyRes.reason, /compatDir 外へ脱出|シンボリックリンク/);
+
+      // B. Symlink inside distSrcDir passed to publishArtifactAtomically MUST throw explicitly!
+      const fakeRepo = NodePath.join(tmpBase, "repo");
+      const distSrc = NodePath.join(tmpBase, "dist-with-symlink");
+      const externalSecret = NodePath.join(tmpBase, "external-secret.txt");
+      const outDir = NodePath.join(tmpBase, "out-artifact");
+      NodeFS.mkdirSync(fakeRepo, { recursive: true });
+      NodeFS.mkdirSync(distSrc, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(distSrc, "index.html"), "<!doctype html>\n", "utf8");
+      NodeFS.writeFileSync(externalSecret, "secret", "utf8");
+      NodeFS.symlinkSync(externalSecret, NodePath.join(distSrc, "leak.txt"));
+
+      assert.throws(
+        () =>
+          publishArtifactAtomically(
+            outDir,
+            fakeRepo,
+            distSrc,
+            {
+              artifactKind: K3_SYNC_ARTIFACT_KIND,
+              schemaVersion: 1,
+              upstreamBase: { commit: "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff" },
+              includedFeatures: [],
+            },
+            "",
+          ),
+        /Refusing symlink inside artifact dist directory/i,
+      );
+      assert.equal(NodeFS.existsSync(outDir), false);
     } finally {
       NodeFS.rmSync(tmpBase, { recursive: true, force: true });
     }

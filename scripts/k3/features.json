@@ -405,6 +405,170 @@
       "fixHint": "ブランチ k3/project-last-thread の apps/web/src/components/Sidebar.tsx および apps/web/src/k3/projectLastThread/"
     },
     {
+      "id": "sidebar-scope-header",
+      "name": "サイドバープロジェクトスコープヘッダーと受信箱枠線クリップ修正 (Sidebar Scope Header)",
+      "enabled": true,
+      "branch": "k3/v0.1.16",
+      "originUpstreamSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseSha": "d3fe94d343e749e35bec76d527ba3234329ade06",
+      "pinnedSha": "3223fb5bb5c1a22eaf6a94c2708e03c828687985",
+      "dependsOn": ["sidebar-inbox", "sidebar-inbox-default-collapsed", "sidebar-unified-shelves"],
+      "allowedPaths": [
+        "apps/web/src/components/Sidebar.browser.test.tsx",
+        "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/k3/sidebarInbox/**"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": ["K3SidebarScopeHeader"],
+      "tests": [
+        {
+          "name": "sidebar-scope-header-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": ["exec", "vp", "test", "run", "src/k3/sidebarInbox/__tests__/model.test.ts"],
+          "requiresBrowser": false
+        },
+        {
+          "name": "sidebar-scope-header-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "コミット 3223fb5bb5 (PR #11) の apps/web/src/components/Sidebar.tsx、K3SidebarScopeHeader.tsx、sidebarInbox.css"
+    },
+    {
+      "id": "sidebar-scoped-empty-state",
+      "name": "受信箱シェルフ有効時の冗長な空状態非表示 (Sidebar Scoped Empty State)",
+      "enabled": true,
+      "branch": "k3/v0.1.16",
+      "originUpstreamSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseSha": "3223fb5bb5c1a22eaf6a94c2708e03c828687985",
+      "pinnedSha": "93df47df1b3e84b4caf016b7b56e68e1a153ff3b",
+      "dependsOn": [
+        "sidebar-inbox",
+        "sidebar-inbox-default-collapsed",
+        "sidebar-unified-shelves",
+        "sidebar-scope-header"
+      ],
+      "allowedPaths": [
+        "apps/web/src/components/Sidebar.browser.test.tsx",
+        "apps/web/src/components/Sidebar.tsx"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": [],
+      "tests": [
+        {
+          "name": "sidebar-scoped-empty-state-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/components/Sidebar.browser.test.tsx",
+            "-t",
+            "k3 sidebar scoped empty state"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "コミット 93df47df1b (PR #12) の apps/web/src/components/Sidebar.tsx および Sidebar.browser.test.tsx"
+    },
+    {
+      "id": "sidebar-empty-inbox-align",
+      "name": "空の受信箱ラベルとシェルフ見出しの左揃え (Sidebar Empty Inbox Align)",
+      "enabled": true,
+      "branch": "k3/v0.1.16",
+      "originUpstreamSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseSha": "93df47df1b3e84b4caf016b7b56e68e1a153ff3b",
+      "pinnedSha": "bbc3e460d1c631b8edcc3f8bbbe53daa6e159a97",
+      "dependsOn": [
+        "sidebar-inbox",
+        "sidebar-inbox-default-collapsed",
+        "sidebar-unified-shelves",
+        "sidebar-scope-header"
+      ],
+      "allowedPaths": [
+        "apps/web/src/k3/sidebarInbox/sidebarInbox.css",
+        "apps/web/src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": [],
+      "tests": [
+        {
+          "name": "sidebar-empty-inbox-align-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "コミット bbc3e460d1 (PR #13) の apps/web/src/k3/sidebarInbox/sidebarInbox.css および K3SidebarInbox.browser.test.tsx"
+    },
+    {
+      "id": "spotlight-jk-window-nav",
+      "name": "スポットライト j/k ウィンドウレベル移動継続 (Spotlight j/k Window Nav)",
+      "enabled": true,
+      "branch": "k3/v0.1.16",
+      "originUpstreamSha": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseSha": "bbc3e460d1c631b8edcc3f8bbbe53daa6e159a97",
+      "pinnedSha": "4a0210bf3c9257a49d01a59ad2844334aa2e7615",
+      "dependsOn": ["command-spotlight", "command-detail-panel", "skill-content-panel"],
+      "allowedPaths": [
+        "apps/web/src/k3/commandDetail/__tests__/K3CommandDetail.browser.test.tsx",
+        "apps/web/src/k3/commandSpotlight/K3CommandSpotlightProvider.tsx",
+        "apps/web/src/k3/commandSpotlight/K3TurnSpotlightHost.tsx",
+        "apps/web/src/k3/commandSpotlight/__tests__/navigation.test.ts",
+        "apps/web/src/k3/commandSpotlight/navigation.ts"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": ["findActiveSpotlightIndex"],
+      "tests": [
+        {
+          "name": "spotlight-jk-window-nav-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandSpotlight/__tests__/navigation.test.ts"
+          ],
+          "requiresBrowser": false
+        },
+        {
+          "name": "spotlight-jk-window-nav-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandDetail/__tests__/K3CommandDetail.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "コミット 4a0210bf3c (PR #9) の K3CommandSpotlightProvider.tsx、K3TurnSpotlightHost.tsx、navigation.ts"
+    },
+    {
       "id": "thread-link-panel",
       "name": "子セッションリンクの右パネルタブ展開 (Thread Link Panel)",
       "enabled": true,

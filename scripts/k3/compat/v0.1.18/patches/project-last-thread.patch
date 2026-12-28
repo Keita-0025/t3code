@@ -1,0 +1,2418 @@
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 6f6a9f64..43d34c3b 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -326,6 +326,10 @@ import {
+   SidebarSectionHeader,
+   SidebarSectionPlaceholder,
+ } from "./sidebar/SidebarListMarkers";
++import {
++  useK3ProjectLastThreadController,
++  useK3ProjectLastThreadSync,
++} from "../k3/projectLastThread";
+ 
+ declare module "@tanstack/react-router" {
+   interface HistoryState {
+@@ -1350,6 +1354,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     routeDraftRedirect,
+   );
+   const routeThreadKey = routeThreadRef ? scopedThreadKey(routeThreadRef) : null;
++  const k3ProjectLastThread = useK3ProjectLastThreadController();
+   const pagePanelRef = usePagePanelRef();
+   const shortcutPanelRef = routeThreadRef ?? pagePanelRef;
+ 
+@@ -1360,6 +1365,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     clearSelection();
+     setPersistedProjectScopeKeys(keys);
+     scrollSidebarToTop(sidebarContentRef.current);
++    k3ProjectLastThread.handleExplicitScopeChange(keys);
+   });
+   // A scope whose project is gone reads as all projects once every snapshot has
+   // loaded. The stored keys are left alone, so the scope returns with its project.
+@@ -1407,6 +1413,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       : routeUtilityPathname === null
+         ? null
+         : `page:${routeUtilityPathname}`);
++  k3ProjectLastThread.suppressStaleRouteReveal(routeReveal, routeRevealKey);
+ 
+   // History, the palette and links can open a thread the scope hides or the list
+   // scrolled away; a remount starts at the top, so each mount scrolls to the open
+@@ -1931,6 +1938,36 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     unsubscribeBlocked();
+   };
+ 
++  useK3ProjectLastThreadSync(k3ProjectLastThread, {
++    routeTarget,
++    routeThreadRef,
++    routeRowThreadKey,
++    routeDraftThread,
++    routeDraftRedirect,
++    routeRevealKey,
++    threads,
++    scopeGroups,
++    projectScopeKeys,
++    scopedProjectGroups,
++    activeThreads,
++    pinnedThreads,
++    workingThreads,
++    navigateToThread,
++    navigateToDraft,
++    handleNewThread,
++    resolveNewDraftProjectRef: (group) => {
++      const [entry] = buildSidebarProjectPickerEntries({
++        groups: [group],
++        preferredProjectRef: resolveThreadActionProjectRef({
++          ...newThreadContext,
++          activeThread: newThreadContext.activeThread ?? undefined,
++        }),
++      });
++      const target = entry?.targetProject ?? group;
++      return scopeProjectRef(target.environmentId, target.id);
++    },
++  });
++
+   const changeThreadSearch = (query: string) => {
+     setThreadSearchQuery(query);
+     searchHighlight.setState({ key: null, isKeyboard: false, scrollIntoView: true });
+diff --git a/apps/web/src/k3/projectLastThread/__tests__/K3ProjectLastThread.browser.test.tsx b/apps/web/src/k3/projectLastThread/__tests__/K3ProjectLastThread.browser.test.tsx
+new file mode 100644
+index 00000000..f0f9f542
+--- /dev/null
++++ b/apps/web/src/k3/projectLastThread/__tests__/K3ProjectLastThread.browser.test.tsx
+@@ -0,0 +1,594 @@
++import {
++  createMemoryHistory,
++  createRootRoute,
++  createRoute,
++  createRouter,
++  Outlet,
++  RouterProvider,
++  useParams,
++  useRouter,
++} from "@tanstack/react-router";
++import {
++  scopeProjectRef,
++  scopeThreadRef,
++  scopedThreadKey,
++} from "@t3tools/client-runtime/environment";
++import {
++  pickableProjectGroups,
++  selectProjectGroupingSettings,
++} from "@t3tools/client-runtime/state/project-grouping";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
++import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
++import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
++import { useEffect, useRef } from "react";
++import { describe, expect, it, vi } from "vite-plus/test";
++import { page, userEvent } from "vite-plus/test/browser";
++
++import { act, render } from "../../../../test/render";
++import {
++  resolveSidebarRouteReveal,
++  type SidebarRouteReveal,
++} from "../../../components/sidebar/routeReveal";
++import { SidebarProjectScopeMenu } from "../../../components/sidebar/SidebarProjectScopeMenu";
++import { SidebarProvider } from "../../../components/ui/sidebar";
++import { DraftId, useComposerDraftStore } from "../../../composerDraftStore";
++import { useThreadRouteTarget } from "../../../hooks/useThreadRouteTarget";
++import {
++  buildSidebarProjectSnapshots,
++  resolveSidebarProjectScope,
++} from "../../../sidebarProjectGrouping";
++import { makeThreadFixture } from "../../../test-fixtures";
++import type { Project } from "../../../types";
++import { useUiStateStore } from "../../../uiStateStore";
++import { rememberProjectChat, resetK3ProjectLastThreadStorage } from "../storage";
++import {
++  useK3ProjectLastThreadController,
++  useK3ProjectLastThreadSync,
++} from "../useK3ProjectLastThread";
++
++const ENV_LOCAL = EnvironmentId.make("local");
++const ENV_REMOTE = EnvironmentId.make("remote");
++
++function makeProject(id: string, title: string, environmentId: EnvironmentId = ENV_LOCAL): Project {
++  return {
++    id: ProjectId.make(id),
++    environmentId,
++    title,
++    workspaceRoot: `/projects/${environmentId}/${id}`,
++    repositoryIdentity: null,
++    defaultModelSelection: null,
++    createdAt: "2026-01-01T00:00:00.000Z",
++    updatedAt: "2026-01-01T00:00:00.000Z",
++    scripts: [],
++  };
++}
++
++function makeThread(
++  id: string,
++  projectId: ProjectId,
++  title: string,
++  options?: {
++    environmentId?: EnvironmentId;
++    updatedAt?: string;
++    createdAt?: string;
++    archivedAt?: string | null;
++  },
++): EnvironmentThreadShell {
++  return makeThreadFixture({
++    environmentId: options?.environmentId ?? ENV_LOCAL,
++    id: ThreadId.make(id),
++    projectId,
++    title,
++    createdAt: options?.createdAt ?? "2026-12-19T00:00:00.000Z",
++    updatedAt: options?.updatedAt ?? "2026-12-19T00:00:00.000Z",
++    archivedAt: options?.archivedAt ?? null,
++  });
++}
++
++interface HarnessProps {
++  readonly projects: readonly Project[];
++  readonly threads: readonly EnvironmentThreadShell[];
++  readonly routeReveal: SidebarRouteReveal;
++  readonly handleNewThread: (
++    projectRef: ScopedProjectRef,
++  ) => Promise<{ draftId: DraftId; threadId: ThreadId } | null>;
++  readonly onReverseFollow?: () => void;
++}
++
++function buildSnapshots(projects: readonly Project[]) {
++  return buildSidebarProjectSnapshots({
++    projects,
++    settings: selectProjectGroupingSettings(DEFAULT_CLIENT_SETTINGS),
++    primaryEnvironmentId: ENV_LOCAL,
++    resolveEnvironmentLabel: (envId) => (envId === ENV_LOCAL ? "Local" : "Remote"),
++  });
++}
++
++function K3ProjectSwitchHarness({
++  projects,
++  threads,
++  routeReveal,
++  handleNewThread,
++  onReverseFollow,
++}: HarnessProps) {
++  const router = useRouter();
++  const routeTarget = useThreadRouteTarget();
++  const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
++  const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
++  const routeDraftThread = useComposerDraftStore((store) =>
++    routeTarget?.kind === "draft" ? store.getDraftSession(routeTarget.draftId) : null,
++  );
++  const routeDraftRedirect = useComposerDraftStore((store) =>
++    routeTarget?.kind === "draft" ? store.getPromotedDraftRedirect(routeTarget.draftId) : null,
++  );
++
++  const groupingSettings = selectProjectGroupingSettings(DEFAULT_CLIENT_SETTINGS);
++  const projectGroups = buildSnapshots(projects);
++  const scopeGroups = pickableProjectGroups(projectGroups);
++
++  const k3ProjectLastThread = useK3ProjectLastThreadController();
++  const setProjectScopeKeys = (keys: readonly string[]) => {
++    setPersistedProjectScopeKeys(keys);
++    k3ProjectLastThread.handleExplicitScopeChange(keys);
++  };
++
++  const {
++    projectScopeKeys: chosenProjectScopeKeys,
++    projectGroups: chosenProjectGroups,
++    scopedProjectKeys: chosenScopeProjectKeys,
++  } = resolveSidebarProjectScope({
++    groups: projectGroups,
++    keys: persistedProjectScopeKeys,
++    settings: groupingSettings,
++    canClearMissingScope: true,
++  });
++
++  const routeThreadRef: ScopedThreadRef | null =
++    routeTarget?.kind === "server"
++      ? routeTarget.threadRef
++      : (routeDraftThread?.promotedTo ?? routeDraftRedirect ?? null);
++  const routeRowThreadKey = routeThreadRef ? scopedThreadKey(routeThreadRef) : null;
++  const routeRevealKey =
++    routeRowThreadKey ?? (routeTarget?.kind === "draft" ? `draft:${routeTarget.draftId}` : null);
++  k3ProjectLastThread.suppressStaleRouteReveal(routeReveal, routeRevealKey);
++
++  const { hiddenThread: revealHiddenThread } = resolveSidebarRouteReveal({
++    reveal: routeReveal,
++    routeKey: routeRevealKey,
++    routeKeyInPlace: routeDraftThread?.promotedTo != null,
++    isSearching: false,
++    scopedProjectKeys: chosenScopeProjectKeys,
++    delegatedUnderParent: new Set(),
++    findThread: (key) =>
++      key === routeRowThreadKey
++        ? threads.find(
++            (candidate) =>
++              scopedThreadKey(scopeThreadRef(candidate.environmentId, candidate.id)) === key,
++          )
++        : undefined,
++  });
++  const revealWidensScope = revealHiddenThread !== null;
++
++  const targetFollowGroup =
++    revealWidensScope && routeRowThreadKey !== null
++      ? (() => {
++          const found = threads.find(
++            (candidate) =>
++              scopedThreadKey(scopeThreadRef(candidate.environmentId, candidate.id)) ===
++              routeRowThreadKey,
++          );
++          if (!found) return null;
++          return (
++            scopeGroups.find((group) =>
++              group.memberProjectRefs.some(
++                (ref) =>
++                  ref.environmentId === found.environmentId && ref.projectId === found.projectId,
++              ),
++            ) ?? null
++          );
++        })()
++      : null;
++
++  const projectScopeKeys = revealWidensScope
++    ? targetFollowGroup
++      ? [targetFollowGroup.projectKey]
++      : []
++    : chosenProjectScopeKeys;
++  const scopedProjectGroups = revealWidensScope
++    ? targetFollowGroup
++      ? [targetFollowGroup]
++      : []
++    : chosenProjectGroups;
++  const scopedProjectKeys = revealWidensScope
++    ? targetFollowGroup
++      ? new Set(
++          targetFollowGroup.memberProjectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`),
++        )
++      : null
++    : chosenScopeProjectKeys;
++
++  // Mirrors Sidebar's reverse follow writeback (projectScopeFollow).
++  useEffect(() => {
++    if (!revealWidensScope) return;
++    onReverseFollow?.();
++    setPersistedProjectScopeKeys(targetFollowGroup ? [targetFollowGroup.projectKey] : []);
++  }, [onReverseFollow, revealWidensScope, setPersistedProjectScopeKeys, targetFollowGroup]);
++
++  const activeThreads = threads
++    .filter((thread) => {
++      if (thread.archivedAt !== null) return false;
++      if (scopedProjectKeys === null) return true;
++      return scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`);
++    })
++    .toSorted((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
++
++  const navigateToThread = (threadRef: ScopedThreadRef) =>
++    router.navigate({
++      to: "/$environmentId/$threadId",
++      params: { environmentId: threadRef.environmentId, threadId: threadRef.threadId },
++    });
++
++  const navigateToDraft = (draftId: DraftId) => {
++    void router.navigate({ to: "/draft/$draftId", params: { draftId } });
++  };
++
++  useK3ProjectLastThreadSync(k3ProjectLastThread, {
++    routeTarget,
++    routeThreadRef,
++    routeRowThreadKey,
++    routeDraftThread,
++    routeDraftRedirect,
++    routeRevealKey,
++    threads,
++    scopeGroups,
++    projectScopeKeys,
++    scopedProjectGroups,
++    activeThreads,
++    pinnedThreads: [],
++    workingThreads: [],
++    navigateToThread,
++    navigateToDraft,
++    handleNewThread,
++    resolveNewDraftProjectRef: (group) => scopeProjectRef(group.environmentId, group.id),
++  });
++
++  const toggleProjectScopeKey = (key: string) => {
++    setProjectScopeKeys(
++      projectScopeKeys.includes(key)
++        ? projectScopeKeys.filter((candidate) => candidate !== key)
++        : [...projectScopeKeys, key],
++    );
++  };
++
++  const scopeTriggerRef = useRef<HTMLButtonElement | null>(null);
++
++  return (
++    <div className="flex h-screen w-full gap-4 p-4">
++      <div className="w-72 space-y-3">
++        <SidebarProjectScopeMenu
++          triggerRef={scopeTriggerRef}
++          environments={[]}
++          excludedEnvironmentIds={new Set()}
++          onChangeEnvironmentFilter={() => {}}
++          scopeGroups={scopeGroups}
++          scopedProjectGroups={scopedProjectGroups}
++          projectScopeKeys={projectScopeKeys}
++          showProjectEnvironments
++          primaryEnvironmentId={ENV_LOCAL}
++          environmentMachineById={new Map()}
++          keybindings={[]}
++          onSetProjectScopeKeys={setProjectScopeKeys}
++          onToggleProjectScopeKey={toggleProjectScopeKey}
++          onOpenProjectSettings={() => {}}
++          onOpenAddProject={() => {}}
++        />
++        <div data-testid="active-scope">{projectScopeKeys.join(",") || "ALL"}</div>
++        <ul>
++          {activeThreads.map((thread) => (
++            <li key={`${thread.environmentId}:${thread.id}`}>
++              <button
++                type="button"
++                onClick={() =>
++                  void navigateToThread(scopeThreadRef(thread.environmentId, thread.id))
++                }
++              >
++                {thread.title}
++              </button>
++            </li>
++          ))}
++        </ul>
++      </div>
++      <div data-testid="main-outlet">
++        <Outlet />
++      </div>
++    </div>
++  );
++}
++
++function ThreadRouteView() {
++  const params = useParams({ strict: false });
++  return (
++    <div data-testid="route-thread">{`${params.environmentId ?? ""}:${params.threadId ?? ""}`}</div>
++  );
++}
++
++function DraftRouteView() {
++  const params = useParams({ strict: false });
++  return <div data-testid="route-draft">{`draft:${params.draftId ?? ""}`}</div>;
++}
++
++function createHarnessRouter(initialEntry: string, props: HarnessProps) {
++  const rootRoute = createRootRoute({
++    component: () => (
++      <SidebarProvider>
++        <K3ProjectSwitchHarness {...props} />
++      </SidebarProvider>
++    ),
++  });
++  const indexRoute = createRoute({
++    getParentRoute: () => rootRoute,
++    path: "/",
++    component: () => <div data-testid="route-index">index</div>,
++  });
++  const threadRoute = createRoute({
++    getParentRoute: () => rootRoute,
++    path: "/$environmentId/$threadId",
++    component: ThreadRouteView,
++  });
++  const draftRoute = createRoute({
++    getParentRoute: () => rootRoute,
++    path: "/draft/$draftId",
++    component: DraftRouteView,
++  });
++  return createRouter({
++    routeTree: rootRoute.addChildren([indexRoute, threadRoute, draftRoute]),
++    history: createMemoryHistory({ initialEntries: [initialEntry] }),
++    disableGlobalCatchBoundary: true,
++  });
++}
++
++async function selectProjectFromPicker(name: string, options?: { shift?: boolean }) {
++  const trigger = page.getByRole("combobox");
++  await userEvent.click(trigger);
++  const option = page.getByRole("option", { name: new RegExp(name) }).first();
++  await expect.element(option).toBeVisible();
++  if (options?.shift) {
++    await userEvent.click(option, { modifiers: ["Shift"] });
++    await userEvent.keyboard("{Escape}");
++  } else {
++    await userEvent.click(option);
++  }
++}
++
++function registerCleanups(stack: DisposableStack) {
++  stack.defer(() => {
++    resetK3ProjectLastThreadStorage();
++    useUiStateStore.getState().setSidebarProjectScopeKeys([]);
++    useComposerDraftStore.setState({
++      draftsByThreadKey: {},
++      draftThreadsByThreadKey: {},
++    });
++  });
++}
++
++describe("K3 project-last-thread browser flows", () => {
++  it("restores last chat on A -> B -> A, falls back to inbox top when invalid, preserves drafts, and skips All/Multi", async () => {
++    using stack = new DisposableStack();
++    registerCleanups(stack);
++
++    const projA = makeProject("proj-a", "Alpha");
++    const projB = makeProject("proj-b", "Beta");
++    const projC = makeProject("proj-c", "EmptyGamma");
++
++    const threadA1 = makeThread("a-1", projA.id, "Alpha Older", {
++      updatedAt: "2026-12-19T08:00:00.000Z",
++    });
++    const threadA2 = makeThread("a-2", projA.id, "Alpha Active", {
++      updatedAt: "2026-12-19T09:00:00.000Z",
++    });
++    const threadB1 = makeThread("b-1", projB.id, "Beta Top", {
++      updatedAt: "2026-12-19T11:00:00.000Z",
++    });
++    const threadB2 = makeThread("b-2", projB.id, "Beta Second", {
++      updatedAt: "2026-12-19T10:00:00.000Z",
++    });
++
++    const routeReveal: SidebarRouteReveal = { observedKey: null, pendingKey: null };
++    let draftCounter = 0;
++    let routerRef: ReturnType<typeof createHarnessRouter> | null = null;
++    const handleNewThread = vi.fn(async (projectRef: ScopedProjectRef) => {
++      draftCounter += 1;
++      const draftId = DraftId.make(`draft-${draftCounter}`);
++      const threadId = ThreadId.make(`draft-thread-${draftCounter}`);
++      useComposerDraftStore.getState().setProjectDraftThreadId(projectRef, draftId, {
++        threadId,
++        createdAt: "2026-12-19T12:00:00.000Z",
++      });
++      await routerRef!.navigate({ to: "/draft/$draftId", params: { draftId } });
++      return { draftId, threadId };
++    });
++
++    const router = createHarnessRouter("/local/a-2", {
++      projects: [projA, projB, projC],
++      threads: [threadA1, threadA2, threadB1, threadB2],
++      routeReveal,
++      handleNewThread,
++    });
++    routerRef = router;
++
++    const projectGroups = buildSnapshots([projA, projB, projC]);
++    const alphaScopeKey = projectGroups.find((g) => g.id === projA.id)!.projectKey;
++    const betaScopeKey = projectGroups.find((g) => g.id === projB.id)!.projectKey;
++    useUiStateStore.getState().setSidebarProjectScopeKeys([alphaScopeKey]);
++
++    await using screen = await render(<RouterProvider router={router} />, { router: false });
++    await expect.element(screen.getByTestId("route-thread")).toHaveTextContent("local:a-2");
++
++    // 1. A -> B: Beta has no remembered chat yet -> opens inbox top (b-1).
++    await selectProjectFromPicker("Beta");
++    await vi.waitFor(() => {
++      expect(router.state.location.pathname).toBe("/local/b-1");
++    });
++
++    // Click Beta Second (b-2) inside Beta so Beta remembers b-2.
++    await userEvent.click(screen.getByRole("button", { name: "Beta Second" }));
++    await expect.element(screen.getByTestId("route-thread")).toHaveTextContent("local:b-2");
++
++    // 2. B -> A: Alpha remembers a-2 -> restores a-2!
++    await selectProjectFromPicker("Alpha");
++    await vi.waitFor(() => {
++      expect(router.state.location.pathname).toBe("/local/a-2");
++    });
++
++    // 3. A -> B: Beta remembers b-2 -> restores b-2!
++    await selectProjectFromPicker("Beta");
++    await vi.waitFor(() => {
++      expect(router.state.location.pathname).toBe("/local/b-2");
++    });
++
++    // 4. All projects -> no navigation.
++    await selectProjectFromPicker("All projects");
++    await expect.element(screen.getByTestId("active-scope")).toHaveTextContent("ALL");
++    expect(router.state.location.pathname).toBe("/local/b-2");
++
++    // 5. Alpha then Shift-select Beta (multi-project) -> no navigation away from a-2.
++    await selectProjectFromPicker("Alpha");
++    await vi.waitFor(() => {
++      expect(router.state.location.pathname).toBe("/local/a-2");
++    });
++    await selectProjectFromPicker("Beta", { shift: true });
++    await vi.waitFor(() => {
++      expect(useUiStateStore.getState().sidebarProjectScopeKeys.length).toBe(2);
++    });
++    expect(router.state.location.pathname).toBe("/local/a-2");
++
++    // 6. Empty project -> opens new draft for projC.
++    await selectProjectFromPicker("EmptyGamma");
++    await vi.waitFor(() => {
++      expect(handleNewThread).toHaveBeenCalledTimes(1);
++      expect(handleNewThread).toHaveBeenCalledWith({
++        environmentId: ENV_LOCAL,
++        projectId: projC.id,
++      });
++      expect(router.state.location.pathname).toBe("/draft/draft-1");
++    });
++
++    // 7. Type into draft-1, switch C -> A -> C: draft-1 and its text stay intact without creating a new draft.
++    await act(() => {
++      useComposerDraftStore.getState().setPrompt(DraftId.make("draft-1"), "Keep this draft text");
++    });
++    await selectProjectFromPicker("Alpha");
++    await vi.waitFor(() => {
++      expect(router.state.location.pathname).toBe("/local/a-2");
++    });
++    expect(
++      useComposerDraftStore.getState().draftsByThreadKey[DraftId.make("draft-1")]?.prompt,
++    ).toBe("Keep this draft text");
++    await selectProjectFromPicker("EmptyGamma");
++    await vi.waitFor(() => {
++      expect(router.state.location.pathname).toBe("/draft/draft-1");
++    });
++    expect(handleNewThread).toHaveBeenCalledTimes(1);
++    expect(
++      useComposerDraftStore.getState().draftsByThreadKey[DraftId.make("draft-1")]?.prompt,
++    ).toBe("Keep this draft text");
++
++    // 8. Invalidate Beta's remembered thread -> switching to Beta falls back to inbox top (b-1).
++    await selectProjectFromPicker("Alpha");
++    await vi.waitFor(() => {
++      expect(router.state.location.pathname).toBe("/local/a-2");
++    });
++    rememberProjectChat(betaScopeKey, {
++      kind: "thread",
++      environmentId: ENV_LOCAL,
++      threadId: "deleted-thread-id",
++      projectId: projB.id,
++      recordedAt: "2026-12-19T12:10:00.000Z",
++    });
++    await selectProjectFromPicker("Beta");
++    await vi.waitFor(() => {
++      expect(router.state.location.pathname).toBe("/local/b-1");
++    });
++  });
++
++  it("prevents rapid-switch races, async new-draft hijacking, reverse-follow loops, and cross-environment confusion", async () => {
++    using stack = new DisposableStack();
++    registerCleanups(stack);
++
++    const projLocal = makeProject("shared-id", "LocalApp", ENV_LOCAL);
++    const projRemote = makeProject("shared-id", "RemoteApp", ENV_REMOTE);
++    const projEmpty = makeProject("empty-id", "EmptySlow", ENV_LOCAL);
++
++    const threadLocal = makeThread("same-thread", projLocal.id, "Local Thread", {
++      environmentId: ENV_LOCAL,
++    });
++    const threadRemote = makeThread("same-thread", projRemote.id, "Remote Thread", {
++      environmentId: ENV_REMOTE,
++    });
++
++    const routeReveal: SidebarRouteReveal = { observedKey: null, pendingKey: null };
++    let resolveSlowDraft!: (value: { draftId: DraftId; threadId: ThreadId } | null) => void;
++    const handleNewThread = vi.fn(
++      () =>
++        new Promise<{ draftId: DraftId; threadId: ThreadId } | null>((resolve) => {
++          resolveSlowDraft = resolve;
++        }),
++    );
++
++    const onReverseFollow = vi.fn();
++    const router = createHarnessRouter("/local/same-thread", {
++      projects: [projLocal, projRemote, projEmpty],
++      threads: [threadLocal, threadRemote],
++      routeReveal,
++      handleNewThread,
++      onReverseFollow,
++    });
++
++    await using screen = await render(<RouterProvider router={router} />, { router: false });
++    await expect.element(screen.getByTestId("route-thread")).toHaveTextContent("local:same-thread");
++
++    // 1. Cross-environment isolation: selecting RemoteApp opens remote:same-thread.
++    await selectProjectFromPicker("RemoteApp");
++    await vi.waitFor(() => {
++      expect(router.state.location.pathname).toBe("/remote/same-thread");
++    });
++
++    // 2. Rapid switch: RemoteApp -> EmptySlow (slow async draft) -> immediately LocalApp!
++    await selectProjectFromPicker("EmptySlow");
++    await vi.waitFor(() => {
++      expect(handleNewThread).toHaveBeenCalledTimes(1);
++    });
++    await selectProjectFromPicker("LocalApp");
++    await vi.waitFor(() => {
++      expect(router.state.location.pathname).toBe("/local/same-thread");
++    });
++
++    // Stale slow draft resolves late and briefly moves router -> reconciled cleanly back to LocalApp.
++    const staleDraftId = DraftId.make("stale-empty-draft");
++    await act(async () => {
++      await router.navigate({ to: "/draft/$draftId", params: { draftId: staleDraftId } });
++      resolveSlowDraft({ draftId: staleDraftId, threadId: ThreadId.make("stale-thread") });
++    });
++
++    await vi.waitFor(() => {
++      expect(router.state.location.pathname).toBe("/local/same-thread");
++    });
++
++    // 3. Reverse follow (external navigation to RemoteApp while scoped to LocalApp) follows once without looping.
++    const beforeFollowCount = onReverseFollow.mock.calls.length;
++    await act(async () => {
++      await router.navigate({
++        to: "/$environmentId/$threadId",
++        params: { environmentId: ENV_REMOTE, threadId: threadRemote.id },
++      });
++    });
++    await expect
++      .element(screen.getByTestId("route-thread"))
++      .toHaveTextContent("remote:same-thread");
++    await vi.waitFor(() => {
++      expect(onReverseFollow.mock.calls.length).toBe(beforeFollowCount + 1);
++    });
++    expect(router.state.location.pathname).toBe("/remote/same-thread");
++  });
++});
+diff --git a/apps/web/src/k3/projectLastThread/__tests__/resolver.test.ts b/apps/web/src/k3/projectLastThread/__tests__/resolver.test.ts
+new file mode 100644
+index 00000000..7494c0b9
+--- /dev/null
++++ b/apps/web/src/k3/projectLastThread/__tests__/resolver.test.ts
+@@ -0,0 +1,437 @@
++import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { afterEach, describe, expect, it } from "vite-plus/test";
++
++import { DraftId } from "../../../composerDraftStore";
++import { resolveProjectSwitchTarget, threadCandidateKey } from "../resolver";
++import {
++  getRememberedProjectChat,
++  K3_PROJECT_LAST_THREAD_STORAGE_KEY,
++  rememberProjectChat,
++  resetK3ProjectLastThreadStorage,
++} from "../storage";
++import type {
++  K3ProjectLastThreadCandidate,
++  K3ProjectLastThreadDraftRecord,
++  K3ProjectLastThreadGroup,
++} from "../types";
++
++const envLocal = EnvironmentId.make("env-local");
++const envRemote = EnvironmentId.make("env-remote");
++
++function makeGroup(
++  projectKey: string,
++  projectId: string,
++  environmentId: EnvironmentId = envLocal,
++  extraMembers: ReadonlyArray<{ environmentId: EnvironmentId; projectId: ProjectId }> = [],
++): K3ProjectLastThreadGroup {
++  const id = ProjectId.make(projectId);
++  return {
++    projectKey,
++    id,
++    environmentId,
++    memberProjectRefs: [{ environmentId, projectId: id }, ...extraMembers],
++  };
++}
++
++function makeThread(
++  id: string,
++  projectId: string,
++  options?: { environmentId?: EnvironmentId; archivedAt?: string | null },
++): K3ProjectLastThreadCandidate {
++  return {
++    id: ThreadId.make(id),
++    environmentId: options?.environmentId ?? envLocal,
++    projectId: ProjectId.make(projectId),
++    archivedAt: options?.archivedAt ?? null,
++  };
++}
++
++function makeDraft(
++  draftId: string,
++  projectId: string,
++  options?: {
++    environmentId?: EnvironmentId;
++    threadId?: string;
++    createdAt?: string;
++    hasUserContent?: boolean;
++    promotedTo?: { environmentId: EnvironmentId; threadId: ThreadId } | null;
++  },
++): K3ProjectLastThreadDraftRecord {
++  return {
++    draftId: DraftId.make(draftId),
++    threadId: ThreadId.make(options?.threadId ?? `thread-for-${draftId}`),
++    environmentId: options?.environmentId ?? envLocal,
++    projectId: ProjectId.make(projectId),
++    createdAt: options?.createdAt ?? "2026-12-19T00:00:00.000Z",
++    promotedTo: options?.promotedTo ?? null,
++    hasUserContent: options?.hasUserContent ?? false,
++  };
++}
++
++afterEach(() => {
++  resetK3ProjectLastThreadStorage();
++});
++
++describe("resolveProjectSwitchTarget", () => {
++  const groupA = makeGroup("proj-a", "project-a");
++  const groupB = makeGroup("proj-b", "project-b");
++  const groupC = makeGroup("proj-c", "project-c");
++  const scopeGroups = [groupA, groupB, groupC] as const;
++
++  const threadA1 = makeThread("t-a1", "project-a");
++  const threadA2 = makeThread("t-a2", "project-a");
++  const threadB1 = makeThread("t-b1", "project-b");
++  const threadB2 = makeThread("t-b2", "project-b");
++
++  it("never navigates for All projects ([]) or multi-project selections", () => {
++    const allThreads = [threadA1, threadB1];
++    const validThreadKeys = new Set(allThreads.map(threadCandidateKey));
++
++    expect(
++      resolveProjectSwitchTarget({
++        scopeKeys: [],
++        scopeGroups,
++        currentRoute: {
++          kind: "thread",
++          environmentId: envLocal,
++          threadId: threadA1.id,
++          projectId: threadA1.projectId,
++        },
++        rememberedByProjectKey: getRememberedProjectChat,
++        allThreads,
++        validThreadKeys,
++        inboxThreads: allThreads,
++        drafts: [],
++      }),
++    ).toEqual({ kind: "stay", reason: "not-single-project" });
++
++    expect(
++      resolveProjectSwitchTarget({
++        scopeKeys: ["proj-a", "proj-b"],
++        scopeGroups,
++        currentRoute: {
++          kind: "thread",
++          environmentId: envLocal,
++          threadId: threadA1.id,
++          projectId: threadA1.projectId,
++        },
++        rememberedByProjectKey: getRememberedProjectChat,
++        allThreads,
++        validThreadKeys,
++        inboxThreads: allThreads,
++        drafts: [],
++      }),
++    ).toEqual({ kind: "stay", reason: "not-single-project" });
++  });
++
++  it("stays put when the user is already viewing a live thread or draft in the target project", () => {
++    const allThreads = [threadA1, threadA2];
++    const validThreadKeys = new Set(allThreads.map(threadCandidateKey));
++    rememberProjectChat("proj-a", {
++      kind: "thread",
++      environmentId: envLocal,
++      threadId: threadA1.id,
++      projectId: threadA1.projectId,
++      recordedAt: "2026-12-19T01:00:00.000Z",
++    });
++
++    expect(
++      resolveProjectSwitchTarget({
++        scopeKeys: ["proj-a"],
++        scopeGroups,
++        currentRoute: {
++          kind: "thread",
++          environmentId: envLocal,
++          threadId: threadA2.id,
++          projectId: threadA2.projectId,
++        },
++        rememberedByProjectKey: getRememberedProjectChat,
++        allThreads,
++        validThreadKeys,
++        inboxThreads: [threadA1, threadA2],
++        drafts: [],
++      }),
++    ).toEqual({ kind: "stay", reason: "already-in-project" });
++  });
++
++  it("restores the remembered last thread on single-project switch (A -> B -> A)", () => {
++    const allThreads = [threadA1, threadA2, threadB1, threadB2];
++    const validThreadKeys = new Set(allThreads.map(threadCandidateKey));
++
++    rememberProjectChat("proj-a", {
++      kind: "thread",
++      environmentId: envLocal,
++      threadId: threadA2.id,
++      projectId: threadA2.projectId,
++      recordedAt: "2026-12-19T01:00:00.000Z",
++    });
++
++    const action = resolveProjectSwitchTarget({
++      scopeKeys: ["proj-a"],
++      scopeGroups,
++      currentRoute: {
++        kind: "thread",
++        environmentId: envLocal,
++        threadId: threadB1.id,
++        projectId: threadB1.projectId,
++      },
++      rememberedByProjectKey: getRememberedProjectChat,
++      allThreads,
++      validThreadKeys,
++      inboxThreads: [threadA1, threadA2],
++      drafts: [],
++    });
++
++    expect(action).toEqual({
++      kind: "thread",
++      threadRef: { environmentId: envLocal, threadId: threadA2.id },
++      source: "remembered",
++    });
++  });
++
++  it("falls back to inbox top when the remembered thread is deleted, archived, or settled/hidden", () => {
++    const archivedB2 = makeThread("t-b2", "project-b", {
++      archivedAt: "2026-12-19T02:00:00.000Z",
++    });
++    const settledB3 = makeThread("t-b3", "project-b");
++    const allThreads = [threadA1, threadB1, archivedB2, settledB3];
++    // settledB3 is intentionally excluded from validThreadKeys (settled/snoozed).
++    const validThreadKeys = new Set([threadCandidateKey(threadA1), threadCandidateKey(threadB1)]);
++
++    for (const invalidId of ["t-deleted", "t-b2", "t-b3"]) {
++      rememberProjectChat("proj-b", {
++        kind: "thread",
++        environmentId: envLocal,
++        threadId: invalidId,
++        projectId: "project-b",
++        recordedAt: "2026-12-19T02:00:00.000Z",
++      });
++
++      const action = resolveProjectSwitchTarget({
++        scopeKeys: ["proj-b"],
++        scopeGroups,
++        currentRoute: {
++          kind: "thread",
++          environmentId: envLocal,
++          threadId: threadA1.id,
++          projectId: threadA1.projectId,
++        },
++        rememberedByProjectKey: getRememberedProjectChat,
++        allThreads,
++        validThreadKeys,
++        inboxThreads: [threadB1],
++        drafts: [],
++      });
++
++      expect(action).toEqual({
++        kind: "thread",
++        threadRef: { environmentId: envLocal, threadId: threadB1.id },
++        source: "inbox-top",
++      });
++    }
++  });
++
++  it("opens a new draft for an empty project, or preserves an existing user-content draft", () => {
++    const allThreads = [threadA1];
++    const validThreadKeys = new Set([threadCandidateKey(threadA1)]);
++
++    const emptyAction = resolveProjectSwitchTarget({
++      scopeKeys: ["proj-c"],
++      scopeGroups,
++      currentRoute: {
++        kind: "thread",
++        environmentId: envLocal,
++        threadId: threadA1.id,
++        projectId: threadA1.projectId,
++      },
++      rememberedByProjectKey: getRememberedProjectChat,
++      allThreads,
++      validThreadKeys,
++      inboxThreads: [],
++      drafts: [],
++    });
++
++    expect(emptyAction).toEqual({
++      kind: "new-draft",
++      projectRef: { environmentId: envLocal, projectId: ProjectId.make("project-c") },
++      source: "empty-project",
++    });
++
++    const userDraftC = makeDraft("draft-c-1", "project-c", { hasUserContent: true });
++    const preservedAction = resolveProjectSwitchTarget({
++      scopeKeys: ["proj-c"],
++      scopeGroups,
++      currentRoute: {
++        kind: "thread",
++        environmentId: envLocal,
++        threadId: threadA1.id,
++        projectId: threadA1.projectId,
++      },
++      rememberedByProjectKey: getRememberedProjectChat,
++      allThreads,
++      validThreadKeys,
++      inboxThreads: [],
++      drafts: [userDraftC],
++    });
++
++    expect(preservedAction).toEqual({
++      kind: "draft",
++      draftId: DraftId.make("draft-c-1"),
++      source: "existing-user-draft",
++    });
++  });
++
++  it("restores a remembered live draft and follows a promoted draft to its server thread", () => {
++    const promotedThread = makeThread("t-c-promoted", "project-c");
++    const liveDraft = makeDraft("draft-c-live", "project-c", { hasUserContent: true });
++    const promotedDraft = makeDraft("draft-c-promoted", "project-c", {
++      promotedTo: { environmentId: envLocal, threadId: promotedThread.id },
++    });
++
++    rememberProjectChat("proj-c", {
++      kind: "draft",
++      draftId: liveDraft.draftId,
++      environmentId: envLocal,
++      projectId: "project-c",
++      recordedAt: "2026-12-19T02:00:00.000Z",
++    });
++
++    expect(
++      resolveProjectSwitchTarget({
++        scopeKeys: ["proj-c"],
++        scopeGroups,
++        currentRoute: {
++          kind: "thread",
++          environmentId: envLocal,
++          threadId: threadA1.id,
++          projectId: threadA1.projectId,
++        },
++        rememberedByProjectKey: getRememberedProjectChat,
++        allThreads: [threadA1, promotedThread],
++        validThreadKeys: new Set([
++          threadCandidateKey(threadA1),
++          threadCandidateKey(promotedThread),
++        ]),
++        inboxThreads: [promotedThread],
++        drafts: [liveDraft, promotedDraft],
++      }),
++    ).toEqual({
++      kind: "draft",
++      draftId: liveDraft.draftId,
++      source: "remembered-draft",
++    });
++
++    rememberProjectChat("proj-c", {
++      kind: "draft",
++      draftId: promotedDraft.draftId,
++      environmentId: envLocal,
++      projectId: "project-c",
++      recordedAt: "2026-12-19T03:00:00.000Z",
++    });
++
++    expect(
++      resolveProjectSwitchTarget({
++        scopeKeys: ["proj-c"],
++        scopeGroups,
++        currentRoute: {
++          kind: "thread",
++          environmentId: envLocal,
++          threadId: threadA1.id,
++          projectId: threadA1.projectId,
++        },
++        rememberedByProjectKey: getRememberedProjectChat,
++        allThreads: [threadA1, promotedThread],
++        validThreadKeys: new Set([
++          threadCandidateKey(threadA1),
++          threadCandidateKey(promotedThread),
++        ]),
++        inboxThreads: [],
++        drafts: [promotedDraft],
++      }),
++    ).toEqual({
++      kind: "thread",
++      threadRef: { environmentId: envLocal, threadId: promotedThread.id },
++      source: "promoted-draft",
++    });
++  });
++
++  it("never confuses projects or threads sharing identical IDs across different environments", () => {
++    const localSame = makeGroup("env-local:shared", "shared-project", envLocal);
++    const remoteSame = makeGroup("env-remote:shared", "shared-project", envRemote);
++
++    const localThread = makeThread("same-thread-id", "shared-project", {
++      environmentId: envLocal,
++    });
++    const remoteThread = makeThread("same-thread-id", "shared-project", {
++      environmentId: envRemote,
++    });
++
++    // Deliberately poison remoteSame's remembered entry with envLocal's thread.
++    rememberProjectChat("env-remote:shared", {
++      kind: "thread",
++      environmentId: envLocal,
++      threadId: "same-thread-id",
++      projectId: "shared-project",
++      recordedAt: "2026-12-19T03:00:00.000Z",
++    });
++
++    const action = resolveProjectSwitchTarget({
++      scopeKeys: ["env-remote:shared"],
++      scopeGroups: [localSame, remoteSame],
++      currentRoute: {
++        kind: "thread",
++        environmentId: envLocal,
++        threadId: localThread.id,
++        projectId: localThread.projectId,
++      },
++      rememberedByProjectKey: getRememberedProjectChat,
++      allThreads: [localThread, remoteThread],
++      validThreadKeys: new Set([threadCandidateKey(localThread), threadCandidateKey(remoteThread)]),
++      // Even if a caller passes mixed inbox threads, resolver filters strictly by environmentId+projectId.
++      inboxThreads: [localThread, remoteThread],
++      drafts: [],
++    });
++
++    expect(action).toEqual({
++      kind: "thread",
++      threadRef: { environmentId: envRemote, threadId: remoteThread.id },
++      source: "inbox-top",
++    });
++  });
++
++  it("persists and recovers gracefully from corrupted localStorage", () => {
++    const backing = new Map<string, string>();
++    const fakeStorage = {
++      getItem: (key: string) => backing.get(key) ?? null,
++      setItem: (key: string, value: string) => {
++        backing.set(key, value);
++      },
++      removeItem: (key: string) => {
++        backing.delete(key);
++      },
++    };
++    const previousWindow = (globalThis as { window?: unknown }).window;
++    (globalThis as { window?: unknown }).window = { localStorage: fakeStorage };
++    try {
++      fakeStorage.setItem(K3_PROJECT_LAST_THREAD_STORAGE_KEY, "{not-valid-json");
++      resetK3ProjectLastThreadStorage();
++      expect(getRememberedProjectChat("proj-a")).toBeNull();
++
++      rememberProjectChat("proj-a", {
++        kind: "thread",
++        environmentId: envLocal,
++        threadId: "t-a1",
++        projectId: "project-a",
++        recordedAt: "2026-12-19T03:00:00.000Z",
++      });
++      expect(getRememberedProjectChat("proj-a")?.kind).toBe("thread");
++      expect(backing.get(K3_PROJECT_LAST_THREAD_STORAGE_KEY)).toContain("t-a1");
++    } finally {
++      if (previousWindow === undefined) {
++        delete (globalThis as { window?: unknown }).window;
++      } else {
++        (globalThis as { window?: unknown }).window = previousWindow;
++      }
++    }
++  });
++});
+diff --git a/apps/web/src/k3/projectLastThread/index.ts b/apps/web/src/k3/projectLastThread/index.ts
+new file mode 100644
+index 00000000..dedb26a4
+--- /dev/null
++++ b/apps/web/src/k3/projectLastThread/index.ts
+@@ -0,0 +1,32 @@
++export {
++  buildGroupProjectRefKeys,
++  buildThreadSwitchRouteKey,
++  findProjectGroupForRef,
++  isRefInProjectGroup,
++  projectRefKey,
++  resolveProjectSwitchTarget,
++  threadCandidateKey,
++  type ResolveProjectSwitchTargetInput,
++} from "./resolver";
++export {
++  forgetProjectChat,
++  getRememberedProjectChat,
++  K3_PROJECT_LAST_THREAD_STORAGE_KEY,
++  rememberProjectChat,
++  resetK3ProjectLastThreadStorage,
++} from "./storage";
++export type {
++  K3ProjectLastThreadCandidate,
++  K3ProjectLastThreadDraftRecord,
++  K3ProjectLastThreadGroup,
++  K3ProjectLastThreadRef,
++  K3ProjectSwitchAction,
++  K3ProjectSwitchRouteState,
++  K3RememberedProjectChat,
++} from "./types";
++export {
++  useK3ProjectLastThreadController,
++  useK3ProjectLastThreadSync,
++  type K3ProjectLastThreadController,
++  type UseK3ProjectLastThreadSyncInput,
++} from "./useK3ProjectLastThread";
+diff --git a/apps/web/src/k3/projectLastThread/resolver.ts b/apps/web/src/k3/projectLastThread/resolver.ts
+new file mode 100644
+index 00000000..cb5d9b00
+--- /dev/null
++++ b/apps/web/src/k3/projectLastThread/resolver.ts
+@@ -0,0 +1,292 @@
++import {
++  scopeProjectRef,
++  scopeThreadRef,
++  scopedProjectKey,
++  scopedThreadKey,
++} from "@t3tools/client-runtime/environment";
++import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { ScopedProjectRef } from "@t3tools/contracts/environment";
++
++import type {
++  K3ProjectLastThreadCandidate,
++  K3ProjectLastThreadDraftRecord,
++  K3ProjectLastThreadGroup,
++  K3ProjectLastThreadRef,
++  K3ProjectSwitchAction,
++  K3ProjectSwitchRouteState,
++  K3RememberedProjectChat,
++} from "./types";
++
++export interface ResolveProjectSwitchTargetInput<
++  TGroup extends K3ProjectLastThreadGroup = K3ProjectLastThreadGroup,
++  TThread extends K3ProjectLastThreadCandidate = K3ProjectLastThreadCandidate,
++> {
++  readonly scopeKeys: readonly string[];
++  readonly scopeGroups: readonly TGroup[];
++  readonly currentRoute: K3ProjectSwitchRouteState;
++  readonly rememberedByProjectKey: (projectKey: string) => K3RememberedProjectChat | null;
++  /** All live threads across connected environments, used to validate remembered targets. */
++  readonly allThreads: readonly TThread[];
++  /**
++   * Keys (`environmentId:threadId`) of threads that are currently live/valid for this project
++   * (active, pinned, or working — excluding archived, deleted, snoozed, settled, and delegated children).
++   */
++  readonly validThreadKeys: ReadonlySet<string>;
++  /**
++   * Ordered inbox threads for the target project (already ranked by K3 Sidebar Inbox when
++   * attached, or upstream Active order when detached).
++   */
++  readonly inboxThreads: readonly TThread[];
++  /** Existing unpromoted draft sessions in composerDraftStore. */
++  readonly drafts: readonly K3ProjectLastThreadDraftRecord[];
++  /** Optional resolver to pick the preferred member ScopedProjectRef for a multi-env project group. */
++  readonly resolveNewDraftProjectRef?: (group: TGroup) => ScopedProjectRef;
++}
++
++export function projectRefKey(
++  ref: Pick<K3ProjectLastThreadRef, "environmentId" | "projectId">,
++): string {
++  return scopedProjectKey(
++    scopeProjectRef(EnvironmentId.make(ref.environmentId), ProjectId.make(ref.projectId)),
++  );
++}
++
++export function threadCandidateKey(
++  thread: Pick<K3ProjectLastThreadCandidate, "environmentId" | "id">,
++): string {
++  return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
++}
++
++export function buildGroupProjectRefKeys(group: K3ProjectLastThreadGroup): ReadonlySet<string> {
++  return new Set(group.memberProjectRefs.map((ref) => projectRefKey(ref)));
++}
++
++export function isRefInProjectGroup(
++  group: K3ProjectLastThreadGroup,
++  ref: { readonly environmentId: string; readonly projectId: string },
++): boolean {
++  return group.memberProjectRefs.some(
++    (member) => member.environmentId === ref.environmentId && member.projectId === ref.projectId,
++  );
++}
++
++export function findProjectGroupForRef<TGroup extends K3ProjectLastThreadGroup>(
++  scopeGroups: readonly TGroup[],
++  ref: { readonly environmentId: string; readonly projectId: string },
++): TGroup | null {
++  for (const group of scopeGroups) {
++    if (isRefInProjectGroup(group, ref)) {
++      return group;
++    }
++  }
++  return null;
++}
++
++function isValidThreadForGroup<TThread extends K3ProjectLastThreadCandidate>(
++  thread: TThread | undefined,
++  groupRefKeys: ReadonlySet<string>,
++  validThreadKeys: ReadonlySet<string>,
++): thread is TThread {
++  if (thread === undefined) return false;
++  if (thread.archivedAt !== null) return false;
++  if (!groupRefKeys.has(projectRefKey(thread))) return false;
++  return validThreadKeys.has(threadCandidateKey(thread));
++}
++
++function parseTimestampMs(value: string): number {
++  const parsed = Date.parse(value);
++  return Number.isFinite(parsed) ? parsed : 0;
++}
++
++function findThreadByScopedIds<TThread extends K3ProjectLastThreadCandidate>(
++  threads: readonly TThread[],
++  environmentId: string,
++  threadId: string,
++): TThread | undefined {
++  return threads.find(
++    (candidate) => candidate.environmentId === environmentId && candidate.id === threadId,
++  );
++}
++
++function defaultNewDraftProjectRef(group: K3ProjectLastThreadGroup): ScopedProjectRef {
++  const primaryMember = group.memberProjectRefs.find(
++    (member) => member.environmentId === group.environmentId && member.projectId === group.id,
++  );
++  if (primaryMember !== undefined) {
++    return scopeProjectRef(primaryMember.environmentId, primaryMember.projectId);
++  }
++  const fallback = group.memberProjectRefs[0];
++  if (fallback !== undefined) {
++    return scopeProjectRef(fallback.environmentId, fallback.projectId);
++  }
++  return scopeProjectRef(group.environmentId, group.id);
++}
++
++/**
++ * Resolves the target chat on explicit single-project scope switches:
++ * remembered chat -> inbox top -> existing user draft -> new draft.
++ */
++export function resolveProjectSwitchTarget<
++  TGroup extends K3ProjectLastThreadGroup,
++  TThread extends K3ProjectLastThreadCandidate,
++>(input: ResolveProjectSwitchTargetInput<TGroup, TThread>): K3ProjectSwitchAction {
++  if (input.scopeKeys.length !== 1) {
++    return { kind: "stay", reason: "not-single-project" };
++  }
++
++  const targetKey = input.scopeKeys[0]!;
++  const targetGroup = input.scopeGroups.find((group) => group.projectKey === targetKey);
++  if (targetGroup === undefined) {
++    return { kind: "stay", reason: "project-not-found" };
++  }
++
++  const groupRefKeys = buildGroupProjectRefKeys(targetGroup);
++
++  // If the user is already viewing a live thread or draft in this exact project & environment,
++  // stay put so we never unexpectedly jump away or disrupt an active draft.
++  if (input.currentRoute.kind === "thread") {
++    const currentThread = findThreadByScopedIds(
++      input.allThreads,
++      input.currentRoute.environmentId,
++      input.currentRoute.threadId,
++    );
++    if (
++      currentThread !== undefined &&
++      currentThread.archivedAt === null &&
++      groupRefKeys.has(projectRefKey(currentThread))
++    ) {
++      return { kind: "stay", reason: "already-in-project" };
++    }
++  } else if (input.currentRoute.kind === "draft") {
++    if (input.currentRoute.promotedTo != null) {
++      const promotedThread = findThreadByScopedIds(
++        input.allThreads,
++        input.currentRoute.promotedTo.environmentId,
++        input.currentRoute.promotedTo.threadId,
++      );
++      if (
++        promotedThread !== undefined &&
++        promotedThread.archivedAt === null &&
++        groupRefKeys.has(projectRefKey(promotedThread))
++      ) {
++        return { kind: "stay", reason: "already-in-project" };
++      }
++    } else if (groupRefKeys.has(projectRefKey(input.currentRoute))) {
++      return { kind: "stay", reason: "already-in-project" };
++    }
++  }
++
++  const draftById = new Map(input.drafts.map((draft) => [draft.draftId, draft] as const));
++
++  // Tier 1: Remembered last chat for this exact project group (environment-strict).
++  const remembered = input.rememberedByProjectKey(targetGroup.projectKey);
++  if (remembered !== null) {
++    if (remembered.kind === "thread") {
++      if (
++        groupRefKeys.has(
++          projectRefKey({
++            environmentId: EnvironmentId.make(remembered.environmentId),
++            projectId: ProjectId.make(remembered.projectId),
++          }),
++        )
++      ) {
++        const candidate = findThreadByScopedIds(
++          input.allThreads,
++          remembered.environmentId,
++          remembered.threadId,
++        );
++        if (isValidThreadForGroup(candidate, groupRefKeys, input.validThreadKeys)) {
++          return {
++            kind: "thread",
++            threadRef: scopeThreadRef(candidate.environmentId, candidate.id),
++            source: "remembered",
++          };
++        }
++      }
++    } else {
++      const rememberedDraft = draftById.get(
++        remembered.draftId as K3ProjectLastThreadDraftRecord["draftId"],
++      );
++      if (
++        rememberedDraft !== undefined &&
++        rememberedDraft.environmentId === remembered.environmentId &&
++        rememberedDraft.projectId === remembered.projectId &&
++        groupRefKeys.has(projectRefKey(rememberedDraft))
++      ) {
++        if (rememberedDraft.promotedTo != null) {
++          const promotedThread = findThreadByScopedIds(
++            input.allThreads,
++            rememberedDraft.promotedTo.environmentId,
++            rememberedDraft.promotedTo.threadId,
++          );
++          if (isValidThreadForGroup(promotedThread, groupRefKeys, input.validThreadKeys)) {
++            return {
++              kind: "thread",
++              threadRef: scopeThreadRef(promotedThread.environmentId, promotedThread.id),
++              source: "promoted-draft",
++            };
++          }
++        } else {
++          return {
++            kind: "draft",
++            draftId: rememberedDraft.draftId,
++            source: "remembered-draft",
++          };
++        }
++      }
++    }
++  }
++
++  // Tier 2: Inbox top thread for this project (strictly matching memberProjectRefs & non-archived).
++  for (const inboxCandidate of input.inboxThreads) {
++    if (inboxCandidate.archivedAt === null && groupRefKeys.has(projectRefKey(inboxCandidate))) {
++      return {
++        kind: "thread",
++        threadRef: scopeThreadRef(inboxCandidate.environmentId, inboxCandidate.id),
++        source: "inbox-top",
++      };
++    }
++  }
++
++  // Tier 3: Empty inbox -> preserve any existing unpromoted user-content draft in this project
++  // before creating a brand-new blank draft.
++  let latestUserDraft: K3ProjectLastThreadDraftRecord | null = null;
++  for (const draft of input.drafts) {
++    if (draft.promotedTo != null) continue;
++    if (!draft.hasUserContent) continue;
++    if (!groupRefKeys.has(projectRefKey(draft))) continue;
++    if (
++      latestUserDraft === null ||
++      parseTimestampMs(draft.createdAt) >= parseTimestampMs(latestUserDraft.createdAt)
++    ) {
++      latestUserDraft = draft;
++    }
++  }
++  if (latestUserDraft !== null) {
++    return {
++      kind: "draft",
++      draftId: latestUserDraft.draftId,
++      source: "existing-user-draft",
++    };
++  }
++
++  const projectRef = input.resolveNewDraftProjectRef
++    ? input.resolveNewDraftProjectRef(targetGroup)
++    : defaultNewDraftProjectRef(targetGroup);
++
++  return {
++    kind: "new-draft",
++    projectRef: scopeProjectRef(
++      EnvironmentId.make(projectRef.environmentId),
++      ProjectId.make(projectRef.projectId),
++    ),
++    source: "empty-project",
++  };
++}
++
++export function buildThreadSwitchRouteKey(
++  environmentId: EnvironmentId,
++  threadId: ThreadId,
++): string {
++  return scopedThreadKey(scopeThreadRef(environmentId, threadId));
++}
+diff --git a/apps/web/src/k3/projectLastThread/storage.ts b/apps/web/src/k3/projectLastThread/storage.ts
+new file mode 100644
+index 00000000..69617c51
+--- /dev/null
++++ b/apps/web/src/k3/projectLastThread/storage.ts
+@@ -0,0 +1,165 @@
++import type { K3RememberedProjectChat } from "./types";
++
++export const K3_PROJECT_LAST_THREAD_STORAGE_KEY = "k3.projectLastThread.v1";
++const MAX_REMEMBERED_PROJECTS = 200;
++
++interface StoredPayload {
++  readonly version: 1;
++  readonly byProjectKey: Record<string, K3RememberedProjectChat>;
++}
++
++let memoryMap: Map<string, K3RememberedProjectChat> | null = null;
++
++function isNonEmptyString(value: unknown): value is string {
++  return typeof value === "string" && value.length > 0;
++}
++
++function parseRememberedEntry(value: unknown): K3RememberedProjectChat | null {
++  if (typeof value !== "object" || value === null || Array.isArray(value)) {
++    return null;
++  }
++  const record = value as Record<string, unknown>;
++  if (!isNonEmptyString(record.environmentId) || !isNonEmptyString(record.projectId)) {
++    return null;
++  }
++  const recordedAt = isNonEmptyString(record.recordedAt)
++    ? record.recordedAt
++    : "1970-01-01T00:00:00.000Z";
++  if (record.kind === "thread" && isNonEmptyString(record.threadId)) {
++    return {
++      kind: "thread",
++      environmentId: record.environmentId,
++      threadId: record.threadId,
++      projectId: record.projectId,
++      recordedAt,
++    };
++  }
++  if (record.kind === "draft" && isNonEmptyString(record.draftId)) {
++    return {
++      kind: "draft",
++      draftId: record.draftId,
++      environmentId: record.environmentId,
++      projectId: record.projectId,
++      recordedAt,
++    };
++  }
++  return null;
++}
++
++function readFromLocalStorage(): Map<string, K3RememberedProjectChat> {
++  const map = new Map<string, K3RememberedProjectChat>();
++  if (typeof window === "undefined") {
++    return map;
++  }
++  try {
++    const raw = window.localStorage.getItem(K3_PROJECT_LAST_THREAD_STORAGE_KEY);
++    if (!raw) return map;
++    const parsed: unknown = JSON.parse(raw);
++    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
++      return map;
++    }
++    const payload = parsed as { version?: unknown; byProjectKey?: unknown };
++    if (
++      payload.version !== 1 ||
++      typeof payload.byProjectKey !== "object" ||
++      payload.byProjectKey === null ||
++      Array.isArray(payload.byProjectKey)
++    ) {
++      return map;
++    }
++    for (const [projectKey, entry] of Object.entries(
++      payload.byProjectKey as Record<string, unknown>,
++    )) {
++      if (!isNonEmptyString(projectKey)) continue;
++      const validated = parseRememberedEntry(entry);
++      if (validated !== null) {
++        map.set(projectKey, validated);
++      }
++    }
++  } catch {
++    // Ignore storage read/parse errors and fall back to empty map.
++  }
++  return map;
++}
++
++function ensureMemoryMap(): Map<string, K3RememberedProjectChat> {
++  if (memoryMap === null) {
++    memoryMap = readFromLocalStorage();
++  }
++  return memoryMap;
++}
++
++function persistMap(map: ReadonlyMap<string, K3RememberedProjectChat>): void {
++  if (typeof window === "undefined") {
++    return;
++  }
++  try {
++    const byProjectKey: Record<string, K3RememberedProjectChat> = {};
++    for (const [key, entry] of map) {
++      byProjectKey[key] = entry;
++    }
++    const payload: StoredPayload = { version: 1, byProjectKey };
++    window.localStorage.setItem(K3_PROJECT_LAST_THREAD_STORAGE_KEY, JSON.stringify(payload));
++  } catch {
++    // Ignore quota / private-mode storage write failures; memoryMap still works in-session.
++  }
++}
++
++function pruneMapIfNeeded(map: Map<string, K3RememberedProjectChat>): void {
++  if (map.size <= MAX_REMEMBERED_PROJECTS) return;
++  const sorted = [...map.entries()].sort(([, a], [, b]) => {
++    const aMs = Date.parse(a.recordedAt);
++    const bMs = Date.parse(b.recordedAt);
++    const safeA = Number.isFinite(aMs) ? aMs : 0;
++    const safeB = Number.isFinite(bMs) ? bMs : 0;
++    return safeB - safeA;
++  });
++  map.clear();
++  for (const [key, entry] of sorted.slice(0, MAX_REMEMBERED_PROJECTS)) {
++    map.set(key, entry);
++  }
++}
++
++export function getRememberedProjectChat(projectKey: string): K3RememberedProjectChat | null {
++  if (!isNonEmptyString(projectKey)) return null;
++  return ensureMemoryMap().get(projectKey) ?? null;
++}
++
++export function rememberProjectChat(projectKey: string, entry: K3RememberedProjectChat): void {
++  if (!isNonEmptyString(projectKey)) return;
++  const map = ensureMemoryMap();
++  const previous = map.get(projectKey);
++  if (
++    previous !== undefined &&
++    previous.kind === entry.kind &&
++    previous.environmentId === entry.environmentId &&
++    previous.projectId === entry.projectId &&
++    ((previous.kind === "thread" &&
++      entry.kind === "thread" &&
++      previous.threadId === entry.threadId) ||
++      (previous.kind === "draft" && entry.kind === "draft" && previous.draftId === entry.draftId))
++  ) {
++    return;
++  }
++  map.set(projectKey, entry);
++  pruneMapIfNeeded(map);
++  persistMap(map);
++}
++
++export function forgetProjectChat(projectKey: string): void {
++  if (!isNonEmptyString(projectKey)) return;
++  const map = ensureMemoryMap();
++  if (!map.delete(projectKey)) return;
++  persistMap(map);
++}
++
++export function resetK3ProjectLastThreadStorage(): void {
++  memoryMap = new Map();
++  if (typeof window !== "undefined") {
++    try {
++      window.localStorage.removeItem(K3_PROJECT_LAST_THREAD_STORAGE_KEY);
++    } catch {
++      // Ignore storage errors in tests / restricted environments.
++    }
++  }
++}
+diff --git a/apps/web/src/k3/projectLastThread/types.ts b/apps/web/src/k3/projectLastThread/types.ts
+new file mode 100644
+index 00000000..fedb84a9
+--- /dev/null
++++ b/apps/web/src/k3/projectLastThread/types.ts
+@@ -0,0 +1,87 @@
++import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
++import type { DraftId } from "../../composerDraftStore";
++
++export interface K3ProjectLastThreadRef {
++  readonly environmentId: EnvironmentId;
++  readonly projectId: ProjectId;
++}
++
++export interface K3ProjectLastThreadGroup {
++  readonly projectKey: string;
++  readonly id: ProjectId;
++  readonly environmentId: EnvironmentId;
++  readonly memberProjectRefs: readonly K3ProjectLastThreadRef[];
++}
++
++export interface K3ProjectLastThreadCandidate {
++  readonly id: ThreadId;
++  readonly environmentId: EnvironmentId;
++  readonly projectId: ProjectId;
++  readonly archivedAt: string | null;
++}
++
++export interface K3ProjectLastThreadDraftRecord {
++  readonly draftId: DraftId;
++  readonly threadId: ThreadId;
++  readonly environmentId: EnvironmentId;
++  readonly projectId: ProjectId;
++  readonly createdAt: string;
++  readonly promotedTo?: ScopedThreadRef | null;
++  readonly hasUserContent: boolean;
++}
++
++export type K3RememberedProjectChat =
++  | {
++      readonly kind: "thread";
++      readonly environmentId: string;
++      readonly threadId: string;
++      readonly projectId: string;
++      readonly recordedAt: string;
++    }
++  | {
++      readonly kind: "draft";
++      readonly draftId: string;
++      readonly environmentId: string;
++      readonly projectId: string;
++      readonly recordedAt: string;
++    };
++
++export type K3ProjectSwitchRouteState =
++  | {
++      readonly kind: "thread";
++      readonly environmentId: EnvironmentId;
++      readonly threadId: ThreadId;
++      readonly projectId: ProjectId;
++    }
++  | {
++      readonly kind: "draft";
++      readonly draftId: DraftId;
++      readonly environmentId: EnvironmentId;
++      readonly projectId: ProjectId;
++      readonly promotedTo?: ScopedThreadRef | null;
++    }
++  | {
++      readonly kind: "other";
++    };
++
++export type K3ProjectSwitchAction =
++  | {
++      readonly kind: "stay";
++      readonly reason: "already-in-project" | "not-single-project" | "project-not-found";
++    }
++  | {
++      readonly kind: "thread";
++      readonly threadRef: ScopedThreadRef;
++      readonly source: "remembered" | "promoted-draft" | "inbox-top";
++    }
++  | {
++      readonly kind: "draft";
++      readonly draftId: DraftId;
++      readonly source: "remembered-draft" | "existing-user-draft";
++    }
++  | {
++      readonly kind: "new-draft";
++      readonly projectRef: ScopedProjectRef;
++      readonly source: "empty-project";
++    };
+diff --git a/apps/web/src/k3/projectLastThread/useK3ProjectLastThread.ts b/apps/web/src/k3/projectLastThread/useK3ProjectLastThread.ts
+new file mode 100644
+index 00000000..e7e89314
+--- /dev/null
++++ b/apps/web/src/k3/projectLastThread/useK3ProjectLastThread.ts
+@@ -0,0 +1,693 @@
++import {
++  scopeProjectRef,
++  scopeThreadRef,
++  scopedThreadKey,
++} from "@t3tools/client-runtime/environment";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
++import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
++import { useEffect, useLayoutEffect, useState } from "react";
++
++import type { SidebarRouteReveal } from "../../components/sidebar/routeReveal";
++import {
++  composerDraftHasUserContent,
++  type DraftId,
++  type DraftThreadState,
++  useComposerDraftStore,
++} from "../../composerDraftStore";
++import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
++import type { ThreadRouteTarget } from "../../threadRoutes";
++import {
++  buildGroupProjectRefKeys,
++  buildThreadSwitchRouteKey,
++  findProjectGroupForRef,
++  resolveProjectSwitchTarget,
++  threadCandidateKey,
++} from "./resolver";
++import { getRememberedProjectChat, rememberProjectChat } from "./storage";
++import type {
++  K3ProjectLastThreadDraftRecord,
++  K3ProjectSwitchAction,
++  K3ProjectSwitchRouteState,
++} from "./types";
++
++interface PendingExplicitProjectSwitch {
++  readonly seq: number;
++  readonly scopeKey: string;
++  readonly hadSupersededInFlight: boolean;
++}
++
++interface InFlightSwitchNavigation {
++  readonly seq: number;
++  readonly targetScopeKey: string;
++  readonly targetProjectRefKeys: ReadonlySet<string>;
++  readonly expectedRouteKey: string | null;
++}
++
++interface LatestCommittedSwitch {
++  readonly seq: number;
++  readonly action: K3ProjectSwitchAction;
++}
++
++interface SnapshotForRecord {
++  readonly routeTarget: ThreadRouteTarget | null;
++  readonly routeThreadRef: ScopedThreadRef | null;
++  readonly routeRowThreadKey: string | null;
++  readonly routeDraftThread: DraftThreadState | null;
++  readonly routeDraftRedirect: ScopedThreadRef | null;
++  readonly threads: readonly EnvironmentThreadShell[];
++  readonly scopeGroups: readonly SidebarProjectSnapshot[];
++}
++
++interface NavigationCallbacks {
++  readonly navigateToThread: (threadRef: ScopedThreadRef) => Promise<unknown> | void;
++  readonly navigateToDraft: (draftId: DraftId) => void;
++  readonly handleNewThread: (
++    projectRef: ScopedProjectRef,
++  ) => Promise<{ draftId: DraftId; threadId: string } | null>;
++  readonly resolveNewDraftProjectRef: (group: SidebarProjectSnapshot) => ScopedProjectRef;
++}
++
++interface ControllerRuntimeState {
++  switchSeq: number;
++  clearPendingRevealOnNextRender: boolean;
++  inFlight: InFlightSwitchNavigation | null;
++  /** Route keys initiated by superseded rapid switches mapped to expiry epoch ms. */
++  readonly supersededRouteKeys: Map<string, number>;
++  latestCommitted: LatestCommittedSwitch | null;
++  snapshot: SnapshotForRecord | null;
++  nav: NavigationCallbacks | null;
++}
++
++const MAX_SUPERSEDED_ROUTE_KEYS = 32;
++const SUPERSEDED_ROUTE_TTL_MS = 5000;
++
++const runtimeByToken = new WeakMap<object, ControllerRuntimeState>();
++
++function getOrCreateRuntime(token: object): ControllerRuntimeState {
++  let state = runtimeByToken.get(token);
++  if (state === undefined) {
++    state = {
++      switchSeq: 0,
++      clearPendingRevealOnNextRender: false,
++      inFlight: null,
++      supersededRouteKeys: new Map<string, number>(),
++      latestCommitted: null,
++      snapshot: null,
++      nav: null,
++    };
++    runtimeByToken.set(token, state);
++  }
++  return state;
++}
++
++function pruneExpiredSuperseded(map: Map<string, number>, nowMs: number): void {
++  for (const [key, expiresAt] of map) {
++    if (expiresAt <= nowMs) {
++      map.delete(key);
++    }
++  }
++}
++
++function addSupersededRouteKey(map: Map<string, number>, routeKey: string | null): void {
++  if (!routeKey) return;
++  const nowMs = Date.now();
++  pruneExpiredSuperseded(map, nowMs);
++  map.delete(routeKey);
++  if (map.size >= MAX_SUPERSEDED_ROUTE_KEYS) {
++    const oldest = map.keys().next().value;
++    if (oldest !== undefined) map.delete(oldest);
++  }
++  map.set(routeKey, nowMs + SUPERSEDED_ROUTE_TTL_MS);
++}
++
++function consumeSupersededRouteKey(map: Map<string, number>, routeKey: string): boolean {
++  const expiresAt = map.get(routeKey);
++  if (expiresAt === undefined) return false;
++  map.delete(routeKey);
++  return expiresAt > Date.now();
++}
++
++export interface K3ProjectLastThreadController {
++  readonly handleExplicitScopeChange: (nextScopeKeys: readonly string[]) => void;
++  readonly suppressStaleRouteReveal: (
++    reveal: SidebarRouteReveal,
++    routeRevealKey: string | null,
++  ) => void;
++  readonly _internal: {
++    readonly token: object;
++    readonly pendingSwitch: PendingExplicitProjectSwitch | null;
++    readonly setPendingSwitch: (next: PendingExplicitProjectSwitch | null) => void;
++  };
++}
++
++export interface UseK3ProjectLastThreadSyncInput {
++  readonly routeTarget: ThreadRouteTarget | null;
++  readonly routeThreadRef: ScopedThreadRef | null;
++  readonly routeRowThreadKey: string | null;
++  readonly routeDraftThread: DraftThreadState | null;
++  readonly routeDraftRedirect: ScopedThreadRef | null;
++  readonly routeRevealKey: string | null;
++  readonly threads: readonly EnvironmentThreadShell[];
++  readonly scopeGroups: readonly SidebarProjectSnapshot[];
++  readonly projectScopeKeys: readonly string[];
++  readonly scopedProjectGroups: readonly SidebarProjectSnapshot[];
++  readonly activeThreads: readonly EnvironmentThreadShell[];
++  readonly pinnedThreads: readonly EnvironmentThreadShell[];
++  readonly workingThreads: readonly EnvironmentThreadShell[];
++  readonly navigateToThread: (threadRef: ScopedThreadRef) => Promise<unknown> | void;
++  readonly navigateToDraft: (draftId: DraftId) => void;
++  readonly handleNewThread: (
++    projectRef: ScopedProjectRef,
++  ) => Promise<{ draftId: DraftId; threadId: string } | null>;
++  readonly resolveNewDraftProjectRef: (group: SidebarProjectSnapshot) => ScopedProjectRef;
++}
++
++function resolveCurrentRouteState(snapshot: SnapshotForRecord): K3ProjectSwitchRouteState {
++  if (snapshot.routeTarget?.kind === "draft") {
++    const draft = snapshot.routeDraftThread;
++    const promotedTo = draft?.promotedTo ?? snapshot.routeDraftRedirect ?? null;
++    if (promotedTo !== null) {
++      const promotedShell = snapshot.threads.find(
++        (candidate) =>
++          candidate.environmentId === promotedTo.environmentId &&
++          candidate.id === promotedTo.threadId,
++      );
++      if (promotedShell !== undefined) {
++        return {
++          kind: "thread",
++          environmentId: promotedShell.environmentId,
++          threadId: promotedShell.id,
++          projectId: promotedShell.projectId,
++        };
++      }
++    }
++    if (draft !== null) {
++      return {
++        kind: "draft",
++        draftId: snapshot.routeTarget.draftId,
++        environmentId: draft.environmentId,
++        projectId: draft.projectId,
++        promotedTo,
++      };
++    }
++  }
++
++  if (snapshot.routeRowThreadKey !== null) {
++    const shell = snapshot.threads.find(
++      (candidate) => threadCandidateKey(candidate) === snapshot.routeRowThreadKey,
++    );
++    if (shell !== undefined) {
++      return {
++        kind: "thread",
++        environmentId: shell.environmentId,
++        threadId: shell.id,
++        projectId: shell.projectId,
++      };
++    }
++  }
++
++  if (snapshot.routeThreadRef !== null) {
++    const shell = snapshot.threads.find(
++      (candidate) =>
++        candidate.environmentId === snapshot.routeThreadRef!.environmentId &&
++        candidate.id === snapshot.routeThreadRef!.threadId,
++    );
++    if (shell !== undefined) {
++      return {
++        kind: "thread",
++        environmentId: shell.environmentId,
++        threadId: shell.id,
++        projectId: shell.projectId,
++      };
++    }
++  }
++
++  return { kind: "other" };
++}
++
++function buildActionForCurrentRoute(route: K3ProjectSwitchRouteState): K3ProjectSwitchAction {
++  if (route.kind === "thread") {
++    return {
++      kind: "thread",
++      threadRef: scopeThreadRef(route.environmentId, route.threadId),
++      source: "remembered",
++    };
++  }
++  if (route.kind === "draft" && route.promotedTo == null) {
++    return {
++      kind: "draft",
++      draftId: route.draftId,
++      source: "remembered-draft",
++    };
++  }
++  return { kind: "stay", reason: "not-single-project" };
++}
++
++function recordCurrentRouteIfEligible(snapshot: SnapshotForRecord): void {
++  const current = resolveCurrentRouteState(snapshot);
++  const nowIso = new Date().toISOString();
++
++  if (current.kind === "thread") {
++    const shell = snapshot.threads.find(
++      (candidate) =>
++        candidate.environmentId === current.environmentId && candidate.id === current.threadId,
++    );
++    if (shell === undefined || shell.archivedAt !== null) return;
++    const group = findProjectGroupForRef(snapshot.scopeGroups, {
++      environmentId: shell.environmentId,
++      projectId: shell.projectId,
++    });
++    if (group === null) return;
++    rememberProjectChat(group.projectKey, {
++      kind: "thread",
++      environmentId: shell.environmentId,
++      threadId: shell.id,
++      projectId: shell.projectId,
++      recordedAt: nowIso,
++    });
++    return;
++  }
++
++  if (current.kind === "draft" && current.promotedTo == null) {
++    const group = findProjectGroupForRef(snapshot.scopeGroups, {
++      environmentId: current.environmentId,
++      projectId: current.projectId,
++    });
++    if (group === null) return;
++    rememberProjectChat(group.projectKey, {
++      kind: "draft",
++      draftId: current.draftId,
++      environmentId: current.environmentId,
++      projectId: current.projectId,
++      recordedAt: nowIso,
++    });
++  }
++}
++
++function readAllDraftRecords(
++  allThreads: readonly EnvironmentThreadShell[],
++): K3ProjectLastThreadDraftRecord[] {
++  const store = useComposerDraftStore.getState();
++  const records: K3ProjectLastThreadDraftRecord[] = [];
++  const seenDraftIds = new Set<string>();
++
++  for (const [rawDraftId, session] of Object.entries(store.draftThreadsByThreadKey)) {
++    const draftId = rawDraftId as DraftId;
++    seenDraftIds.add(draftId);
++    const draft = store.draftsByThreadKey[draftId];
++    records.push({
++      draftId,
++      threadId: session.threadId,
++      environmentId: session.environmentId,
++      projectId: session.projectId,
++      createdAt: session.createdAt,
++      promotedTo: session.promotedTo ?? store.getPromotedDraftRedirect(draftId) ?? null,
++      hasUserContent: composerDraftHasUserContent(draft),
++    });
++  }
++
++  // Include drafts whose session was cleaned up after promotion so remembered drafts follow to the server thread.
++  const promotedRedirects = (
++    store as { readonly promotedDraftRedirects?: Readonly<Record<string, ScopedThreadRef>> }
++  ).promotedDraftRedirects;
++  if (promotedRedirects) {
++    for (const [rawDraftId, targetRef] of Object.entries(promotedRedirects)) {
++      if (seenDraftIds.has(rawDraftId)) continue;
++      const promotedShell = allThreads.find(
++        (candidate) =>
++          candidate.environmentId === targetRef.environmentId &&
++          candidate.id === targetRef.threadId,
++      );
++      if (promotedShell === undefined) continue;
++      records.push({
++        draftId: rawDraftId as DraftId,
++        threadId: promotedShell.id,
++        environmentId: promotedShell.environmentId,
++        projectId: promotedShell.projectId,
++        createdAt: promotedShell.createdAt,
++        promotedTo: targetRef,
++        hasUserContent: false,
++      });
++    }
++  }
++
++  return records;
++}
++
++/**
++ * Controller created before `setProjectScopeKeys` and `resolveSidebarRouteReveal` in `Sidebar.tsx`.
++ */
++export function useK3ProjectLastThreadController(): K3ProjectLastThreadController {
++  const [token] = useState<object>(() => ({}));
++  const [pendingSwitch, setPendingSwitch] = useState<PendingExplicitProjectSwitch | null>(null);
++
++  const handleExplicitScopeChange = (nextScopeKeys: readonly string[]) => {
++    const runtime = getOrCreateRuntime(token);
++    if (runtime.snapshot !== null && runtime.inFlight === null) {
++      recordCurrentRouteIfEligible(runtime.snapshot);
++    }
++
++    const hadSupersededInFlight = runtime.inFlight !== null;
++    if (runtime.inFlight !== null) {
++      addSupersededRouteKey(runtime.supersededRouteKeys, runtime.inFlight.expectedRouteKey);
++      runtime.inFlight = null;
++    }
++
++    runtime.clearPendingRevealOnNextRender = true;
++    runtime.switchSeq += 1;
++    const seq = runtime.switchSeq;
++
++    if (nextScopeKeys.length === 1) {
++      const scopeKey = nextScopeKeys[0]!;
++      setPendingSwitch({ seq, scopeKey, hadSupersededInFlight });
++    } else {
++      // Preserve current route as reconciliation anchor if an earlier empty-project draft resolves late.
++      const fallbackAction =
++        runtime.snapshot !== null
++          ? buildActionForCurrentRoute(resolveCurrentRouteState(runtime.snapshot))
++          : ({ kind: "stay", reason: "not-single-project" } as const);
++      runtime.latestCommitted = {
++        seq,
++        action: fallbackAction,
++      };
++      setPendingSwitch(null);
++    }
++  };
++
++  const suppressStaleRouteReveal = (reveal: SidebarRouteReveal, routeRevealKey: string | null) => {
++    const runtime = getOrCreateRuntime(token);
++    if (runtime.clearPendingRevealOnNextRender) {
++      runtime.clearPendingRevealOnNextRender = false;
++      if (routeRevealKey !== null && reveal.observedKey === routeRevealKey) {
++        reveal.pendingKey = null;
++        reveal.pendingInPlace = false;
++      }
++    }
++
++    if (routeRevealKey === null) return;
++
++    if (runtime.inFlight !== null && runtime.inFlight.expectedRouteKey === routeRevealKey) {
++      runtime.inFlight = null;
++      return;
++    }
++
++    if (consumeSupersededRouteKey(runtime.supersededRouteKeys, routeRevealKey)) {
++      // Consume stale reveal from a superseded rapid switch before resolveSidebarRouteReveal runs.
++      reveal.observedKey = routeRevealKey;
++      reveal.pendingKey = null;
++      reveal.pendingInPlace = false;
++    }
++  };
++
++  return {
++    handleExplicitScopeChange,
++    suppressStaleRouteReveal,
++    _internal: {
++      token,
++      pendingSwitch,
++      setPendingSwitch,
++    },
++  };
++}
++
++/**
++ * Syncs live sidebar state and executes one-shot navigation for explicit single-project switches.
++ */
++export function useK3ProjectLastThreadSync(
++  controller: K3ProjectLastThreadController,
++  input: UseK3ProjectLastThreadSyncInput,
++): void {
++  const { token, pendingSwitch, setPendingSwitch } = controller._internal;
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors latest committed sidebar snapshot and callbacks into non-render controller runtime
++  useLayoutEffect(() => {
++    const runtime = getOrCreateRuntime(token);
++    const snapshot: SnapshotForRecord = {
++      routeTarget: input.routeTarget,
++      routeThreadRef: input.routeThreadRef,
++      routeRowThreadKey: input.routeRowThreadKey,
++      routeDraftThread: input.routeDraftThread,
++      routeDraftRedirect: input.routeDraftRedirect,
++      threads: input.threads,
++      scopeGroups: input.scopeGroups,
++    };
++    runtime.snapshot = snapshot;
++    runtime.nav = {
++      navigateToThread: input.navigateToThread,
++      navigateToDraft: input.navigateToDraft,
++      handleNewThread: input.handleNewThread,
++      resolveNewDraftProjectRef: input.resolveNewDraftProjectRef,
++    };
++
++    const currentInFlight = runtime.inFlight;
++    if (currentInFlight !== null) {
++      const currentRoute = resolveCurrentRouteState(snapshot);
++      if (
++        (currentRoute.kind === "thread" || currentRoute.kind === "draft") &&
++        currentInFlight.targetProjectRefKeys.has(
++          `${currentRoute.environmentId}:${currentRoute.projectId}`,
++        )
++      ) {
++        runtime.inFlight = null;
++      }
++    }
++  }, [
++    input.handleNewThread,
++    input.navigateToDraft,
++    input.navigateToThread,
++    input.resolveNewDraftProjectRef,
++    input.routeDraftRedirect,
++    input.routeDraftThread,
++    input.routeRowThreadKey,
++    input.routeTarget,
++    input.routeThreadRef,
++    input.scopeGroups,
++    input.threads,
++    token,
++  ]);
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- persists the currently viewed thread or draft per project into external localStorage
++  useEffect(() => {
++    if (pendingSwitch !== null) return;
++    const runtime = getOrCreateRuntime(token);
++    if (runtime.inFlight !== null) return;
++    recordCurrentRouteIfEligible({
++      routeTarget: input.routeTarget,
++      routeThreadRef: input.routeThreadRef,
++      routeRowThreadKey: input.routeRowThreadKey,
++      routeDraftThread: input.routeDraftThread,
++      routeDraftRedirect: input.routeDraftRedirect,
++      threads: input.threads,
++      scopeGroups: input.scopeGroups,
++    });
++  }, [
++    input.routeDraftRedirect,
++    input.routeDraftThread,
++    input.routeRowThreadKey,
++    input.routeTarget,
++    input.routeThreadRef,
++    input.scopeGroups,
++    input.threads,
++    pendingSwitch,
++    token,
++  ]);
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consumes one-shot explicit project switch intent and triggers router navigation
++  useEffect(() => {
++    if (pendingSwitch === null) return;
++    const runtime = getOrCreateRuntime(token);
++    // Always consume pendingSwitch on commit so an archived/overridden scope never leaves it stuck.
++    setPendingSwitch(null);
++    if (pendingSwitch.seq !== runtime.switchSeq) {
++      return;
++    }
++    if (
++      input.projectScopeKeys.length !== 1 ||
++      input.projectScopeKeys[0] !== pendingSwitch.scopeKey
++    ) {
++      return;
++    }
++    const targetGroup = input.scopedProjectGroups.find(
++      (group) => group.projectKey === pendingSwitch.scopeKey,
++    );
++    if (targetGroup === undefined) {
++      runtime.latestCommitted = {
++        seq: pendingSwitch.seq,
++        action: { kind: "stay", reason: "project-not-found" },
++      };
++      return;
++    }
++
++    const validThreadKeys = new Set<string>();
++    for (const thread of input.activeThreads) validThreadKeys.add(threadCandidateKey(thread));
++    for (const thread of input.pinnedThreads) validThreadKeys.add(threadCandidateKey(thread));
++    for (const thread of input.workingThreads) validThreadKeys.add(threadCandidateKey(thread));
++
++    const currentSnapshot: SnapshotForRecord = {
++      routeTarget: input.routeTarget,
++      routeThreadRef: input.routeThreadRef,
++      routeRowThreadKey: input.routeRowThreadKey,
++      routeDraftThread: input.routeDraftThread,
++      routeDraftRedirect: input.routeDraftRedirect,
++      threads: input.threads,
++      scopeGroups: input.scopeGroups,
++    };
++
++    const action = resolveProjectSwitchTarget({
++      scopeKeys: input.projectScopeKeys,
++      scopeGroups: input.scopeGroups,
++      currentRoute: resolveCurrentRouteState(currentSnapshot),
++      rememberedByProjectKey: getRememberedProjectChat,
++      allThreads: input.threads,
++      validThreadKeys,
++      inboxThreads: input.activeThreads,
++      drafts: readAllDraftRecords(input.threads),
++      resolveNewDraftProjectRef: (group) =>
++        runtime.nav
++          ? runtime.nav.resolveNewDraftProjectRef(group)
++          : scopeProjectRef(group.environmentId, group.id),
++    });
++
++    runtime.latestCommitted = { seq: pendingSwitch.seq, action };
++
++    if (action.kind === "stay") {
++      if (pendingSwitch.hadSupersededInFlight && action.reason === "already-in-project") {
++        const current = resolveCurrentRouteState(currentSnapshot);
++        if (current.kind === "thread") {
++          const ref = scopeThreadRef(current.environmentId, current.threadId);
++          runtime.latestCommitted = {
++            seq: pendingSwitch.seq,
++            action: { kind: "thread", threadRef: ref, source: "remembered" },
++          };
++          void Promise.resolve(runtime.nav?.navigateToThread(ref)).catch(() => {});
++        } else if (current.kind === "draft" && current.promotedTo == null) {
++          runtime.latestCommitted = {
++            seq: pendingSwitch.seq,
++            action: { kind: "draft", draftId: current.draftId, source: "remembered-draft" },
++          };
++          runtime.nav?.navigateToDraft(current.draftId);
++        }
++      }
++      runtime.inFlight = null;
++      return;
++    }
++
++    const targetProjectRefKeys = buildGroupProjectRefKeys(targetGroup);
++    const mySeq = pendingSwitch.seq;
++
++    if (action.kind === "thread") {
++      const expectedRouteKey = buildThreadSwitchRouteKey(
++        action.threadRef.environmentId,
++        action.threadRef.threadId,
++      );
++      runtime.supersededRouteKeys.delete(expectedRouteKey);
++      runtime.inFlight = {
++        seq: mySeq,
++        targetScopeKey: pendingSwitch.scopeKey,
++        targetProjectRefKeys,
++        expectedRouteKey,
++      };
++      void Promise.resolve(runtime.nav?.navigateToThread(action.threadRef))
++        .catch(() => {})
++        .finally(() => {
++          if (runtime.inFlight?.seq === mySeq) {
++            runtime.inFlight = null;
++          }
++        });
++      return;
++    }
++
++    if (action.kind === "draft") {
++      const expectedRouteKey = `draft:${action.draftId}`;
++      runtime.supersededRouteKeys.delete(expectedRouteKey);
++      runtime.inFlight = {
++        seq: mySeq,
++        targetScopeKey: pendingSwitch.scopeKey,
++        targetProjectRefKeys,
++        expectedRouteKey,
++      };
++      runtime.nav?.navigateToDraft(action.draftId);
++      // Draft navigation does not return a promise; release guard on next microtask if blocker cancels it.
++      void Promise.resolve().then(() => {
++        if (runtime.inFlight?.seq === mySeq) {
++          runtime.inFlight = null;
++        }
++      });
++      return;
++    }
++
++    runtime.inFlight = {
++      seq: mySeq,
++      targetScopeKey: pendingSwitch.scopeKey,
++      targetProjectRefKeys,
++      expectedRouteKey: null,
++    };
++    const newThreadPromise = runtime.nav?.handleNewThread(action.projectRef);
++    if (!newThreadPromise) {
++      runtime.inFlight = null;
++      return;
++    }
++    void Promise.resolve(newThreadPromise)
++      .then((opened) => {
++        if (runtime.switchSeq !== mySeq) {
++          if (opened !== null) {
++            addSupersededRouteKey(runtime.supersededRouteKeys, `draft:${opened.draftId}`);
++          }
++          const latest = runtime.latestCommitted;
++          if (latest !== null && latest.seq === runtime.switchSeq) {
++            if (latest.action.kind === "thread") {
++              void Promise.resolve(runtime.nav?.navigateToThread(latest.action.threadRef)).catch(
++                () => {},
++              );
++            } else if (latest.action.kind === "draft") {
++              runtime.nav?.navigateToDraft(latest.action.draftId);
++            }
++          }
++          return;
++        }
++        if (opened !== null) {
++          const expectedRouteKey = `draft:${opened.draftId}`;
++          runtime.supersededRouteKeys.delete(expectedRouteKey);
++          runtime.latestCommitted = {
++            seq: mySeq,
++            action: { kind: "draft", draftId: opened.draftId, source: "remembered-draft" },
++          };
++          if (runtime.inFlight?.seq === mySeq) {
++            runtime.inFlight = null;
++          }
++          rememberProjectChat(targetGroup.projectKey, {
++            kind: "draft",
++            draftId: opened.draftId,
++            environmentId: action.projectRef.environmentId,
++            projectId: action.projectRef.projectId,
++            recordedAt: new Date().toISOString(),
++          });
++        } else if (runtime.inFlight?.seq === mySeq) {
++          runtime.inFlight = null;
++        }
++      })
++      .catch(() => {
++        if (runtime.inFlight?.seq === mySeq) {
++          runtime.inFlight = null;
++        }
++      });
++  }, [
++    input.activeThreads,
++    input.pinnedThreads,
++    input.projectScopeKeys,
++    input.routeDraftRedirect,
++    input.routeDraftThread,
++    input.routeRowThreadKey,
++    input.routeTarget,
++    input.routeThreadRef,
++    input.scopeGroups,
++    input.scopedProjectGroups,
++    input.threads,
++    input.workingThreads,
++    pendingSwitch,
++    setPendingSwitch,
++    token,
++  ]);
++}
++
++export { scopedThreadKey, scopeThreadRef };

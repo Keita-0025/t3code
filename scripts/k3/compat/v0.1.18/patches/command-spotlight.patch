@@ -1,0 +1,4066 @@
+diff --git a/apps/web/src/components/chat/MessagesTimeline.tsx b/apps/web/src/components/chat/MessagesTimeline.tsx
+index 8d2ee4c0..8d690950 100644
+--- a/apps/web/src/components/chat/MessagesTimeline.tsx
++++ b/apps/web/src/components/chat/MessagesTimeline.tsx
+@@ -185,6 +185,11 @@ import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from
+ import { useClientSettings } from "../../hooks/useSettings";
+ import { useAtomValue } from "@effect/atom-react";
+ import { serverEnvironment } from "../../state/server";
++import {
++  K3CommandSpotlightProvider,
++  K3LiveCommandDecorator,
++  K3TurnSpotlightHost,
++} from "../../k3/commandSpotlight";
+ 
+ function timelineListStateFor(identity: string): {
+   readonly identity: string;
+@@ -411,11 +416,16 @@ export function MessagesTimeline(props: MessagesTimelineProps) {
+   const findOpen = find?.findOpen ?? props.findOpen;
+   return (
+     <McpServerIconsProvider environmentId={props.activeThreadEnvironmentId}>
+-      <ConversationTimeline
+-        {...props}
+-        {...find}
+-        liveFollowEnabled={!findOpen && props.liveFollowEnabled}
+-      />
++      <K3CommandSpotlightProvider
++        threadKey={props.displayThreadKey ?? props.routeThreadKey}
++        timelineEntries={props.timelineEntries}
++      >
++        <ConversationTimeline
++          {...props}
++          {...find}
++          liveFollowEnabled={!findOpen && props.liveFollowEnabled}
++        />
++      </K3CommandSpotlightProvider>
+     </McpServerIconsProvider>
+   );
+ }
+@@ -2202,12 +2212,20 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
+               displayLabel={row.displayLabel}
+             />
+           ) : null}
+-          {row.kind === "work-live" ? <LiveWorkEntryTimelineRow row={row} /> : null}
++          {row.kind === "work-live" ? (
++            <K3LiveCommandDecorator row={row}>
++              <LiveWorkEntryTimelineRow row={row} />
++            </K3LiveCommandDecorator>
++          ) : null}
+           {row.kind === "work-toggle" ? <WorkGroupToggleTimelineRow row={row} /> : null}
+           {row.kind === "thinking" ? <ThinkingTimelineRow row={row} /> : null}
+         </WorkLogBlock>
+       ) : null}
+-      {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
++      {row.kind === "turn-fold" ? (
++        <K3TurnSpotlightHost key={row.id} row={row}>
++          <TurnFoldTimelineRow row={row} />
++        </K3TurnSpotlightHost>
++      ) : null}
+       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
+       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
+       {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
+diff --git a/apps/web/src/k3/commandSpotlight/K3CommandSpotlightProvider.tsx b/apps/web/src/k3/commandSpotlight/K3CommandSpotlightProvider.tsx
+new file mode 100644
+index 00000000..1a844435
+--- /dev/null
++++ b/apps/web/src/k3/commandSpotlight/K3CommandSpotlightProvider.tsx
+@@ -0,0 +1,135 @@
++import { createContext, useState, type ReactNode } from "react";
++import {
++  indexSpotlightItemsByRunKey,
++  type EnvironmentId,
++  type K3SpotlightItem,
++  type ThreadId,
++  type TimelineEntry,
++} from "./adapter";
++
++export type K3DeferredWorkLoader = (input: {
++  readonly environmentId: EnvironmentId;
++  readonly threadId: ThreadId;
++  readonly workAnchorId: string;
++}) => Promise<{ readonly ok: boolean }>;
++
++export interface K3CommandSpotlightContextValue {
++  readonly threadKey: string;
++  readonly itemsByRunKey: ReadonlyMap<string, ReadonlyArray<K3SpotlightItem>>;
++  readonly expandedTurnKeys: ReadonlySet<string>;
++  readonly expandedItemIds: ReadonlySet<string>;
++  readonly loadedDeferredTurnKeys: ReadonlySet<string>;
++  readonly setTurnExpanded: (turnKey: string, expanded: boolean) => void;
++  readonly toggleTurn: (turnKey: string) => void;
++  readonly toggleItem: (itemId: string) => void;
++  readonly markDeferredLoaded: (turnKey: string, expectedThreadKey?: string) => void;
++  readonly loadDeferredWork?: K3DeferredWorkLoader | undefined;
++}
++
++const EMPTY_MAP: ReadonlyMap<string, ReadonlyArray<K3SpotlightItem>> = new Map();
++const EMPTY_SET: ReadonlySet<string> = new Set();
++const NOOP = () => {};
++
++export const K3CommandSpotlightCtx = createContext<K3CommandSpotlightContextValue>({
++  threadKey: "",
++  itemsByRunKey: EMPTY_MAP,
++  expandedTurnKeys: EMPTY_SET,
++  expandedItemIds: EMPTY_SET,
++  loadedDeferredTurnKeys: EMPTY_SET,
++  setTurnExpanded: NOOP,
++  toggleTurn: NOOP,
++  toggleItem: NOOP,
++  markDeferredLoaded: NOOP,
++});
++
++export interface K3CommandSpotlightProviderProps {
++  readonly threadKey?: string | undefined;
++  readonly timelineEntries: ReadonlyArray<TimelineEntry>;
++  readonly loadDeferredWork?: K3DeferredWorkLoader | undefined;
++  readonly children: ReactNode;
++}
++
++export function K3CommandSpotlightProvider({
++  threadKey = "",
++  timelineEntries,
++  loadDeferredWork,
++  children,
++}: K3CommandSpotlightProviderProps) {
++  const itemsByRunKey = indexSpotlightItemsByRunKey(timelineEntries);
++  const [identity, setIdentity] = useState(threadKey);
++  const [expandedTurnKeys, setExpandedTurnKeys] = useState<ReadonlySet<string>>(() => new Set());
++  const [expandedItemIds, setExpandedItemIds] = useState<ReadonlySet<string>>(() => new Set());
++  const [loadedDeferred, setLoadedDeferred] = useState<{
++    readonly threadKey: string;
++    readonly keys: ReadonlySet<string>;
++  }>(() => ({ threadKey, keys: new Set() }));
++
++  let paintedExpandedTurnKeys = expandedTurnKeys;
++  let paintedExpandedItemIds = expandedItemIds;
++  let paintedLoadedDeferredTurnKeys = loadedDeferred.keys;
++
++  if (identity !== threadKey) {
++    setIdentity(threadKey);
++    paintedExpandedTurnKeys = EMPTY_SET;
++    paintedExpandedItemIds = EMPTY_SET;
++    paintedLoadedDeferredTurnKeys = EMPTY_SET;
++    setExpandedTurnKeys(new Set());
++    setExpandedItemIds(new Set());
++    setLoadedDeferred({ threadKey, keys: new Set() });
++  }
++
++  const setTurnExpanded = (turnKey: string, expanded: boolean) => {
++    setExpandedTurnKeys((previous) => {
++      if (previous.has(turnKey) === expanded) return previous;
++      const next = new Set(previous);
++      if (expanded) next.add(turnKey);
++      else next.delete(turnKey);
++      return next;
++    });
++  };
++
++  const toggleTurn = (turnKey: string) => {
++    setExpandedTurnKeys((previous) => {
++      const next = new Set(previous);
++      if (next.has(turnKey)) next.delete(turnKey);
++      else next.add(turnKey);
++      return next;
++    });
++  };
++
++  const toggleItem = (itemId: string) => {
++    setExpandedItemIds((previous) => {
++      const next = new Set(previous);
++      if (next.has(itemId)) next.delete(itemId);
++      else next.add(itemId);
++      return next;
++    });
++  };
++
++  const markDeferredLoaded = (turnKey: string, expectedThreadKey?: string) => {
++    setLoadedDeferred((previous) => {
++      if (expectedThreadKey !== undefined && expectedThreadKey !== previous.threadKey) {
++        return previous;
++      }
++      if (previous.keys.has(turnKey)) return previous;
++      const next = new Set(previous.keys);
++      next.add(turnKey);
++      return { threadKey: previous.threadKey, keys: next };
++    });
++  };
++
++  const value: K3CommandSpotlightContextValue = {
++    threadKey,
++    itemsByRunKey,
++    expandedTurnKeys: paintedExpandedTurnKeys,
++    expandedItemIds: paintedExpandedItemIds,
++    loadedDeferredTurnKeys: paintedLoadedDeferredTurnKeys,
++    setTurnExpanded,
++    toggleTurn,
++    toggleItem,
++    markDeferredLoaded,
++    loadDeferredWork,
++  };
++
++  return <K3CommandSpotlightCtx value={value}>{children}</K3CommandSpotlightCtx>;
++}
+diff --git a/apps/web/src/k3/commandSpotlight/K3LiveCommandDecorator.tsx b/apps/web/src/k3/commandSpotlight/K3LiveCommandDecorator.tsx
+new file mode 100644
+index 00000000..6afb9295
+--- /dev/null
++++ b/apps/web/src/k3/commandSpotlight/K3LiveCommandDecorator.tsx
+@@ -0,0 +1,53 @@
++import type { ReactNode } from "react";
++import { cn } from "../../lib/utils";
++import { adaptLiveWorkRow, type MessagesTimelineRow } from "./adapter";
++import type { K3SpotlightBadge } from "./classifier";
++import { formatLiveSpotlightPreview } from "./liveLabel";
++
++const BADGE_CLASS_BY_TYPE: Record<K3SpotlightBadge, string> = {
++  AWS: "bg-warning/15 text-warning border-warning/30",
++  QUERY: "bg-info/15 text-info border-info/30",
++  CMD: "bg-muted text-foreground/80 border-border/70",
++  SKILL: "bg-guest/15 text-guest border-guest/30",
++  URL: "bg-success/15 text-success border-success/30",
++  SEARCH: "bg-info/15 text-info border-info/30",
++};
++
++export function k3SpotlightBadgeClassName(badge: K3SpotlightBadge): string {
++  return BADGE_CLASS_BY_TYPE[badge];
++}
++
++export interface K3LiveCommandDecoratorProps {
++  readonly row: Extract<MessagesTimelineRow, { kind: "work-live" }>;
++  readonly children: ReactNode;
++}
++
++export function K3LiveCommandDecorator({ row, children }: K3LiveCommandDecoratorProps) {
++  const preview = formatLiveSpotlightPreview(adaptLiveWorkRow(row));
++  if (preview === null) {
++    return <>{children}</>;
++  }
++
++  return (
++    <div className="min-w-0">
++      {children}
++      <div
++        data-k3-live-spotlight="true"
++        data-k3-spotlight-category={preview.category}
++        className="ms-6 mt-0.5 flex min-w-0 items-center gap-1.5 rounded-md border border-border/50 bg-muted/25 px-2 py-0.5 text-xs"
++      >
++        <span
++          className={cn(
++            "shrink-0 rounded border px-1 py-px font-mono text-3xs leading-tight font-semibold tracking-wide",
++            k3SpotlightBadgeClassName(preview.badge),
++          )}
++        >
++          {preview.badge}
++        </span>
++        <code className="min-w-0 flex-1 truncate font-mono text-2xs leading-snug text-foreground/85">
++          {preview.preview}
++        </code>
++      </div>
++    </div>
++  );
++}
+diff --git a/apps/web/src/k3/commandSpotlight/K3TurnSpotlightHost.tsx b/apps/web/src/k3/commandSpotlight/K3TurnSpotlightHost.tsx
+new file mode 100644
+index 00000000..b2f750ff
+--- /dev/null
++++ b/apps/web/src/k3/commandSpotlight/K3TurnSpotlightHost.tsx
+@@ -0,0 +1,482 @@
++import { useSyncLayout } from "@legendapp/list/react";
++import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
++import {
++  ChevronDownIcon,
++  ChevronRightIcon,
++  ExternalLinkIcon,
++  FileTextIcon,
++  TerminalIcon,
++} from "lucide-react";
++import { use, useEffect, useEffectEvent, useState, type ReactNode } from "react";
++import { TimelineRowCtx } from "../../components/chat/timelineRowContext";
++import { V2ItemInspector } from "../../components/chat/V2ItemInspector";
++import { cn } from "../../lib/utils";
++import { useRightPanelStore } from "../../rightPanelStore";
++import { threadEnvironment } from "../../state/threads";
++import { useAtomCommand } from "../../state/use-atom-command";
++import {
++  adaptTurnFoldRow,
++  resolveSkillOpenPath,
++  type K3SpotlightItem,
++  type MessagesTimelineRow,
++} from "./adapter";
++import { sanitizeExternalUrl } from "./classifier";
++import { K3CommandSpotlightCtx } from "./K3CommandSpotlightProvider";
++import { k3SpotlightBadgeClassName } from "./K3LiveCommandDecorator";
++import { normalizeSingleLine } from "./liveLabel";
++
++const EMPTY_ITEMS: ReadonlyArray<K3SpotlightItem> = [];
++
++function formatFallbackArgs(item: K3SpotlightItem): string | null {
++  if (item.input === undefined || item.input === null) return null;
++  if (typeof item.input === "string") {
++    const trimmed = item.input.trim();
++    if (!trimmed || trimmed === item.rawCommand?.trim() || trimmed === item.commandText?.trim()) {
++      return null;
++    }
++    return trimmed;
++  }
++  try {
++    return JSON.stringify(item.input, null, 2);
++  } catch {
++    return String(item.input);
++  }
++}
++
++function K3SpotlightItemFallbackDetail({ item }: { readonly item: K3SpotlightItem }) {
++  const commandText = item.rawCommand ?? item.commandText;
++  const argsText = formatFallbackArgs(item);
++  const outputText = item.outputText ?? item.detailText;
++
++  return (
++    <div className="space-y-1.5 font-mono text-2xs leading-relaxed">
++      {commandText ? (
++        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/40 px-2 py-1 text-foreground select-text">
++          {commandText}
++        </pre>
++      ) : null}
++      {argsText ? (
++        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/30 px-2 py-1 text-foreground/85 select-text">
++          {argsText}
++        </pre>
++      ) : null}
++      {outputText ? (
++        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/20 px-2 py-1 text-muted-foreground select-text">
++          {outputText}
++        </pre>
++      ) : null}
++    </div>
++  );
++}
++
++function K3SpotlightRowItem({
++  item,
++  expanded,
++  onToggle,
++}: {
++  readonly item: K3SpotlightItem;
++  readonly expanded: boolean;
++  readonly onToggle: () => void;
++}) {
++  const ctx = use(TimelineRowCtx);
++  const badgeClass = cn(
++    "shrink-0 rounded border px-1 py-px font-mono text-3xs leading-tight font-semibold tracking-wide",
++    k3SpotlightBadgeClassName(item.badge),
++  );
++  const summaryLine = normalizeSingleLine(item.summary);
++
++  if (item.category === "skill") {
++    const skillPath = resolveSkillOpenPath(item, ctx.skills);
++    const canOpenFile = ctx.threadRef !== null && skillPath !== null;
++    const handleSkillClick = () => {
++      if (ctx.threadRef && skillPath) {
++        useRightPanelStore.getState().openFile(ctx.threadRef, skillPath);
++        return;
++      }
++      onToggle();
++    };
++
++    return (
++      <li data-k3-spotlight-item={item.id} data-k3-spotlight-category={item.category}>
++        <button
++          type="button"
++          aria-expanded={canOpenFile ? undefined : expanded}
++          onClick={handleSkillClick}
++          className="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs text-foreground/90 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
++        >
++          <span className={badgeClass}>{item.badge}</span>
++          <code className="min-w-0 flex-1 truncate font-mono text-2xs">{summaryLine}</code>
++          {canOpenFile ? (
++            <FileTextIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
++          ) : expanded ? (
++            <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
++          ) : (
++            <ChevronRightIcon
++              aria-hidden="true"
++              className="size-3 shrink-0 text-muted-foreground"
++            />
++          )}
++        </button>
++        {!canOpenFile && expanded ? (
++          <div
++            data-k3-spotlight-detail={item.id}
++            className="ms-4 mt-1 rounded border border-border/50 bg-background/80 p-2 font-mono text-2xs text-foreground/85"
++          >
++            <div>{item.skillName ?? summaryLine}</div>
++            {item.skillArgs ? (
++              <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words text-muted-foreground select-text">
++                {item.skillArgs}
++              </pre>
++            ) : null}
++          </div>
++        ) : null}
++      </li>
++    );
++  }
++
++  if (item.category === "url") {
++    const safeLinks = item.links.flatMap((link) => {
++      const safeHref = sanitizeExternalUrl(link.url);
++      return safeHref ? [{ ...link, url: safeHref }] : [];
++    });
++    const isSingleDirectUrl =
++      safeLinks.length === 1 &&
++      item.itemType !== "web_search" &&
++      (!item.queryText || item.queryText === safeLinks[0]!.url);
++
++    if (isSingleDirectUrl) {
++      const directLink = safeLinks[0]!;
++      return (
++        <li data-k3-spotlight-item={item.id} data-k3-spotlight-category={item.category}>
++          <a
++            href={directLink.url}
++            target="_blank"
++            rel="noopener noreferrer"
++            className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-xs text-foreground/90 transition-colors hover:bg-muted/50 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
++          >
++            <span className={badgeClass}>{item.badge}</span>
++            <code className="min-w-0 flex-1 truncate font-mono text-2xs">
++              {directLink.title ?? directLink.url}
++            </code>
++            <ExternalLinkIcon
++              aria-hidden="true"
++              className="size-3 shrink-0 text-muted-foreground"
++            />
++          </a>
++        </li>
++      );
++    }
++
++    return (
++      <li data-k3-spotlight-item={item.id} data-k3-spotlight-category={item.category}>
++        <button
++          type="button"
++          aria-expanded={expanded}
++          onClick={onToggle}
++          className="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs text-foreground/90 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
++        >
++          <span className={badgeClass}>{item.badge}</span>
++          <code className="min-w-0 flex-1 truncate font-mono text-2xs">{summaryLine}</code>
++          {expanded ? (
++            <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
++          ) : (
++            <ChevronRightIcon
++              aria-hidden="true"
++              className="size-3 shrink-0 text-muted-foreground"
++            />
++          )}
++        </button>
++        {expanded ? (
++          <div
++            data-k3-spotlight-detail={item.id}
++            className="ms-4 mt-1 space-y-1.5 rounded border border-border/50 bg-background/80 p-2 text-xs"
++          >
++            {safeLinks.length > 0 ? (
++              <ul className="space-y-1">
++                {safeLinks.map((link) => (
++                  <li key={link.url} className="min-w-0">
++                    <a
++                      href={link.url}
++                      target="_blank"
++                      rel="noopener noreferrer"
++                      className="inline-flex max-w-full items-center gap-1 font-medium text-foreground hover:underline"
++                    >
++                      <span className="truncate">{link.title ?? link.url}</span>
++                      <ExternalLinkIcon aria-hidden="true" className="size-3 shrink-0" />
++                    </a>
++                    {link.snippet ? (
++                      <p className="mt-0.5 text-2xs text-muted-foreground">{link.snippet}</p>
++                    ) : null}
++                  </li>
++                ))}
++              </ul>
++            ) : null}
++            {item.projectedItem && safeLinks.length === 0 ? (
++              <V2ItemInspector
++                projectedItem={item.projectedItem}
++                environmentId={ctx.activeThreadEnvironmentId}
++                cwd={ctx.markdownCwd}
++                workspaceRoot={ctx.workspaceRoot}
++                source={ctx.turnItemSource}
++                onImageExpand={ctx.onImageExpand}
++                onOpenToolDiff={ctx.onOpenToolDiff}
++              />
++            ) : null}
++            {!item.projectedItem && safeLinks.length === 0 ? (
++              <K3SpotlightItemFallbackDetail item={item} />
++            ) : null}
++          </div>
++        ) : null}
++      </li>
++    );
++  }
++
++  return (
++    <li data-k3-spotlight-item={item.id} data-k3-spotlight-category={item.category}>
++      <button
++        type="button"
++        aria-expanded={expanded}
++        onClick={onToggle}
++        className="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs text-foreground/90 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
++      >
++        <span className={badgeClass}>{item.badge}</span>
++        <code className="min-w-0 flex-1 truncate font-mono text-2xs">{summaryLine}</code>
++        {item.exitCode !== undefined && item.exitCode !== 0 ? (
++          <code className="shrink-0 rounded bg-destructive/15 px-1 py-px font-mono text-3xs text-destructive">
++            {`exit ${item.exitCode}`}
++          </code>
++        ) : null}
++        {expanded ? (
++          <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
++        ) : (
++          <ChevronRightIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
++        )}
++      </button>
++      {expanded ? (
++        <div
++          data-k3-spotlight-detail={item.id}
++          className="ms-4 mt-1 space-y-1.5 rounded border border-border/50 bg-background/80 p-2 text-xs"
++        >
++          {item.exitCode !== undefined && (!item.projectedItem || item.exitCode === 0) ? (
++            <div className="flex items-center gap-1.5">
++              <code
++                className={cn(
++                  "rounded px-1.5 py-0.5 font-mono text-3xs font-medium",
++                  item.exitCode === 0
++                    ? "bg-success/15 text-success"
++                    : "bg-destructive/15 text-destructive",
++                )}
++              >
++                {`exit ${item.exitCode}`}
++              </code>
++            </div>
++          ) : null}
++          {item.projectedItem ? (
++            <V2ItemInspector
++              projectedItem={item.projectedItem}
++              environmentId={ctx.activeThreadEnvironmentId}
++              cwd={ctx.markdownCwd}
++              workspaceRoot={ctx.workspaceRoot}
++              source={ctx.turnItemSource}
++              onImageExpand={ctx.onImageExpand}
++              onOpenToolDiff={ctx.onOpenToolDiff}
++            />
++          ) : (
++            <K3SpotlightItemFallbackDetail item={item} />
++          )}
++        </div>
++      ) : null}
++    </li>
++  );
++}
++
++export interface K3TurnSpotlightHostProps {
++  readonly row: Extract<MessagesTimelineRow, { kind: "turn-fold" }>;
++  readonly children: ReactNode;
++}
++
++export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps) {
++  const ctx = use(TimelineRowCtx);
++  const spotlight = use(K3CommandSpotlightCtx);
++  const syncLayout = useSyncLayout();
++  const loadEarlierHistory = useAtomCommand(threadEnvironment.loadEarlierHistory, {
++    reportFailure: false,
++  });
++
++  const foldInfo = adaptTurnFoldRow(row);
++  const items = spotlight.itemsByRunKey.get(foldInfo.runKey) ?? EMPTY_ITEMS;
++  const turnKey = foldInfo.runKey;
++  const expanded = spotlight.expandedTurnKeys.has(turnKey);
++  const wasDeferredLoaded = spotlight.loadedDeferredTurnKeys.has(turnKey);
++  const anchorsKey = foldInfo.deferredWorkItemIds.join("\n");
++
++  const [failed, setFailed] = useState(false);
++
++  const scopedRef = parseScopedThreadKey(ctx.routeThreadKey);
++  const environmentId = scopedRef?.environmentId ?? ctx.threadRef?.environmentId;
++  const threadId = scopedRef?.threadId ?? ctx.threadRef?.threadId;
++
++  const startDeferredFetch = (isCancelled?: () => boolean) => {
++    if (!anchorsKey || environmentId === undefined || threadId === undefined) return;
++    const requestThreadKey = spotlight.threadKey;
++    const loadAnchor = (workAnchorId: string) => {
++      if (spotlight.loadDeferredWork) {
++        return spotlight.loadDeferredWork({
++          environmentId,
++          threadId,
++          workAnchorId,
++        });
++      }
++      return loadEarlierHistory({
++        environmentId,
++        input: { threadId, workAnchorId },
++      }).then((result) => ({
++        ok: result._tag !== "Failure" && result.value._tag !== "error",
++      }));
++    };
++
++    void Promise.all(anchorsKey.split("\n").map(loadAnchor))
++      .then((results) => {
++        if (isCancelled?.()) return;
++        const hasFailure = results.some((result) => !result.ok);
++        setFailed(hasFailure);
++        if (!hasFailure) {
++          spotlight.markDeferredLoaded(turnKey, requestThreadKey);
++        }
++        syncLayout();
++      })
++      .catch(() => {
++        if (isCancelled?.()) return;
++        setFailed(true);
++        syncLayout();
++      });
++  };
++
++  const loadOnExpand = useEffectEvent(startDeferredFetch);
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Restored/remounted expanded deferred turns and paginated deferred anchors must fetch their server history.
++  useEffect(() => {
++    if (!expanded || !anchorsKey || environmentId === undefined || threadId === undefined) return;
++    let cancelled = false;
++    loadOnExpand(() => cancelled);
++    return () => {
++      cancelled = true;
++    };
++  }, [expanded, anchorsKey, environmentId, threadId]);
++
++  const loading =
++    expanded &&
++    anchorsKey !== "" &&
++    environmentId !== undefined &&
++    threadId !== undefined &&
++    !failed;
++  const loadError =
++    expanded &&
++    anchorsKey !== "" &&
++    (failed || environmentId === undefined || threadId === undefined);
++
++  const handleRetry = () => {
++    setFailed(false);
++    startDeferredFetch();
++  };
++
++  const handleToggle = () => {
++    const nextExpanded = !expanded;
++    ctx.onToggleWorkEntry(row.id);
++    setFailed(false);
++    spotlight.setTurnExpanded(turnKey, nextExpanded);
++    syncLayout();
++  };
++
++  if (items.length === 0 && !foldInfo.hasDeferredWork && !(expanded && wasDeferredLoaded)) {
++    return <>{children}</>;
++  }
++
++  const toggleLabel =
++    !foldInfo.hasDeferredWork && items.length > 0
++      ? `コマンド・スキル (${items.length})`
++      : "コマンド・スキル";
++
++  return (
++    <div className="min-w-0">
++      {children}
++      <div className="mt-1 px-0.5" data-k3-turn-spotlight={turnKey}>
++        <button
++          type="button"
++          aria-expanded={expanded}
++          aria-busy={loading}
++          data-scroll-anchor-ignore
++          data-k3-turn-spotlight-toggle={turnKey}
++          onClick={handleToggle}
++          className="inline-flex cursor-pointer select-none items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground tabular-nums transition-colors hover:bg-muted/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
++        >
++          <TerminalIcon aria-hidden="true" className="size-3 shrink-0" />
++          <span>{toggleLabel}</span>
++          {expanded ? (
++            <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0" />
++          ) : (
++            <ChevronRightIcon aria-hidden="true" className="size-3 shrink-0" />
++          )}
++        </button>
++
++        {expanded ? (
++          <div
++            data-k3-turn-spotlight-panel={turnKey}
++            className="mt-1 rounded-md border border-border/60 bg-muted/20 p-1.5"
++          >
++            {loading ? (
++              <div role="status" className="px-1.5 py-1 text-xs text-muted-foreground">
++                {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese spotlight label */}
++                読み込み中…
++              </div>
++            ) : null}
++
++            {loadError ? (
++              <div
++                role="status"
++                className="flex items-center gap-2 px-1.5 py-1 text-xs text-destructive"
++              >
++                {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese spotlight label */}
++                <span>読み込みに失敗しました。</span>
++                {environmentId !== undefined && threadId !== undefined ? (
++                  <button
++                    type="button"
++                    onClick={handleRetry}
++                    className="cursor-pointer rounded border border-destructive/40 px-1.5 py-0.5 text-xs font-medium text-destructive hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
++                  >
++                    {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese spotlight label */}
++                    再試行
++                  </button>
++                ) : null}
++              </div>
++            ) : null}
++
++            {!loading && !loadError && !foldInfo.hasDeferredWork && items.length === 0 ? (
++              <div className="px-1.5 py-1 text-xs text-muted-foreground">
++                {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese spotlight label */}
++                コマンド・スキルはありません
++              </div>
++            ) : null}
++
++            {items.length > 0 ? (
++              <ul className="space-y-0.5">
++                {items.map((item) => (
++                  <K3SpotlightRowItem
++                    key={item.id}
++                    item={item}
++                    expanded={spotlight.expandedItemIds.has(item.id)}
++                    onToggle={() => {
++                      ctx.onToggleWorkEntry(row.id);
++                      spotlight.toggleItem(item.id);
++                      syncLayout();
++                    }}
++                  />
++                ))}
++              </ul>
++            ) : null}
++          </div>
++        ) : null}
++      </div>
++    </div>
++  );
++}
+diff --git a/apps/web/src/k3/commandSpotlight/__tests__/K3CommandSpotlight.browser.test.tsx b/apps/web/src/k3/commandSpotlight/__tests__/K3CommandSpotlight.browser.test.tsx
+new file mode 100644
+index 00000000..7eecc8ab
+--- /dev/null
++++ b/apps/web/src/k3/commandSpotlight/__tests__/K3CommandSpotlight.browser.test.tsx
+@@ -0,0 +1,668 @@
++import {
++  EnvironmentId,
++  MessageId,
++  NodeId,
++  RunId,
++  ThreadId,
++  TurnItemId,
++} from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
++import type { ServerProviderSkill } from "@t3tools/contracts/server";
++import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
++import * as DateTime from "effect/DateTime";
++import { describe, expect, it, vi } from "vite-plus/test";
++import type { MessagesTimelineRow } from "../../../components/chat/MessagesTimeline.logic";
++import {
++  TimelineRowCtx,
++  type TimelineRowSharedState,
++} from "../../../components/chat/timelineRowContext";
++import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
++import type { TimelineEntry, WorkLogEntry } from "../../../session-logic";
++import { render } from "../../../../test/render";
++import {
++  K3CommandSpotlightProvider,
++  K3LiveCommandDecorator,
++  K3TurnSpotlightHost,
++  type K3DeferredWorkLoader,
++} from "../index";
++
++const ENV_ID = EnvironmentId.make("env-k3");
++const THREAD_ID = ThreadId.make("thread-k3");
++const THREAD_REF = scopeThreadRef(ENV_ID, THREAD_ID);
++const ROUTE_THREAD_KEY = scopedThreadKey(THREAD_REF);
++const NOW = "2026-12-15T23:00:00.000Z";
++const NOW_DT = DateTime.makeUnsafe(NOW);
++
++function resetRightPanelStore(): Disposable {
++  useRightPanelStore.setState(useRightPanelStore.getInitialState());
++  return {
++    [Symbol.dispose]() {
++      useRightPanelStore.setState(useRightPanelStore.getInitialState());
++    },
++  };
++}
++
++const TEST_SKILLS: ReadonlyArray<ServerProviderSkill> = [
++  {
++    name: "poteto-mode",
++    path: "/repo/.agents/skills/poteto-mode/SKILL.md",
++    enabled: true,
++  },
++];
++
++function makeTimelineRowCtx(overrides?: Partial<TimelineRowSharedState>): TimelineRowSharedState {
++  return {
++    pendingApprovals: new Map(),
++    respondingRequestIds: [],
++    canOperateThread: true,
++    onRespondToApproval: undefined,
++    onCiteAssistantText: undefined,
++    onAskAssistantTextInSideChat: undefined,
++    citationRequest: null,
++    onReplyToResponse: undefined,
++    listRef: { current: null },
++    timestampFormat: "24-hour",
++    routeThreadKey: ROUTE_THREAD_KEY,
++    threadRef: THREAD_REF,
++    readAloudEnabled: false,
++    markdownCwd: "/repo",
++    resolvedTheme: "light",
++    workspaceRoot: "/repo",
++    skills: TEST_SKILLS,
++    runs: [],
++    activeThreadEnvironmentId: ENV_ID,
++    onRevertToTurnCount: () => {},
++    onUseArtifactTemplate: () => {},
++    onSendAppMessage: undefined,
++    onAppFullscreenChange: () => {},
++    onRunShellCommand: undefined,
++    findActive: false,
++    onImageExpand: () => {},
++    onOpenToolDiff: undefined,
++    renderHtmlRender: undefined,
++    turnItemSource: undefined,
++    onOpenThread: () => {},
++    workflowOpening: null,
++    onForkFromRun: undefined,
++    onToggleTurnFold: () => {},
++    onToggleAttemptFold: () => {},
++    onFileOpen: () => {},
++    onFileDownload: () => {},
++    openPullRequest: () => {},
++    onToggleWorkGroup: () => {},
++    onToggleWorkEntry: () => {},
++    onCancelWorktreeSetup: null,
++    retryableWorkspacePreparationRunIds: new Set(),
++    onRetryWorkspacePreparation: null,
++    onWorktreeSetupWorkLocally: null,
++    onOpenWorktreeSetupTerminal: null,
++    workGroupViewState: {
++      scrollPositions: new Map(),
++      expandedEntries: new Set(),
++    },
++    ...overrides,
++  };
++}
++
++function makeLiveRow(
++  entry: Partial<WorkLogEntry>,
++): Extract<MessagesTimelineRow, { kind: "work-live" }> {
++  const workEntry: WorkLogEntry = {
++    id: "live-entry-1",
++    createdAt: NOW,
++    label: "Running",
++    tone: "tool",
++    ...entry,
++  };
++  return {
++    kind: "work-live",
++    id: "live-activity-row",
++    createdAt: NOW,
++    groupId: "work-group:1",
++    expanded: false,
++    active: true,
++    entry: workEntry,
++    groupedEntries: [workEntry],
++  };
++}
++
++function makeTurnFoldRow(
++  runId: RunId,
++  deferredWorkItemIds?: ReadonlyArray<string>,
++): Extract<MessagesTimelineRow, { kind: "turn-fold" }> {
++  return {
++    kind: "turn-fold",
++    id: `turn-fold:${runId}`,
++    createdAt: NOW,
++    runId,
++    label: "Worked for 5s",
++    expanded: false,
++    ...(deferredWorkItemIds ? { deferredWorkItemIds } : {}),
++  };
++}
++
++function makeProjectedCommandItem(
++  itemId: string,
++  runId: RunId,
++  input: string,
++  output: string,
++  exitCode: number,
++): OrchestrationV2ProjectedTurnItem {
++  return {
++    position: 0,
++    sourceThreadId: THREAD_ID,
++    sourceItemId: TurnItemId.make(itemId),
++    visibility: "local",
++    item: {
++      id: TurnItemId.make(itemId),
++      threadId: THREAD_ID,
++      runId,
++      nodeId: NodeId.make("node-1"),
++      parentItemId: null,
++      providerThreadId: null,
++      providerTurnId: null,
++      nativeItemRef: null,
++      title: null,
++      ordinal: 1,
++      status: exitCode === 0 ? "completed" : "failed",
++      startedAt: NOW_DT,
++      updatedAt: NOW_DT,
++      completedAt: NOW_DT,
++      type: "command_execution",
++      input,
++      output,
++      exitCode,
++    },
++  };
++}
++
++describe("K3LiveCommandDecorator", () => {
++  it("renders live preview for AWS, query, shell, and skill work entries", async () => {
++    const awsRow = makeLiveRow({
++      itemType: "command_execution",
++      rawCommand: 'bash -lc "aws logs tail /aws/ecs/prod --since 10m"',
++      command: 'bash -lc "aws logs tail /aws/ecs/prod --since 10m"',
++    });
++
++    await using screen = await render(
++      <K3LiveCommandDecorator row={awsRow}>
++        <div>Upstream live row</div>
++      </K3LiveCommandDecorator>,
++    );
++
++    const bar = screen.container.querySelector('[data-k3-live-spotlight="true"]');
++    expect(bar).not.toBeNull();
++    expect(bar?.textContent).toContain("AWS");
++    expect(bar?.textContent).toContain("aws logs tail /aws/ecs/prod --since 10m");
++
++    const skillRow = makeLiveRow({
++      id: "live-skill",
++      itemType: "dynamic_tool",
++      structuredPayload: {
++        id: TurnItemId.make("s1"),
++        threadId: THREAD_ID,
++        runId: RunId.make("r1"),
++        nodeId: NodeId.make("n1"),
++        parentItemId: null,
++        providerThreadId: null,
++        providerTurnId: null,
++        nativeItemRef: null,
++        title: null,
++        ordinal: 2,
++        status: "running",
++        startedAt: NOW_DT,
++        updatedAt: NOW_DT,
++        completedAt: null,
++        type: "dynamic_tool",
++        toolName: "Skill",
++        input: { skill: "poteto-mode", args: "--verify" },
++      },
++    });
++    await screen.rerender(
++      <K3LiveCommandDecorator row={skillRow}>
++        <div>Upstream live row</div>
++      </K3LiveCommandDecorator>,
++    );
++    const skillBar = screen.container.querySelector('[data-k3-live-spotlight="true"]');
++    expect(skillBar?.textContent).toContain("SKILL");
++    expect(skillBar?.textContent).toContain("poteto-mode --verify");
++  });
++
++  it("renders nothing extra for reasoning or normal file Read entries", async () => {
++    const reasoningRow = makeLiveRow({
++      id: "live-reason",
++      itemType: "reasoning",
++      tone: "thinking",
++      detail: "Thinking about plan",
++    });
++
++    await using screen = await render(
++      <K3LiveCommandDecorator row={reasoningRow}>
++        <div>Upstream thinking row</div>
++      </K3LiveCommandDecorator>,
++    );
++    expect(screen.container.querySelector('[data-k3-live-spotlight="true"]')).toBeNull();
++
++    const normalReadRow = makeLiveRow({
++      id: "live-read",
++      itemType: "dynamic_tool",
++      requestKind: "file-read",
++      changedFiles: ["/repo/src/index.ts"],
++    });
++    await screen.rerender(
++      <K3LiveCommandDecorator row={normalReadRow}>
++        <div>Upstream read row</div>
++      </K3LiveCommandDecorator>,
++    );
++    expect(screen.container.querySelector('[data-k3-live-spotlight="true"]')).toBeNull();
++  });
++});
++
++describe("K3TurnSpotlightHost", () => {
++  it("renders collapsed toggle with count, expands command details with exitCode, opens skill files, and exposes external URL links", async () => {
++    using _panelReset = resetRightPanelStore();
++    const runId = RunId.make("run-main");
++    const cmdProjected = makeProjectedCommandItem(
++      "cmd-item-1",
++      runId,
++      "aws s3 ls s3://prod-logs",
++      "2026-12-15 logs.gz",
++      2,
++    );
++
++    const entries: TimelineEntry[] = [
++      {
++        id: "user-1",
++        kind: "message",
++        createdAt: NOW,
++        message: {
++          id: MessageId.make("user-1"),
++          role: "user",
++          text: "Check prod logs",
++          createdAt: NOW,
++          updatedAt: NOW,
++          streaming: false,
++          runId,
++        },
++      },
++      {
++        id: "w-cmd",
++        kind: "work",
++        createdAt: NOW,
++        entry: {
++          id: "w-cmd",
++          createdAt: NOW,
++          runId,
++          label: "aws s3 ls",
++          tone: "tool",
++          itemType: "command_execution",
++          command: "aws s3 ls s3://prod-logs",
++          structuredPayload: cmdProjected.item,
++          projectedItem: cmdProjected,
++        },
++      },
++      {
++        id: "w-query-fallback",
++        kind: "work",
++        createdAt: NOW,
++        entry: {
++          id: "w-query-fallback",
++          createdAt: NOW,
++          runId,
++          label: "Query DB",
++          tone: "tool",
++          itemType: "dynamic_tool",
++          detail: "2 rows returned",
++          toolData: {
++            toolName: "mcp__postgres__query",
++            input: { sql: "SELECT id FROM jobs LIMIT 2" },
++          },
++        },
++      },
++      {
++        id: "w-skill-read",
++        kind: "work",
++        createdAt: NOW,
++        entry: {
++          id: "w-skill-read",
++          createdAt: NOW,
++          runId,
++          label: "Read SKILL.md",
++          tone: "tool",
++          itemType: "dynamic_tool",
++          requestKind: "file-read",
++          changedFiles: ["/repo/.agents/skills/keta-pr-evidence/SKILL.md"],
++        },
++      },
++      {
++        id: "w-skill-tool",
++        kind: "work",
++        createdAt: NOW,
++        entry: {
++          id: "w-skill-tool",
++          createdAt: NOW,
++          runId,
++          label: "Skill",
++          tone: "tool",
++          itemType: "dynamic_tool",
++          structuredPayload: {
++            id: TurnItemId.make("skill-tool-1"),
++            threadId: THREAD_ID,
++            runId,
++            nodeId: NodeId.make("node-1"),
++            parentItemId: null,
++            providerThreadId: null,
++            providerTurnId: null,
++            nativeItemRef: null,
++            title: null,
++            ordinal: 4,
++            status: "completed",
++            startedAt: NOW_DT,
++            updatedAt: NOW_DT,
++            completedAt: NOW_DT,
++            type: "dynamic_tool",
++            toolName: "Skill",
++            input: { skill: "poteto-mode" },
++          },
++        },
++      },
++      {
++        id: "w-web-search",
++        kind: "work",
++        createdAt: NOW,
++        entry: {
++          id: "w-web-search",
++          createdAt: NOW,
++          runId,
++          label: "Web search",
++          tone: "tool",
++          itemType: "web_search",
++          structuredPayload: {
++            id: TurnItemId.make("ws-1"),
++            threadId: THREAD_ID,
++            runId,
++            nodeId: NodeId.make("node-1"),
++            parentItemId: null,
++            providerThreadId: null,
++            providerTurnId: null,
++            nativeItemRef: null,
++            title: null,
++            ordinal: 5,
++            status: "completed",
++            startedAt: NOW_DT,
++            updatedAt: NOW_DT,
++            completedAt: NOW_DT,
++            type: "web_search",
++            patterns: ["t3code spotlight"],
++            results: [
++              {
++                url: "https://example.com/t3code",
++                title: "T3 Code Docs",
++                snippet: "Spotlight documentation",
++              },
++              {
++                url: "javascript:alert(1)",
++                title: "Malicious",
++              },
++            ],
++          },
++        },
++      },
++      {
++        id: "w-direct-url",
++        kind: "work",
++        createdAt: NOW,
++        entry: {
++          id: "w-direct-url",
++          createdAt: NOW,
++          runId,
++          label: "WebFetch",
++          tone: "tool",
++          itemType: "dynamic_tool",
++          toolData: {
++            toolName: "WebFetch",
++            input: { url: "https://docs.example.com/direct" },
++          },
++        },
++      },
++    ];
++
++    const ctx = makeTimelineRowCtx();
++    const row = makeTurnFoldRow(runId);
++
++    await using screen = await render(
++      <TimelineRowCtx value={ctx}>
++        <K3CommandSpotlightProvider timelineEntries={entries}>
++          <K3TurnSpotlightHost row={row}>
++            <div>Worked for 5s</div>
++          </K3TurnSpotlightHost>
++        </K3CommandSpotlightProvider>
++      </TimelineRowCtx>,
++    );
++
++    const toggle = screen.getByRole("button", { name: "コマンド・スキル (6)" });
++    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
++    expect(screen.container.querySelector('[data-k3-turn-spotlight-panel="run-main"]')).toBeNull();
++
++    // Expand turn spotlight
++    await toggle.click();
++    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
++
++    // 1. Expand AWS command item (V2ItemInspector + exitCode)
++    const awsBtn = screen.getByRole("button", { name: /AWS.*aws s3 ls s3:\/\/prod-logs/ });
++    await awsBtn.click();
++    const awsDetail = screen.container.querySelector('[data-k3-spotlight-detail="w-cmd"]');
++    expect(awsDetail?.textContent).toContain("exit 2");
++    expect(awsDetail?.textContent).toContain("aws s3 ls s3://prod-logs");
++    expect(awsDetail?.textContent).toContain("2026-12-15 logs.gz");
++
++    // 2. Expand fallback query item (args JSON + detail output)
++    const queryBtn = screen.getByRole("button", { name: /QUERY.*mcp__postgres__query/ });
++    await queryBtn.click();
++    const queryDetail = screen.container.querySelector(
++      '[data-k3-spotlight-detail="w-query-fallback"]',
++    );
++    expect(queryDetail?.textContent).toContain("SELECT id FROM jobs LIMIT 2");
++    expect(queryDetail?.textContent).toContain("2 rows returned");
++
++    // 3. Skill Read item opens SKILL.md directly in right panel
++    const skillReadBtn = screen.getByRole("button", { name: /SKILL.*keta-pr-evidence/ });
++    await skillReadBtn.click();
++    let panelState = selectThreadRightPanelState(
++      useRightPanelStore.getState().byThreadKey,
++      THREAD_REF,
++    );
++    expect(panelState.isOpen).toBe(true);
++    expect(
++      panelState.surfaces.some(
++        (s) =>
++          s.kind === "file" && s.relativePath === "/repo/.agents/skills/keta-pr-evidence/SKILL.md",
++      ),
++    ).toBe(true);
++
++    // 4. Skill tool invocation resolves via ctx.skills and opens in right panel
++    const skillToolBtn = screen.getByRole("button", { name: /SKILL.*poteto-mode/ });
++    await skillToolBtn.click();
++    panelState = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, THREAD_REF);
++    expect(
++      panelState.surfaces.some(
++        (s) => s.kind === "file" && s.relativePath === "/repo/.agents/skills/poteto-mode/SKILL.md",
++      ),
++    ).toBe(true);
++
++    // 5. Direct single URL renders native <a> directly
++    const directLink = screen.getByRole("link", { name: /https:\/\/docs\.example\.com\/direct/ });
++    await expect.element(directLink).toHaveAttribute("href", "https://docs.example.com/direct");
++    await expect.element(directLink).toHaveAttribute("target", "_blank");
++
++    // 6. Web search item expands to show safe external <a> links and omits javascript: URLs
++    const webSearchBtn = screen.getByRole("button", { name: /URL.*t3code spotlight/ });
++    await webSearchBtn.click();
++    const resultLink = screen.getByRole("link", { name: "T3 Code Docs" });
++    await expect.element(resultLink).toHaveAttribute("href", "https://example.com/t3code");
++    await expect.element(resultLink).toHaveAttribute("rel", "noopener noreferrer");
++    expect(screen.container.textContent).not.toContain("Malicious");
++  });
++
++  it("handles deferred work: omits count before load, shows loading, calls loader, and updates count when timelineEntries arrive", async () => {
++    const runId = RunId.make("run-deferred");
++    const deferredRow = makeTurnFoldRow(runId, ["anchor-1"]);
++    const ctx = makeTimelineRowCtx();
++
++    let resolveLoad!: (value: { readonly ok: boolean }) => void;
++    const loader = vi.fn<K3DeferredWorkLoader>(
++      () =>
++        new Promise((resolve) => {
++          resolveLoad = resolve;
++        }),
++    );
++
++    const renderTree = (entries: ReadonlyArray<TimelineEntry>, row = deferredRow) => (
++      <TimelineRowCtx value={ctx}>
++        <K3CommandSpotlightProvider timelineEntries={entries} loadDeferredWork={loader}>
++          <K3TurnSpotlightHost row={row}>
++            <div>Worked for 12s</div>
++          </K3TurnSpotlightHost>
++        </K3CommandSpotlightProvider>
++      </TimelineRowCtx>
++    );
++
++    await using screen = await render(renderTree([]));
++
++    // Count is omitted while deferred work is unloaded
++    const toggle = screen.getByRole("button", { name: "コマンド・スキル" });
++    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
++
++    await toggle.click();
++    expect(loader).toHaveBeenCalledWith({
++      environmentId: ENV_ID,
++      threadId: THREAD_ID,
++      workAnchorId: "anchor-1",
++    });
++    await expect.element(toggle).toHaveAttribute("aria-busy", "true");
++    await expect.element(screen.getByText("読み込み中…")).toBeInTheDocument();
++
++    // Finish loading and update timelineEntries with loaded command
++    resolveLoad({ ok: true });
++    const loadedEntries: TimelineEntry[] = [
++      {
++        id: "w-loaded",
++        kind: "work",
++        createdAt: NOW,
++        entry: {
++          id: "w-loaded",
++          createdAt: NOW,
++          runId,
++          label: "git log",
++          tone: "tool",
++          itemType: "command_execution",
++          command: "git log -n 5",
++        },
++      },
++    ];
++    await screen.rerender(renderTree(loadedEntries, makeTurnFoldRow(runId)));
++
++    await expect
++      .element(screen.getByRole("button", { name: "コマンド・スキル (1)" }))
++      .toHaveAttribute("aria-expanded", "true");
++    await expect.element(screen.getByText("git log -n 5")).toBeInTheDocument();
++  });
++
++  it("resets expanded state on threadKey change and handles partial deferred count, error close/retry, empty result, and unresolved skill fallback", async () => {
++    const runId = RunId.make("run-edge");
++    const ctx = makeTimelineRowCtx();
++    let failNext = true;
++    const loader = vi.fn<K3DeferredWorkLoader>(async () => {
++      if (failNext) {
++        failNext = false;
++        return { ok: false };
++      }
++      return { ok: true };
++    });
++
++    const partialEntries: TimelineEntry[] = [
++      {
++        id: "w-partial-skill",
++        kind: "work",
++        createdAt: NOW,
++        entry: {
++          id: "w-partial-skill",
++          createdAt: NOW,
++          runId,
++          label: "Skill",
++          tone: "tool",
++          itemType: "dynamic_tool",
++          structuredPayload: {
++            id: TurnItemId.make("skill-unknown"),
++            threadId: THREAD_ID,
++            runId,
++            nodeId: NodeId.make("node-1"),
++            parentItemId: null,
++            providerThreadId: null,
++            providerTurnId: null,
++            nativeItemRef: null,
++            title: null,
++            ordinal: 1,
++            status: "completed",
++            startedAt: NOW_DT,
++            updatedAt: NOW_DT,
++            completedAt: NOW_DT,
++            type: "dynamic_tool",
++            toolName: "Skill",
++            input: { skill: "unregistered-skill", args: "--dry-run" },
++          },
++        },
++      },
++    ];
++
++    const renderView = (
++      threadKey: string,
++      entries: ReadonlyArray<TimelineEntry>,
++      deferredIds?: ReadonlyArray<string>,
++    ) => (
++      <TimelineRowCtx value={ctx}>
++        <K3CommandSpotlightProvider
++          threadKey={threadKey}
++          timelineEntries={entries}
++          loadDeferredWork={loader}
++        >
++          <K3TurnSpotlightHost row={makeTurnFoldRow(runId, deferredIds)}>
++            <div>Worked for 8s</div>
++          </K3TurnSpotlightHost>
++        </K3CommandSpotlightProvider>
++      </TimelineRowCtx>
++    );
++
++    // Partial load with deferredWorkItemIds omits count ("コマンド・スキル", not "(1)")
++    await using screen = await render(renderView("thread-A", partialEntries, ["anchor-err"]));
++    const toggle = screen.getByRole("button", { name: "コマンド・スキル" });
++    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
++
++    // Expand -> fails on first attempt -> shows retry, AND toggle still closes cleanly
++    await toggle.click();
++    await expect.element(screen.getByText("読み込みに失敗しました。")).toBeInTheDocument();
++    const retryBtn = screen.getByRole("button", { name: "再試行" });
++    await expect.element(retryBtn).toBeInTheDocument();
++
++    // Unresolved skill falls back to inline expansion on click
++    const unknownSkillBtn = screen.getByRole("button", { name: /SKILL.*unregistered-skill/ });
++    await unknownSkillBtn.click();
++    await expect.element(screen.getByText("--dry-run")).toBeInTheDocument();
++
++    // Closing via toggle button works even in error state
++    await toggle.click();
++    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
++    expect(screen.container.querySelector('[data-k3-turn-spotlight-panel="run-edge"]')).toBeNull();
++
++    // Re-open -> succeeds on retry -> when deferred clears with 0 items, shows empty notice
++    await toggle.click();
++    await screen.rerender(renderView("thread-A", [], undefined));
++    await expect.element(screen.getByText("コマンド・スキルはありません")).toBeInTheDocument();
++
++    // Switching threadKey resets expanded state back to collapsed
++    await screen.rerender(renderView("thread-B", partialEntries, undefined));
++    await expect
++      .element(screen.getByRole("button", { name: "コマンド・スキル (1)" }))
++      .toHaveAttribute("aria-expanded", "false");
++  });
++});
+diff --git a/apps/web/src/k3/commandSpotlight/__tests__/adapter.test.ts b/apps/web/src/k3/commandSpotlight/__tests__/adapter.test.ts
+new file mode 100644
+index 00000000..5d02331f
+--- /dev/null
++++ b/apps/web/src/k3/commandSpotlight/__tests__/adapter.test.ts
+@@ -0,0 +1,431 @@
++import {
++  MessageId,
++  NodeId,
++  RunId,
++  ThreadId,
++  TurnItemId,
++} from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
++import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import * as DateTime from "effect/DateTime";
++import { describe, expect, it } from "vite-plus/test";
++import type { MessagesTimelineRow } from "../../../components/chat/MessagesTimeline.logic";
++import type { TimelineEntry, WorkLogEntry } from "../../../session-logic";
++import {
++  adaptLiveWorkRow,
++  adaptTurnFoldRow,
++  indexSpotlightItemsByRunKey,
++  resolveSkillOpenPath,
++} from "../adapter";
++
++const NOW = "2026-12-15T23:00:00.000Z";
++const NOW_DT = DateTime.makeUnsafe(NOW);
++
++function makeUserMessage(
++  id: string,
++  options?: {
++    runId?: RunId | null;
++    inputIntent?: "turn_start" | "steer" | "promoted_queued_to_steer";
++  },
++): TimelineEntry {
++  return {
++    id,
++    kind: "message",
++    createdAt: NOW,
++    message: {
++      id: MessageId.make(id),
++      role: "user",
++      text: "hello",
++      createdAt: NOW,
++      updatedAt: NOW,
++      streaming: false,
++      runId: options?.runId ?? null,
++      ...(options?.inputIntent ? { inputIntent: options.inputIntent } : {}),
++    },
++  };
++}
++
++function makeWorkEntry(id: string, entry: Partial<WorkLogEntry>): TimelineEntry {
++  return {
++    id,
++    kind: "work",
++    createdAt: NOW,
++    entry: {
++      id,
++      createdAt: NOW,
++      label: "Work",
++      tone: "tool",
++      ...entry,
++    },
++  };
++}
++
++describe("indexSpotlightItemsByRunKey", () => {
++  it("indexes normal runs, runless turns, and post-steer segments to match TurnFoldTimelineRow runId", () => {
++    const run1 = RunId.make("run-1");
++    const run2 = RunId.make("run-2");
++
++    const entries: TimelineEntry[] = [
++      // Normal turn (run-1)
++      makeUserMessage("u-1", { runId: run1 }),
++      makeWorkEntry("w-reason", {
++        runId: run1,
++        itemType: "reasoning",
++        tone: "thinking",
++        detail: "thinking",
++      }),
++      makeWorkEntry("w-aws", {
++        runId: run1,
++        itemType: "command_execution",
++        command: "aws s3 ls",
++      }),
++      // Steer splits run-1 into run-1:steer:steer-1
++      makeUserMessage("steer-1", { runId: run1, inputIntent: "steer" }),
++      makeWorkEntry("w-sql", {
++        runId: run1,
++        itemType: "command_execution",
++        command: "psql -c 'SELECT 1'",
++      }),
++      // Runless turn (imported V1)
++      makeUserMessage("u-runless", { runId: null }),
++      makeWorkEntry("w-runless-cmd", {
++        runId: null,
++        itemType: "command_execution",
++        command: "git status",
++      }),
++      // Normal turn (run-2) with SKILL.md read and normal file read
++      makeUserMessage("u-2", { runId: run2 }),
++      makeWorkEntry("w-read-normal", {
++        runId: run2,
++        itemType: "dynamic_tool",
++        requestKind: "file-read",
++        changedFiles: ["/repo/src/main.ts"],
++      }),
++      makeWorkEntry("w-read-skill", {
++        runId: run2,
++        itemType: "dynamic_tool",
++        requestKind: "file-read",
++        changedFiles: ["/repo/.agents/skills/my-skill/SKILL.md"],
++      }),
++    ];
++
++    const indexed = indexSpotlightItemsByRunKey(entries);
++
++    expect(indexed.get("run-1")?.map((item) => [item.id, item.badge])).toEqual([["w-aws", "AWS"]]);
++    expect(indexed.get("run-1:steer:steer-1")?.map((item) => [item.id, item.badge])).toEqual([
++      ["w-sql", "QUERY"],
++    ]);
++    expect(indexed.get("runless:u-runless")?.map((item) => [item.id, item.badge])).toEqual([
++      ["w-runless-cmd", "CMD"],
++    ]);
++    expect(indexed.get("run-2")?.map((item) => [item.id, item.badge, item.skillName])).toEqual([
++      ["w-read-skill", "SKILL", "my-skill"],
++    ]);
++  });
++
++  it("handles steer even when preceding segment only had reasoning/non-spotlight work", () => {
++    const run1 = RunId.make("run-steer-after-thought");
++    const entries: TimelineEntry[] = [
++      makeUserMessage("u-1", { runId: run1 }),
++      makeWorkEntry("w-thought", {
++        runId: run1,
++        itemType: "reasoning",
++        tone: "thinking",
++        detail: "inspecting",
++      }),
++      makeUserMessage("steer-2", { runId: run1, inputIntent: "promoted_queued_to_steer" }),
++      makeWorkEntry("w-cmd", {
++        runId: run1,
++        itemType: "command_execution",
++        command: "pnpm test",
++      }),
++    ];
++
++    const indexed = indexSpotlightItemsByRunKey(entries);
++    expect(indexed.get("run-steer-after-thought")).toBeUndefined();
++    expect(indexed.get("run-steer-after-thought:steer:steer-2")?.map((i) => i.id)).toEqual([
++      "w-cmd",
++    ]);
++  });
++});
++
++describe("adaptLiveWorkRow and adaptTurnFoldRow", () => {
++  it("returns null from adaptLiveWorkRow when projectedItem is an approval_request", () => {
++    const approvalProjectedItem: OrchestrationV2ProjectedTurnItem = {
++      position: 0,
++      sourceThreadId: ThreadId.make("t1"),
++      sourceItemId: TurnItemId.make("item-1"),
++      visibility: "local",
++      item: {
++        id: TurnItemId.make("item-1"),
++        threadId: ThreadId.make("t1"),
++        runId: RunId.make("r1"),
++        nodeId: NodeId.make("n1"),
++        parentItemId: null,
++        providerThreadId: null,
++        providerTurnId: null,
++        nativeItemRef: null,
++        title: null,
++        ordinal: 1,
++        status: "running",
++        startedAt: NOW_DT,
++        updatedAt: NOW_DT,
++        completedAt: null,
++        type: "approval_request",
++        requestId: "req-1" as never,
++        requestKind: "command",
++        prompt: "Run rm -rf?",
++      },
++    };
++
++    const row: Extract<MessagesTimelineRow, { kind: "work-live" }> = {
++      kind: "work-live",
++      id: "live-1",
++      createdAt: NOW,
++      groupId: "g-1",
++      expanded: false,
++      active: true,
++      groupedEntries: [],
++      entry: {
++        id: "e-approval",
++        createdAt: NOW,
++        label: "Approval",
++        tone: "tool",
++        command: "rm -rf /tmp/x",
++        projectedItem: approvalProjectedItem,
++      },
++    };
++
++    expect(adaptLiveWorkRow(row)).toBeNull();
++  });
++
++  it("extracts deferredWorkItemIds and runKey from turn-fold row", () => {
++    const row: Extract<MessagesTimelineRow, { kind: "turn-fold" }> = {
++      kind: "turn-fold",
++      id: "turn-fold:run-9",
++      createdAt: NOW,
++      runId: RunId.make("run-9"),
++      label: "Worked for 12s",
++      expanded: false,
++      deferredWorkItemIds: ["anchor-1", "anchor-2"],
++    };
++
++    expect(adaptTurnFoldRow(row)).toEqual({
++      id: "turn-fold:run-9",
++      runKey: "run-9",
++      deferredWorkItemIds: ["anchor-1", "anchor-2"],
++      hasDeferredWork: true,
++    });
++  });
++});
++
++describe("resolveSkillOpenPath", () => {
++  const skills = [
++    {
++      name: "poteto-mode",
++      path: "/home/user/.agents/skills/poteto-mode/SKILL.md",
++      displayName: "Poteto Mode",
++    },
++    {
++      name: "keta-pr-evidence",
++      path: "/home/user/.agents/skills/keta-pr-evidence/SKILL.md",
++    },
++  ];
++
++  it("prefers direct skillPath when present", () => {
++    expect(
++      resolveSkillOpenPath(
++        { skillName: "poteto-mode", skillPath: "/custom/path/SKILL.md" },
++        skills,
++      ),
++    ).toBe("/custom/path/SKILL.md");
++  });
++
++  it("resolves skill by exact, case-insensitive, or namespaced name", () => {
++    expect(resolveSkillOpenPath({ skillName: "poteto-mode" }, skills)).toBe(
++      "/home/user/.agents/skills/poteto-mode/SKILL.md",
++    );
++    expect(resolveSkillOpenPath({ skillName: "KETA-PR-EVIDENCE" }, skills)).toBe(
++      "/home/user/.agents/skills/keta-pr-evidence/SKILL.md",
++    );
++    expect(resolveSkillOpenPath({ skillName: "pstack:poteto-mode" }, skills)).toBe(
++      "/home/user/.agents/skills/poteto-mode/SKILL.md",
++    );
++    expect(resolveSkillOpenPath({ skillName: "unknown-skill" }, skills)).toBeNull();
++  });
++
++  it("ignores virtual skill URIs and skills without a file path", () => {
++    const mentionSkills = [
++      { name: "virtual-acp", path: "acp://skills/virtual-acp" },
++      { name: "virtual-opencode", path: "skill://virtual-opencode" },
++      { name: "retained-only" },
++    ];
++    expect(
++      resolveSkillOpenPath({ skillName: "virtual-acp", skillPath: "acp://skills/virtual-acp" }, mentionSkills),
++    ).toBeNull();
++    expect(resolveSkillOpenPath({ skillName: "virtual-opencode" }, mentionSkills)).toBeNull();
++    expect(resolveSkillOpenPath({ skillName: "retained-only" }, mentionSkills)).toBeNull();
++  });
++});
++
++describe("indexSpotlightItemsByRunKey upstream alignment", () => {
++  it("merges subagent wake turn work entries into the originating turn", () => {
++    const parentRunId = RunId.make("run-parent");
++    const wakeRunId = RunId.make("run-wake");
++    const childThreadId = ThreadId.make("child-thread-1");
++
++    const subagentEvent: OrchestrationV2ProjectedTurnItem = {
++      position: 1,
++      visibility: "local",
++      sourceThreadId: ThreadId.make("thread-1"),
++      sourceItemId: TurnItemId.make("subagent-item-1"),
++      item: {
++        id: TurnItemId.make("subagent-item-1"),
++        threadId: ThreadId.make("thread-1"),
++        runId: parentRunId,
++        nodeId: NodeId.make("node-1"),
++        parentItemId: null,
++        providerThreadId: null,
++        providerTurnId: null,
++        nativeItemRef: null,
++        title: "Subagent",
++        ordinal: 1,
++        status: "completed",
++        startedAt: NOW_DT,
++        updatedAt: NOW_DT,
++        completedAt: NOW_DT,
++        type: "subagent",
++        subagentId: NodeId.make("sub-1"),
++        origin: "app_owned",
++        driver: ProviderDriverKind.make("codex"),
++        providerInstanceId: ProviderInstanceId.make("codex"),
++        childThreadId,
++        prompt: "inspect",
++        result: "done",
++      },
++    };
++
++    const wakeNotification: OrchestrationV2ProjectedTurnItem = {
++      position: 2,
++      visibility: "local",
++      sourceThreadId: ThreadId.make("thread-1"),
++      sourceItemId: TurnItemId.make("notif-1"),
++      item: {
++        id: TurnItemId.make("notif-1"),
++        threadId: ThreadId.make("thread-1"),
++        runId: wakeRunId,
++        nodeId: NodeId.make("node-2"),
++        parentItemId: null,
++        providerThreadId: null,
++        providerTurnId: null,
++        nativeItemRef: null,
++        title: null,
++        ordinal: 2,
++        status: "completed",
++        startedAt: NOW_DT,
++        updatedAt: NOW_DT,
++        completedAt: NOW_DT,
++        type: "notification",
++        source: { kind: "subagent", childThreadId },
++        outcome: "completed",
++        summary: "Subagent finished",
++      },
++    };
++
++    const entries: TimelineEntry[] = [
++      makeUserMessage("u1", { runId: parentRunId }),
++      {
++        id: "ev-subagent",
++        kind: "event",
++        createdAt: NOW,
++        projectedItem: subagentEvent,
++      },
++      {
++        id: "w-notif",
++        kind: "work",
++        createdAt: NOW,
++        entry: {
++          id: "w-notif",
++          createdAt: NOW,
++          runId: wakeRunId,
++          label: "Notification",
++          tone: "info",
++          itemType: "notification",
++          projectedItem: wakeNotification,
++        },
++      },
++      {
++        id: "w-after-wake",
++        kind: "work",
++        createdAt: NOW,
++        entry: {
++          id: "w-after-wake",
++          createdAt: NOW,
++          runId: wakeRunId,
++          label: "Run aws",
++          tone: "tool",
++          itemType: "command_execution",
++          command: "aws s3 ls",
++        },
++      },
++    ];
++
++    const indexed = indexSpotlightItemsByRunKey(entries);
++    expect(indexed.get("run-parent")?.map((item) => item.id)).toEqual(["w-after-wake"]);
++    expect(indexed.has("run-wake")).toBe(false);
++  });
++
++  it("does not split a steer segment after a non-foldable checkpoint event", () => {
++    const runId = RunId.make("run-ckpt");
++    const checkpointEvent: OrchestrationV2ProjectedTurnItem = {
++      position: 1,
++      visibility: "local",
++      sourceThreadId: ThreadId.make("thread-1"),
++      sourceItemId: TurnItemId.make("ckpt-1"),
++      item: {
++        id: TurnItemId.make("ckpt-1"),
++        threadId: ThreadId.make("thread-1"),
++        runId,
++        nodeId: NodeId.make("node-1"),
++        parentItemId: null,
++        providerThreadId: null,
++        providerTurnId: null,
++        nativeItemRef: null,
++        title: null,
++        ordinal: 1,
++        status: "completed",
++        startedAt: NOW_DT,
++        updatedAt: NOW_DT,
++        completedAt: NOW_DT,
++        type: "checkpoint",
++        checkpointId: "cp-1" as never,
++        scopeId: "scope-1" as never,
++        files: [],
++      },
++    };
++
++    const entries: TimelineEntry[] = [
++      makeUserMessage("u1", { runId }),
++      { id: "ev-ckpt", kind: "event", createdAt: NOW, projectedItem: checkpointEvent },
++      makeUserMessage("steer-1", { runId, inputIntent: "steer" }),
++      {
++        id: "w-cmd-1",
++        kind: "work",
++        createdAt: NOW,
++        entry: {
++          id: "w-cmd-1",
++          createdAt: NOW,
++          runId,
++          label: "git diff",
++          tone: "tool",
++          itemType: "command_execution",
++          command: "git diff",
++        },
++      },
++    ];
++
++    const indexed = indexSpotlightItemsByRunKey(entries);
++    expect(indexed.get("run-ckpt")?.map((item) => item.id)).toEqual(["w-cmd-1"]);
++    expect(indexed.has("run-ckpt:steer:steer-1")).toBe(false);
++  });
++});
+diff --git a/apps/web/src/k3/commandSpotlight/__tests__/classifier.test.ts b/apps/web/src/k3/commandSpotlight/__tests__/classifier.test.ts
+new file mode 100644
+index 00000000..13b4127b
+--- /dev/null
++++ b/apps/web/src/k3/commandSpotlight/__tests__/classifier.test.ts
+@@ -0,0 +1,405 @@
++import { describe, expect, it } from "vite-plus/test";
++import {
++  classifyShellCommand,
++  classifySpotlightCandidate,
++  sanitizeExternalUrl,
++  unwrapShellCommand,
++} from "../classifier";
++
++describe("unwrapShellCommand", () => {
++  it("unwraps bash -lc, zsh -lc, and /bin/sh -c wrappers", () => {
++    expect(unwrapShellCommand('bash -lc "aws s3 ls s3://my-bucket"')).toBe(
++      "aws s3 ls s3://my-bucket",
++    );
++    expect(unwrapShellCommand("zsh -lc 'psql -c \"SELECT 1\"'")).toBe('psql -c "SELECT 1"');
++    expect(unwrapShellCommand('/bin/sh -c "git status --short"')).toBe("git status --short");
++  });
++
++  it("unwraps env-prefixed shell wrappers", () => {
++    expect(
++      unwrapShellCommand('env FOO=1 /bin/bash -lc "AWS_PROFILE=prod aws logs tail /aws/ecs/prod"'),
++    ).toBe("AWS_PROFILE=prod aws logs tail /aws/ecs/prod");
++  });
++
++  it("keeps command intact when quotes are unbalanced", () => {
++    const raw = 'bash -lc "echo unbalanced';
++    expect(unwrapShellCommand(raw)).toBe(raw);
++  });
++});
++
++describe("classifyShellCommand", () => {
++  it("classifies AWS CLI commands including wrappers, env prefixes, and compound chains", () => {
++    expect(classifyShellCommand("aws s3 ls")).toMatchObject({ category: "aws", badge: "AWS" });
++    expect(
++      classifyShellCommand('bash -lc "AWS_PROFILE=prod sudo -E aws logs tail /aws/ecs/prod"'),
++    ).toMatchObject({
++      category: "aws",
++      badge: "AWS",
++      unwrappedCommand: "AWS_PROFILE=prod sudo -E aws logs tail /aws/ecs/prod",
++    });
++    expect(classifyShellCommand("cd infra && cdk diff")).toMatchObject({
++      category: "aws",
++      badge: "AWS",
++    });
++    expect(classifyShellCommand("time vision-todo-logs --since 10m")).toMatchObject({
++      category: "aws",
++      badge: "AWS",
++    });
++    expect(classifyShellCommand("echo ok || eksctl get cluster")).toMatchObject({
++      category: "aws",
++      badge: "AWS",
++    });
++    expect(classifyShellCommand("aws-vault exec prod -- sam deploy")).toMatchObject({
++      category: "aws",
++      badge: "AWS",
++    });
++  });
++
++  it("classifies DB and SQL CLI commands as query", () => {
++    expect(classifyShellCommand('psql "$DATABASE_URL" -c "SELECT now()"')).toMatchObject({
++      category: "query",
++      badge: "QUERY",
++    });
++    expect(classifyShellCommand("sqlite3 app.db 'SELECT count(*) FROM users'")).toMatchObject({
++      category: "query",
++      badge: "QUERY",
++    });
++    expect(classifyShellCommand("env PGPASSWORD=secret pgcli -h localhost")).toMatchObject({
++      category: "query",
++      badge: "QUERY",
++    });
++    expect(classifyShellCommand("pnpm exec prisma db execute --file query.sql")).toMatchObject({
++      category: "query",
++      badge: "QUERY",
++    });
++    expect(classifyShellCommand("cd db; duckdb analytics.duckdb -c 'SHOW TABLES'")).toMatchObject({
++      category: "query",
++      badge: "QUERY",
++    });
++    expect(classifyShellCommand("redis-cli GET session:123")).toMatchObject({
++      category: "query",
++      badge: "QUERY",
++    });
++  });
++
++  it("classifies general shell commands as cmd", () => {
++    expect(classifyShellCommand("git status --short")).toMatchObject({
++      category: "cmd",
++      badge: "CMD",
++    });
++    expect(classifyShellCommand('bash -lc "pnpm test && pnpm build"')).toMatchObject({
++      category: "cmd",
++      badge: "CMD",
++      unwrappedCommand: "pnpm test && pnpm build",
++    });
++  });
++});
++
++describe("sanitizeExternalUrl", () => {
++  it("allows http and https URLs only", () => {
++    expect(sanitizeExternalUrl("https://example.com/docs?q=1")).toBe(
++      "https://example.com/docs?q=1",
++    );
++    expect(sanitizeExternalUrl("http://localhost:3000/test")).toBe("http://localhost:3000/test");
++    expect(sanitizeExternalUrl("//example.com/path")).toBe("https://example.com/path");
++    expect(sanitizeExternalUrl("javascript:alert(1)")).toBeNull();
++    expect(sanitizeExternalUrl("data:text/html,hi")).toBeNull();
++    expect(sanitizeExternalUrl("file:///etc/passwd")).toBeNull();
++    expect(sanitizeExternalUrl("not a url")).toBeNull();
++  });
++});
++
++describe("classifySpotlightCandidate", () => {
++  it("extracts Skill tool invocations", () => {
++    const result = classifySpotlightCandidate({
++      id: "w1",
++      itemType: "dynamic_tool",
++      toolName: "Skill",
++      skillInvocation: { name: "poteto-mode", args: "--fast" },
++    });
++    expect(result).toMatchObject({
++      category: "skill",
++      badge: "SKILL",
++      skillName: "poteto-mode",
++      skillArgs: "--fast",
++      summary: "poteto-mode --fast",
++    });
++  });
++
++  it("extracts SKILL.md reads and derives skillName from parent directory", () => {
++    const result = classifySpotlightCandidate({
++      id: "w2",
++      itemType: "dynamic_tool",
++      toolName: "Read",
++      toolAction: "read",
++      filePaths: ["/home/user/.agents/skills/keta-pr-evidence/SKILL.md"],
++    });
++    expect(result).toMatchObject({
++      category: "skill",
++      badge: "SKILL",
++      skillName: "keta-pr-evidence",
++      skillPath: "/home/user/.agents/skills/keta-pr-evidence/SKILL.md",
++    });
++
++    const rootSkill = classifySpotlightCandidate({
++      id: "w3",
++      itemType: "dynamic_tool",
++      toolName: "view_file",
++      toolAction: "read",
++      filePaths: ["SKILL.md"],
++    });
++    expect(rootSkill).toMatchObject({
++      category: "skill",
++      badge: "SKILL",
++      skillName: "SKILL.md",
++      skillPath: "SKILL.md",
++    });
++  });
++
++  it("excludes plain file reads, edits, writes, reasoning, and non-command notices", () => {
++    expect(
++      classifySpotlightCandidate({
++        id: "r1",
++        itemType: "reasoning",
++        tone: "thinking",
++        detail: "Let me think...",
++      }),
++    ).toBeNull();
++
++    expect(
++      classifySpotlightCandidate({
++        id: "f1",
++        itemType: "dynamic_tool",
++        toolName: "Read",
++        toolAction: "read",
++        filePaths: ["/repo/src/index.ts"],
++      }),
++    ).toBeNull();
++
++    expect(
++      classifySpotlightCandidate({
++        id: "e1",
++        itemType: "dynamic_tool",
++        toolName: "Edit",
++        toolAction: "edit",
++        filePaths: ["/repo/skills/my-skill/SKILL.md"],
++      }),
++    ).toBeNull();
++
++    expect(
++      classifySpotlightCandidate({
++        id: "fc1",
++        itemType: "file_change",
++        filePaths: ["/repo/src/app.ts"],
++      }),
++    ).toBeNull();
++
++    expect(
++      classifySpotlightCandidate({
++        id: "n1",
++        itemType: "system_notice",
++        label: "Notice",
++      }),
++    ).toBeNull();
++
++    expect(
++      classifySpotlightCandidate({
++        id: "a1",
++        itemType: "approval_request",
++        label: "Approve?",
++      }),
++    ).toBeNull();
++  });
++
++  it("includes legacy file_change entry only when it explicitly carries a command", () => {
++    const legacy = classifySpotlightCandidate({
++      id: "fc-cmd",
++      itemType: "file_change",
++      command: "git apply patch.diff",
++    });
++    expect(legacy).toMatchObject({
++      category: "cmd",
++      badge: "CMD",
++      commandText: "git apply patch.diff",
++    });
++  });
++
++  it("classifies file_search and MCP/query dynamic_tool calls as query", () => {
++    const fileSearch = classifySpotlightCandidate({
++      id: "fs1",
++      itemType: "file_search",
++      searchPattern: "K3TurnSpotlightHost",
++    });
++    expect(fileSearch).toMatchObject({
++      category: "query",
++      badge: "QUERY",
++      queryText: "K3TurnSpotlightHost",
++    });
++
++    const mcpQuery = classifySpotlightCandidate({
++      id: "mcp1",
++      itemType: "dynamic_tool",
++      toolName: "mcp__postgres__query",
++      input: { sql: "SELECT * FROM runs LIMIT 5" },
++    });
++    expect(mcpQuery).toMatchObject({
++      category: "query",
++      badge: "QUERY",
++      toolName: "mcp__postgres__query",
++      queryText: "SELECT * FROM runs LIMIT 5",
++    });
++  });
++
++  it("classifies web_search and web fetch tools with sanitized http(s) links", () => {
++    const withResults = classifySpotlightCandidate({
++      id: "ws1",
++      itemType: "web_search",
++      webSearchPatterns: ["vitest browser mode"],
++      webSearchResults: [
++        { url: "https://vitest.dev/guide/browser/", title: "Vitest Browser Mode" },
++        { url: "javascript:alert(1)", title: "Bad" },
++      ],
++    });
++    expect(withResults).toMatchObject({
++      category: "url",
++      badge: "URL",
++      queryText: "vitest browser mode",
++      links: [{ url: "https://vitest.dev/guide/browser/", title: "Vitest Browser Mode" }],
++    });
++
++    const searchOnly = classifySpotlightCandidate({
++      id: "ws2",
++      itemType: "web_search",
++      webSearchPatterns: ["legend list react"],
++    });
++    expect(searchOnly).toMatchObject({
++      category: "url",
++      badge: "SEARCH",
++      queryText: "legend list react",
++      links: [],
++    });
++
++    const webFetch = classifySpotlightCandidate({
++      id: "wf1",
++      itemType: "dynamic_tool",
++      toolName: "WebFetch",
++      input: { url: "https://docs.example.com/api" },
++    });
++    expect(webFetch).toMatchObject({
++      category: "url",
++      badge: "URL",
++      links: [{ url: "https://docs.example.com/api" }],
++    });
++  });
++
++  it("handles complex shell wrappers, command -v guards, and heredoc bodies without false positives", () => {
++    expect(
++      classifySpotlightCandidate({
++        id: "sh-eo",
++        itemType: "command_execution",
++        command: 'bash -eo pipefail -c "aws s3 ls"',
++      }),
++    ).toMatchObject({ category: "aws", badge: "AWS" });
++
++    expect(
++      classifySpotlightCandidate({
++        id: "sh-dd",
++        itemType: "command_execution",
++        command: 'bash -lc -- "aws s3 ls"',
++      }),
++    ).toMatchObject({ category: "aws", badge: "AWS" });
++
++    expect(
++      classifySpotlightCandidate({
++        id: "sh-env-u",
++        itemType: "command_execution",
++        command: 'env -u AWS_SESSION_TOKEN bash -lc "aws sts get-caller-identity"',
++      }),
++    ).toMatchObject({ category: "aws", badge: "AWS" });
++
++    expect(
++      classifySpotlightCandidate({
++        id: "sh-sudo",
++        itemType: "command_execution",
++        command: 'sudo bash -lc "aws ec2 describe-instances"',
++      }),
++    ).toMatchObject({ category: "aws", badge: "AWS" });
++
++    expect(
++      classifySpotlightCandidate({
++        id: "sh-ansic",
++        itemType: "command_execution",
++        command: "bash -lc $'aws s3 ls'",
++      }),
++    ).toMatchObject({ category: "aws", badge: "AWS" });
++
++    expect(
++      classifySpotlightCandidate({
++        id: "sh-cmd-v",
++        itemType: "command_execution",
++        command: "command -v aws >/dev/null && git status",
++      }),
++    ).toMatchObject({ category: "cmd", badge: "CMD" });
++
++    expect(
++      classifySpotlightCandidate({
++        id: "sh-heredoc",
++        itemType: "command_execution",
++        command: "cat <<'EOF' > notes.md\naws s3 ls\npsql -c 'SELECT 1'\nEOF",
++      }),
++    ).toMatchObject({ category: "cmd", badge: "CMD" });
++  });
++
++  it("avoids false positives on non-read SKILL.md tools, partial token matches, and triple-slash URLs", () => {
++    expect(
++      classifySpotlightCandidate({
++        id: "grep-skill",
++        itemType: "dynamic_tool",
++        toolName: "Grep",
++        toolAction: "code-search",
++        filePaths: ["/repo/.agents/skills/poteto-mode/SKILL.md"],
++        input: { pattern: "foo", path: "/repo/.agents/skills/poteto-mode/SKILL.md" },
++      }),
++    ).toMatchObject({ category: "query", badge: "QUERY" });
++
++    expect(
++      classifySpotlightCandidate({
++        id: "ex-1",
++        itemType: "dynamic_tool",
++        toolName: "examine_file",
++        input: { path: "a.ts" },
++      }),
++    ).toBeNull();
++
++    expect(
++      classifySpotlightCandidate({
++        id: "ex-2",
++        itemType: "dynamic_tool",
++        toolName: "create_widget",
++        input: { name: "box" },
++      }),
++    ).toBeNull();
++
++    expect(
++      classifySpotlightCandidate({
++        id: "ex-3",
++        itemType: "dynamic_tool",
++        toolName: "update_checklist",
++        input: { done: true },
++      }),
++    ).toBeNull();
++
++    expect(
++      classifySpotlightCandidate({
++        id: "url-triple-slash",
++        itemType: "web_search",
++        webSearchPatterns: ["test"],
++        webSearchResults: [{ url: "///etc/passwd", title: "Bad path" }],
++      }),
++    ).toMatchObject({
++      category: "url",
++      badge: "SEARCH",
++      links: [],
++    });
++  });
++});
+diff --git a/apps/web/src/k3/commandSpotlight/__tests__/liveLabel.test.ts b/apps/web/src/k3/commandSpotlight/__tests__/liveLabel.test.ts
+new file mode 100644
+index 00000000..5e357d57
+--- /dev/null
++++ b/apps/web/src/k3/commandSpotlight/__tests__/liveLabel.test.ts
+@@ -0,0 +1,152 @@
++import { describe, expect, it } from "vite-plus/test";
++import { formatLiveSpotlightPreview, truncatePreviewText } from "../liveLabel";
++
++describe("truncatePreviewText", () => {
++  it("normalizes newlines and multiple spaces into a single line", () => {
++    expect(truncatePreviewText("aws logs tail\n  /aws/ecs/prod   --since 10m", 96)).toBe(
++      "aws logs tail /aws/ecs/prod --since 10m",
++    );
++  });
++
++  it("truncates cleanly with an ellipsis", () => {
++    expect(truncatePreviewText("abcdefghij", 6)).toBe("abcde…");
++    expect(truncatePreviewText("abc", 6)).toBe("abc");
++  });
++});
++
++describe("formatLiveSpotlightPreview", () => {
++  it("returns unwrapped command preview for AWS and shell commands", () => {
++    expect(
++      formatLiveSpotlightPreview({
++        id: "1",
++        itemType: "command_execution",
++        rawCommand: 'bash -lc "aws logs tail /aws/ecs/prod\n  --since 10m"',
++      }),
++    ).toEqual({
++      category: "aws",
++      badge: "AWS",
++      preview: "aws logs tail /aws/ecs/prod --since 10m",
++    });
++
++    expect(
++      formatLiveSpotlightPreview(
++        {
++          id: "2",
++          itemType: "command_execution",
++          command:
++            "pnpm --filter @t3tools/web exec vp test run --project unit src/k3/commandSpotlight/",
++        },
++        32,
++      ),
++    ).toEqual({
++      category: "cmd",
++      badge: "CMD",
++      preview: "pnpm --filter @t3tools/web exec…",
++    });
++  });
++
++  it("returns skill name and optional args for skill items", () => {
++    expect(
++      formatLiveSpotlightPreview({
++        id: "3",
++        itemType: "dynamic_tool",
++        toolName: "Skill",
++        skillInvocation: { name: "keta-pr-evidence", args: "--video" },
++      }),
++    ).toEqual({
++      category: "skill",
++      badge: "SKILL",
++      preview: "keta-pr-evidence --video",
++    });
++
++    expect(
++      formatLiveSpotlightPreview({
++        id: "4",
++        itemType: "dynamic_tool",
++        toolName: "Read",
++        toolAction: "read",
++        filePaths: ["/repo/.agents/skills/poteto-mode/SKILL.md"],
++      }),
++    ).toEqual({
++      category: "skill",
++      badge: "SKILL",
++      preview: "poteto-mode",
++    });
++  });
++
++  it("returns tool name + query preview for MCP queries and pattern for file_search", () => {
++    expect(
++      formatLiveSpotlightPreview({
++        id: "5",
++        itemType: "dynamic_tool",
++        toolName: "mcp__logs__search",
++        input: { query: "level:error service:api" },
++      }),
++    ).toEqual({
++      category: "query",
++      badge: "QUERY",
++      preview: "mcp__logs__search: level:error service:api",
++    });
++
++    expect(
++      formatLiveSpotlightPreview({
++        id: "6",
++        itemType: "file_search",
++        searchPattern: "K3LiveCommandDecorator",
++      }),
++    ).toEqual({
++      category: "query",
++      badge: "QUERY",
++      preview: "K3LiveCommandDecorator",
++    });
++  });
++
++  it("returns query or URL preview for web search / URL items", () => {
++    expect(
++      formatLiveSpotlightPreview({
++        id: "7",
++        itemType: "web_search",
++        webSearchPatterns: ["t3code legend list"],
++        webSearchResults: [{ url: "https://example.com" }],
++      }),
++    ).toEqual({
++      category: "url",
++      badge: "URL",
++      preview: "t3code legend list",
++    });
++
++    expect(
++      formatLiveSpotlightPreview({
++        id: "8",
++        itemType: "dynamic_tool",
++        toolName: "WebFetch",
++        input: { url: "https://example.com/guide" },
++      }),
++    ).toEqual({
++      category: "url",
++      badge: "URL",
++      preview: "https://example.com/guide",
++    });
++  });
++
++  it("returns null for excluded items such as reasoning and normal file reads", () => {
++    expect(
++      formatLiveSpotlightPreview({
++        id: "9",
++        itemType: "reasoning",
++        tone: "thinking",
++        detail: "Thinking about architecture...",
++      }),
++    ).toBeNull();
++
++    expect(
++      formatLiveSpotlightPreview({
++        id: "10",
++        itemType: "dynamic_tool",
++        toolName: "Read",
++        toolAction: "read",
++        filePaths: ["/repo/apps/web/src/App.tsx"],
++      }),
++    ).toBeNull();
++  });
++});
+diff --git a/apps/web/src/k3/commandSpotlight/adapter.ts b/apps/web/src/k3/commandSpotlight/adapter.ts
+new file mode 100644
+index 00000000..feb2942e
+--- /dev/null
++++ b/apps/web/src/k3/commandSpotlight/adapter.ts
+@@ -0,0 +1,394 @@
++import {
++  RunId,
++  type EnvironmentId,
++  type ThreadId,
++} from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
++import {
++  providerSkillHasFile,
++  type ProviderMentionSkill,
++} from "@t3tools/client-runtime/providerSkills";
++import { createSubagentWakeMatcher } from "@t3tools/client-runtime/state/subagentRuntime";
++import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
++import { toolGroupAction } from "@t3tools/client-runtime/work-log/presentation";
++import { claudeSkillInvocation, collectToolFilePaths } from "@t3tools/shared/toolActivity";
++import type { MessagesTimelineRow } from "../../components/chat/MessagesTimeline.logic";
++import {
++  timelineEntryIsPersistentResourceCard,
++  workEntryDisplayIndicatesToolFailure,
++  type TimelineEntry,
++  type WorkLogEntry,
++} from "../../session-logic";
++import {
++  classifySpotlightCandidate,
++  type K3RawSpotlightCandidate,
++  type K3SpotlightBadge,
++  type K3SpotlightCategory,
++  type K3SpotlightLink,
++} from "./classifier";
++
++export type { EnvironmentId, MessagesTimelineRow, ThreadId, TimelineEntry };
++
++export interface K3SpotlightItem {
++  readonly id: string;
++  readonly createdAt: string;
++  readonly itemType: WorkLogEntry["itemType"];
++  readonly category: K3SpotlightCategory;
++  readonly badge: K3SpotlightBadge;
++  readonly summary: string;
++  readonly commandText?: string | undefined;
++  readonly rawCommand?: string | undefined;
++  readonly detailText?: string | undefined;
++  readonly outputText?: string | undefined;
++  readonly exitCode?: number | undefined;
++  readonly failed: boolean;
++  readonly skillName?: string | undefined;
++  readonly skillPath?: string | undefined;
++  readonly skillArgs?: string | undefined;
++  readonly toolName?: string | undefined;
++  readonly queryText?: string | undefined;
++  readonly links: ReadonlyArray<K3SpotlightLink>;
++  readonly input?: unknown;
++  readonly projectedItem?: OrchestrationV2ProjectedTurnItem | undefined;
++}
++
++export interface K3TurnFoldInfo {
++  readonly id: string;
++  readonly runKey: string;
++  readonly deferredWorkItemIds: ReadonlyArray<string>;
++  readonly hasDeferredWork: boolean;
++}
++
++function asRecord(value: unknown): Record<string, unknown> | undefined {
++  return value !== null && typeof value === "object" && !Array.isArray(value)
++    ? (value as Record<string, unknown>)
++    : undefined;
++}
++
++function stringifyOutput(output: unknown): string | undefined {
++  if (typeof output === "string") {
++    return output.length > 0 ? output : undefined;
++  }
++  if (output === null || output === undefined) {
++    return undefined;
++  }
++  try {
++    return JSON.stringify(output, null, 2);
++  } catch {
++    return String(output);
++  }
++}
++
++function isSteerUserMessage(
++  entry: TimelineEntry,
++): entry is Extract<TimelineEntry, { kind: "message" }> {
++  return (
++    entry.kind === "message" &&
++    entry.message.role === "user" &&
++    (entry.message.inputIntent === "steer" ||
++      entry.message.inputIntent === "promoted_queued_to_steer")
++  );
++}
++
++function startsResponseBoundary(entry: TimelineEntry): boolean {
++  return (
++    (entry.kind === "message" && entry.message.role === "user" && !isSteerUserMessage(entry)) ||
++    (entry.kind === "work" && entry.entry.itemType === "notification")
++  );
++}
++
++function boundaryRunId(entry: TimelineEntry): RunId | null {
++  if (entry.kind === "message") {
++    return entry.message.runId ?? null;
++  }
++  if (entry.kind === "work") {
++    return entry.entry.runId ?? null;
++  }
++  return null;
++}
++
++function entryBaseRunKey(entry: TimelineEntry, runlessKey: RunId | null): RunId | null {
++  if (entry.kind === "work" && entry.entry.itemType === "system_notice") return null;
++  if (entry.kind === "message" && entry.message.role === "assistant") {
++    return entry.message.runId ?? runlessKey;
++  }
++  if (entry.kind === "work") {
++    return entry.entry.runId ?? runlessKey;
++  }
++  if (
++    entry.kind === "event" &&
++    (timelineEntryIsPersistentResourceCard(entry) || entry.projectedItem.item.type === "subagent")
++  ) {
++    return entry.projectedItem.item.runId ?? runlessKey;
++  }
++  return null;
++}
++
++export function adaptWorkLogEntryToCandidate(entry: WorkLogEntry): K3RawSpotlightCandidate {
++  const structured = entry.structuredPayload ?? entry.projectedItem?.item;
++  const toolDataRecord = asRecord(entry.toolData);
++  const itemType = entry.itemType ?? structured?.type;
++  const toolName =
++    structured?.type === "dynamic_tool"
++      ? structured.toolName
++      : typeof toolDataRecord?.toolName === "string"
++        ? toolDataRecord.toolName
++        : undefined;
++
++  const rawCommand =
++    entry.rawCommand?.trim() ||
++    (structured?.type === "command_execution" ? structured.input.trim() : "") ||
++    entry.command?.trim() ||
++    undefined;
++
++  const command = entry.command?.trim()
++    ? commandDisplayText(entry.command)
++    : rawCommand
++      ? commandDisplayText(rawCommand)
++      : undefined;
++
++  const input =
++    structured?.type === "dynamic_tool"
++      ? structured.input
++      : structured?.type === "command_execution"
++        ? structured.input
++        : (toolDataRecord?.rawInput ?? toolDataRecord?.input);
++
++  const outputText =
++    structured?.type === "command_execution"
++      ? structured.output
++      : structured?.type === "dynamic_tool"
++        ? stringifyOutput(structured.output)
++        : undefined;
++
++  const exitCode = structured?.type === "command_execution" ? structured.exitCode : undefined;
++
++  const filePathsSet = new Set<string>();
++  for (const path of entry.changedFiles ?? []) {
++    if (path.trim()) filePathsSet.add(path);
++  }
++  if (structured?.type === "dynamic_tool") {
++    for (const path of collectToolFilePaths({ input: structured.input })) {
++      if (path.trim()) filePathsSet.add(path);
++    }
++  }
++  for (const path of collectToolFilePaths(toolDataRecord)) {
++    if (path.trim()) filePathsSet.add(path);
++  }
++
++  const skillInvocation =
++    structured?.type === "dynamic_tool"
++      ? claudeSkillInvocation(structured.toolName, structured.input)
++      : claudeSkillInvocation(toolName, input);
++
++  const searchPattern = structured?.type === "file_search" ? structured.pattern : undefined;
++  const webSearchPatterns = structured?.type === "web_search" ? structured.patterns : undefined;
++  const webSearchResults = structured?.type === "web_search" ? structured.results : undefined;
++
++  return {
++    id: entry.id,
++    createdAt: entry.createdAt,
++    itemType,
++    tone: entry.tone,
++    toolAction: toolGroupAction(entry),
++    toolName,
++    toolTitle: entry.toolTitle,
++    label: entry.label,
++    detail: entry.detail,
++    command,
++    rawCommand,
++    input,
++    outputText,
++    exitCode,
++    failed: workEntryDisplayIndicatesToolFailure(entry),
++    filePaths: [...filePathsSet],
++    skillInvocation,
++    searchPattern,
++    webSearchPatterns,
++    webSearchResults,
++  };
++}
++
++export function adaptWorkLogEntryToSpotlightItem(entry: WorkLogEntry): K3SpotlightItem | null {
++  if (entry.projectedItem?.item.deferredWork?.deferredTurn === true) {
++    return null;
++  }
++  const candidate = adaptWorkLogEntryToCandidate(entry);
++  const classified = classifySpotlightCandidate(candidate);
++  if (!classified) return null;
++
++  return {
++    id: entry.id,
++    createdAt: entry.createdAt,
++    itemType: entry.itemType ?? entry.structuredPayload?.type ?? entry.projectedItem?.item.type,
++    category: classified.category,
++    badge: classified.badge,
++    summary: classified.summary,
++    commandText: classified.commandText,
++    rawCommand: classified.rawCommand,
++    detailText: entry.detail,
++    outputText: candidate.outputText,
++    exitCode: candidate.exitCode,
++    failed: candidate.failed ?? false,
++    skillName: classified.skillName,
++    skillPath: classified.skillPath,
++    skillArgs: classified.skillArgs,
++    toolName: classified.toolName,
++    queryText: classified.queryText,
++    links: classified.links,
++    input: candidate.input,
++    projectedItem: entry.projectedItem,
++  };
++}
++
++/**
++ * Indexes K3 spotlight items by the exact `TurnFoldTimelineRow.row.runId` key
++ * (supporting normal runs, `runless:${entry.id}` imported turns, `${baseRunId}:steer:${steer.id}` segments,
++ * resumed-subagent `promptIndexByRunId` grouping, and `createSubagentWakeMatcher` wake merging).
++ */
++export function indexSpotlightItemsByRunKey(
++  timelineEntries: ReadonlyArray<TimelineEntry>,
++): ReadonlyMap<string, ReadonlyArray<K3SpotlightItem>> {
++  const promptIndexByRunId = new Map<RunId, number>();
++  for (const [index, entry] of timelineEntries.entries()) {
++    if (!startsResponseBoundary(entry)) continue;
++    const runId = boundaryRunId(entry);
++    if (runId !== null && !promptIndexByRunId.has(runId)) {
++      promptIndexByRunId.set(runId, index);
++    }
++  }
++
++  const itemsByRunKey = new Map<string, K3SpotlightItem[]>();
++  const entryCountByBaseRun = new Map<RunId, number>();
++  const activeSegmentKeyByBaseRun = new Map<RunId, string>();
++  const wakeTargetByRunId = new Map<RunId, RunId>();
++  const wakes = createSubagentWakeMatcher();
++
++  let runlessKey: RunId | null = null;
++  let responseKey: RunId | null = null;
++  let previousKey: RunId | null = null;
++
++  for (const [index, entry] of timelineEntries.entries()) {
++    const wake =
++      entry.kind === "work" && entry.entry.itemType === "notification" ? entry.entry : null;
++    if (
++      previousKey !== null &&
++      wake?.runId != null &&
++      wake.runId !== previousKey &&
++      wakes.matches(wake.projectedItem?.item, previousKey)
++    ) {
++      wakeTargetByRunId.set(wake.runId, previousKey);
++    } else if (startsResponseBoundary(entry)) {
++      const ownRunId = boundaryRunId(entry);
++      runlessKey = ownRunId === null ? RunId.make(`runless:${entry.id}`) : null;
++      responseKey = ownRunId ?? runlessKey;
++      previousKey = responseKey;
++      continue;
++    }
++
++    if (isSteerUserMessage(entry)) {
++      const ownSteerRunId = entry.message.runId ?? responseKey;
++      const steerBaseRun =
++        ownSteerRunId === null ? null : (wakeTargetByRunId.get(ownSteerRunId) ?? ownSteerRunId);
++      if (steerBaseRun !== null && (entryCountByBaseRun.get(steerBaseRun) ?? 0) > 0) {
++        // Back-to-back steers overwrite to the last steer id, matching MessagesTimeline.logic.ts.
++        activeSegmentKeyByBaseRun.set(steerBaseRun, `${String(steerBaseRun)}:steer:${entry.id}`);
++      }
++      continue;
++    }
++
++    const ownRunId = entryBaseRunKey(entry, runlessKey);
++    if (ownRunId === null) {
++      continue;
++    }
++
++    const resolvedRunId =
++      responseKey !== null && (promptIndexByRunId.get(ownRunId) ?? -1) > index
++        ? responseKey
++        : ownRunId;
++    const baseRunKey = wakeTargetByRunId.get(resolvedRunId) ?? resolvedRunId;
++
++    if (entry.kind === "event") {
++      wakes.record(entry.projectedItem.item, baseRunKey);
++    }
++    previousKey = baseRunKey;
++
++    entryCountByBaseRun.set(baseRunKey, (entryCountByBaseRun.get(baseRunKey) ?? 0) + 1);
++    const segmentKey = activeSegmentKeyByBaseRun.get(baseRunKey) ?? String(baseRunKey);
++
++    if (entry.kind !== "work") {
++      continue;
++    }
++
++    const item = adaptWorkLogEntryToSpotlightItem(entry.entry);
++    if (!item) {
++      continue;
++    }
++
++    const existing = itemsByRunKey.get(segmentKey);
++    if (existing) {
++      existing.push(item);
++    } else {
++      itemsByRunKey.set(segmentKey, [item]);
++    }
++  }
++
++  return itemsByRunKey;
++}
++
++export function adaptLiveWorkRow(
++  row: Extract<MessagesTimelineRow, { kind: "work-live" }>,
++): K3RawSpotlightCandidate | null {
++  if (row.entry.projectedItem?.item.type === "approval_request") {
++    return null;
++  }
++  return adaptWorkLogEntryToCandidate(row.entry);
++}
++
++export function adaptTurnFoldRow(
++  row: Extract<MessagesTimelineRow, { kind: "turn-fold" }>,
++): K3TurnFoldInfo {
++  const deferredWorkItemIds = row.deferredWorkItemIds ?? [];
++  return {
++    id: row.id,
++    runKey: String(row.runId),
++    deferredWorkItemIds,
++    hasDeferredWork: deferredWorkItemIds.length > 0,
++  };
++}
++
++function openableSkillPath(path: string | undefined): string | null {
++  const trimmed = path?.trim();
++  if (!trimmed || !providerSkillHasFile({ path: trimmed })) return null;
++  return trimmed;
++}
++
++export function resolveSkillOpenPath(
++  item: Pick<K3SpotlightItem, "skillName" | "skillPath">,
++  skills: ReadonlyArray<Pick<ProviderMentionSkill, "name" | "path" | "displayName">>,
++): string | null {
++  const direct = openableSkillPath(item.skillPath);
++  if (direct) {
++    return direct;
++  }
++  const rawName = item.skillName?.trim();
++  if (!rawName) return null;
++
++  const exact = skills.find((skill) => skill.name === rawName);
++  if (exact) return openableSkillPath(exact.path);
++
++  const normalized = rawName.replace(/^\/+/u, "").toLowerCase();
++  const caseInsensitive = skills.find(
++    (skill) =>
++      skill.name.toLowerCase() === normalized || skill.displayName?.toLowerCase() === normalized,
++  );
++  if (caseInsensitive) return openableSkillPath(caseInsensitive.path);
++
++  const suffix = normalized.split(":").at(-1);
++  if (suffix && suffix !== normalized) {
++    const bySuffix = skills.find((skill) => skill.name.toLowerCase() === suffix);
++    if (bySuffix) return openableSkillPath(bySuffix.path);
++  }
++
++  return null;
++}
+diff --git a/apps/web/src/k3/commandSpotlight/classifier.ts b/apps/web/src/k3/commandSpotlight/classifier.ts
+new file mode 100644
+index 00000000..e4c2b614
+--- /dev/null
++++ b/apps/web/src/k3/commandSpotlight/classifier.ts
+@@ -0,0 +1,1143 @@
++export type K3SpotlightCategory = "aws" | "query" | "cmd" | "skill" | "url";
++
++export type K3SpotlightBadge = "AWS" | "QUERY" | "CMD" | "SKILL" | "URL" | "SEARCH";
++
++export interface K3SpotlightLink {
++  readonly url: string;
++  readonly title?: string | undefined;
++  readonly snippet?: string | undefined;
++}
++
++export interface K3SkillInvocationInput {
++  readonly name: string;
++  readonly args?: string | undefined;
++}
++
++export interface K3RawSpotlightCandidate {
++  readonly id: string;
++  readonly createdAt?: string | undefined;
++  readonly itemType?: string | undefined;
++  readonly tone?: string | undefined;
++  readonly toolAction?: string | undefined;
++  readonly toolName?: string | null | undefined;
++  readonly toolTitle?: string | undefined;
++  readonly label?: string | undefined;
++  readonly detail?: string | undefined;
++  readonly command?: string | undefined;
++  readonly rawCommand?: string | undefined;
++  readonly input?: unknown;
++  readonly outputText?: string | undefined;
++  readonly exitCode?: number | undefined;
++  readonly failed?: boolean | undefined;
++  readonly filePaths?: ReadonlyArray<string> | undefined;
++  readonly skillInvocation?: K3SkillInvocationInput | undefined;
++  readonly searchPattern?: string | undefined;
++  readonly webSearchPatterns?: ReadonlyArray<string> | undefined;
++  readonly webSearchResults?:
++    | ReadonlyArray<{
++        readonly url?: string | undefined;
++        readonly title?: string | undefined;
++        readonly snippet?: string | undefined;
++      }>
++    | undefined;
++}
++
++export interface K3ClassifiedSpotlight {
++  readonly category: K3SpotlightCategory;
++  readonly badge: K3SpotlightBadge;
++  readonly summary: string;
++  readonly commandText?: string | undefined;
++  readonly rawCommand?: string | undefined;
++  readonly skillName?: string | undefined;
++  readonly skillPath?: string | undefined;
++  readonly skillArgs?: string | undefined;
++  readonly toolName?: string | undefined;
++  readonly queryText?: string | undefined;
++  readonly links: ReadonlyArray<K3SpotlightLink>;
++}
++
++const EXCLUDED_ITEM_TYPES = new Set([
++  "reasoning",
++  "system_notice",
++  "notification",
++  "approval_request",
++  "user_input_request",
++  "checkpoint",
++  "error",
++  "todo_list",
++  "compaction",
++  "handoff",
++  "fork",
++  "thread_created",
++  "subagent",
++  "run_interrupt_request",
++  "run_interrupt_result",
++  "user_message",
++  "assistant_message",
++  "proposed_plan",
++]);
++
++const PLAIN_FILE_EDIT_OR_READ_TOOLS = new Set([
++  "read",
++  "read_file",
++  "view_file",
++  "view_file_outline",
++  "view_code_item",
++  "write",
++  "write_file",
++  "write_to_file",
++  "edit",
++  "edit_file",
++  "multiedit",
++  "multi_edit",
++  "replace_file_content",
++  "multi_replace_file_content",
++  "notebookedit",
++  "notebook_edit",
++  "todowrite",
++  "todo_write",
++  "apply_patch",
++]);
++
++const EDIT_ONLY_TOOLS = new Set([
++  "write",
++  "write_file",
++  "write_to_file",
++  "edit",
++  "edit_file",
++  "multiedit",
++  "multi_edit",
++  "replace_file_content",
++  "multi_replace_file_content",
++  "notebookedit",
++  "notebook_edit",
++  "todowrite",
++  "todo_write",
++  "apply_patch",
++]);
++
++const READ_ONLY_TOOLS = new Set(["read", "read_file", "view_file", "open_file"]);
++
++const AWS_PROGRAMS = new Set([
++  "aws",
++  "aws-vault",
++  "sam",
++  "cdk",
++  "eksctl",
++  "ecs-cli",
++  "vision-todo-logs",
++]);
++
++const QUERY_CLI_PROGRAMS = new Set([
++  "psql",
++  "sqlite3",
++  "mysql",
++  "mariadb",
++  "duckdb",
++  "clickhouse-client",
++  "mongosh",
++  "redis-cli",
++  "bq",
++  "snowsql",
++  "usql",
++  "pgcli",
++  "mycli",
++  "turso",
++  "sqlcmd",
++  "mysqlsh",
++  "litecli",
++  "cqlsh",
++]);
++
++const SHELL_WRAPPER_PROGRAMS = new Set(["bash", "zsh", "sh", "dash", "ksh", "fish", "ash"]);
++
++const COMMAND_PREFIX_WRAPPERS = new Set([
++  "sudo",
++  "env",
++  "time",
++  "command",
++  "nohup",
++  "exec",
++  "nice",
++]);
++
++const PACKAGE_RUNNERS = new Set(["npx", "pnpm", "yarn", "bunx", "bun", "uvx"]);
++
++const SKILL_MD_PATTERN = /(?:^|[\\/])SKILL\.md$/iu;
++
++const WEB_TOOL_NAME_PATTERN =
++  /(?:^|[_./:-])(?:web[_-]?fetch|web[_-]?search|fetch[_-]?url|web[_-]?browse|browse[_-]?(?:web|url|page|site)|open[_-]?url|http[_-]?get|scrape|search[_-]?web|google[_-]?search|perplexity|tavily|exa|firecrawl)(?:$|[_./:-])|(?:^|[:./])browse$/iu;
++
++const QUERY_TOOL_NAME_PATTERN =
++  /^mcp__|(?:^|[_./:-])(?:grep|ripgrep|rg|glob|find|search|query|sql|logs|describe|lookup|list|get|fetch|select)(?:$|[_./:-])/iu;
++
++const QUERY_INPUT_KEYS = ["query", "sql", "pattern", "jql", "filter"] as const;
++const URL_INPUT_KEYS = ["url", "href", "uri", "link", "urls", "website", "endpoint"] as const;
++const PATH_INPUT_KEYS = [
++  "path",
++  "filePath",
++  "file_path",
++  "relativePath",
++  "filename",
++  "fileName",
++] as const;
++
++function asRecord(value: unknown): Record<string, unknown> | undefined {
++  return value !== null && typeof value === "object" && !Array.isArray(value)
++    ? (value as Record<string, unknown>)
++    : undefined;
++}
++
++function asNonEmptyString(value: unknown): string | undefined {
++  if (typeof value !== "string") return undefined;
++  const trimmed = value.trim();
++  return trimmed.length > 0 ? trimmed : undefined;
++}
++
++export function sanitizeExternalUrl(raw: string | null | undefined): string | null {
++  if (!raw) return null;
++  const trimmed = raw.trim();
++  if (!trimmed) return null;
++  if (trimmed.startsWith("//") && !/^\/\/[^/\\]/u.test(trimmed)) {
++    return null;
++  }
++  try {
++    const normalized = trimmed.startsWith("//") ? `https:${trimmed}` : trimmed;
++    const parsed = new URL(normalized);
++    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
++      return null;
++    }
++    if (parsed.hostname.length === 0) {
++      return null;
++    }
++    return parsed.href;
++  } catch {
++    return null;
++  }
++}
++
++function normalizeProgramName(token: string): string {
++  const unquoted = stripOuterQuotes(token);
++  const base = unquoted.split(/[\\/]/u).at(-1) ?? unquoted;
++  return base.toLowerCase().replace(/\.exe$/u, "");
++}
++
++function stripOuterQuotes(token: string): string {
++  if (token.length >= 2) {
++    const first = token[0];
++    const last = token[token.length - 1];
++    if (first === "'" && last === "'") {
++      return token.slice(1, -1);
++    }
++    if (first === '"' && last === '"') {
++      return token.slice(1, -1).replace(/\\(["\\$`])/gu, "$1");
++    }
++  }
++  return token;
++}
++
++/**
++ * Tokenizes a single shell command segment while respecting single quotes,
++ * double quotes, ANSI-C `$'...'` quotes, and backslash escapes. Returns null if quotes are unbalanced.
++ */
++function tokenizeShellSegment(segment: string): string[] | null {
++  const tokens: string[] = [];
++  let current = "";
++  let inSingle = false;
++  let inAnsiSingle = false;
++  let inDouble = false;
++  let hasToken = false;
++
++  for (let i = 0; i < segment.length; i += 1) {
++    const ch = segment[i]!;
++    if (inSingle) {
++      if (ch === "'") {
++        inSingle = false;
++      } else {
++        current += ch;
++      }
++      continue;
++    }
++    if (inAnsiSingle) {
++      if (ch === "\\" && i + 1 < segment.length) {
++        const next = segment[i + 1]!;
++        if (next === "n") current += "\n";
++        else if (next === "t") current += "\t";
++        else if (next === "r") current += "\r";
++        else current += next;
++        i += 1;
++        continue;
++      }
++      if (ch === "'") {
++        inAnsiSingle = false;
++      } else {
++        current += ch;
++      }
++      continue;
++    }
++    if (inDouble) {
++      if (ch === "\\" && i + 1 < segment.length) {
++        const next = segment[i + 1]!;
++        if (next === '"' || next === "\\" || next === "$" || next === "`") {
++          current += next;
++          i += 1;
++          continue;
++        }
++      }
++      if (ch === '"') {
++        inDouble = false;
++      } else {
++        current += ch;
++      }
++      continue;
++    }
++    if (ch === "$" && segment[i + 1] === "'") {
++      inAnsiSingle = true;
++      hasToken = true;
++      i += 1;
++      continue;
++    }
++    if (ch === "'") {
++      inSingle = true;
++      hasToken = true;
++      continue;
++    }
++    if (ch === '"') {
++      inDouble = true;
++      hasToken = true;
++      continue;
++    }
++    if (ch === "\\" && i + 1 < segment.length) {
++      current += segment[i + 1]!;
++      hasToken = true;
++      i += 1;
++      continue;
++    }
++    if (/\s/u.test(ch)) {
++      if (hasToken) {
++        tokens.push(current);
++        current = "";
++        hasToken = false;
++      }
++      continue;
++    }
++    current += ch;
++    hasToken = true;
++  }
++
++  if (inSingle || inAnsiSingle || inDouble) {
++    return null;
++  }
++  if (hasToken) {
++    tokens.push(current);
++  }
++  return tokens;
++}
++
++function isEnvAssignment(token: string): boolean {
++  return /^[A-Za-z_][A-Za-z0-9_]*=/u.test(token);
++}
++
++function skipEnvFlags(tokens: ReadonlyArray<string>, startIdx: number): number {
++  let idx = startIdx;
++  while (idx < tokens.length) {
++    const arg = tokens[idx]!;
++    if (arg === "--") {
++      idx += 1;
++      break;
++    }
++    if (isEnvAssignment(arg)) {
++      idx += 1;
++      continue;
++    }
++    if (/^-[uCS]$/u.test(arg) && idx + 1 < tokens.length) {
++      idx += 2;
++      continue;
++    }
++    if (
++      (arg === "--unset" || arg === "--chdir" || arg === "--split-string") &&
++      idx + 1 < tokens.length
++    ) {
++      idx += 2;
++      continue;
++    }
++    if (arg.startsWith("-")) {
++      idx += 1;
++      continue;
++    }
++    break;
++  }
++  return idx;
++}
++
++function skipSudoFlags(tokens: ReadonlyArray<string>, startIdx: number): number {
++  let idx = startIdx;
++  while (idx < tokens.length) {
++    const arg = tokens[idx]!;
++    if (arg === "--") {
++      idx += 1;
++      break;
++    }
++    if (isEnvAssignment(arg)) {
++      idx += 1;
++      continue;
++    }
++    if (/^-[ugCphrt]$/u.test(arg) && idx + 1 < tokens.length) {
++      idx += 2;
++      continue;
++    }
++    if (
++      (arg === "--user" || arg === "--group" || arg === "--host" || arg === "--chdir") &&
++      idx + 1 < tokens.length
++    ) {
++      idx += 2;
++      continue;
++    }
++    if (arg.startsWith("-")) {
++      idx += 1;
++      continue;
++    }
++    break;
++  }
++  return idx;
++}
++
++/**
++ * Unwraps outer shell invocation wrappers such as `bash -lc "..."`,
++ * `zsh -lc '...'`, `/bin/sh -c "..."`, `sudo bash -lc "..."`, and `env FOO=1 bash -lc "..."`.
++ */
++export function unwrapShellCommand(rawCommand: string): string {
++  let current = rawCommand.trim();
++  for (let depth = 0; depth < 3; depth += 1) {
++    const tokens = tokenizeShellSegment(current);
++    if (!tokens || tokens.length < 3) break;
++
++    let idx = 0;
++    while (idx < tokens.length) {
++      const tok = tokens[idx]!;
++      if (isEnvAssignment(tok)) {
++        idx += 1;
++        continue;
++      }
++      const prog = normalizeProgramName(tok);
++      if (prog === "env") {
++        idx = skipEnvFlags(tokens, idx + 1);
++        continue;
++      }
++      if (prog === "sudo") {
++        idx = skipSudoFlags(tokens, idx + 1);
++        continue;
++      }
++      break;
++    }
++
++    const shellTok = tokens[idx];
++    if (!shellTok) break;
++    const shellProg = normalizeProgramName(shellTok);
++    if (!SHELL_WRAPPER_PROGRAMS.has(shellProg)) break;
++
++    let flagIdx = idx + 1;
++    let foundCommandFlag = false;
++    while (flagIdx < tokens.length) {
++      const arg = tokens[flagIdx]!;
++      if (arg === "--") {
++        flagIdx += 1;
++        break;
++      }
++      if (arg === "--command") {
++        foundCommandFlag = true;
++        flagIdx += 1;
++        if (tokens[flagIdx] === "--") {
++          flagIdx += 1;
++        }
++        break;
++      }
++      if (/^-[a-zA-Z]+$/u.test(arg)) {
++        if (arg.includes("c")) {
++          foundCommandFlag = true;
++        }
++        if (/[oO]$/u.test(arg) && flagIdx + 1 < tokens.length) {
++          flagIdx += 2;
++          continue;
++        }
++        flagIdx += 1;
++        continue;
++      }
++      if (/^\+[a-zA-Z]+$/u.test(arg)) {
++        if (/[oO]$/u.test(arg) && flagIdx + 1 < tokens.length) {
++          flagIdx += 2;
++          continue;
++        }
++        flagIdx += 1;
++        continue;
++      }
++      if ((arg === "--rcfile" || arg === "--init-file") && flagIdx + 1 < tokens.length) {
++        flagIdx += 2;
++        continue;
++      }
++      if (arg.startsWith("--")) {
++        flagIdx += 1;
++        continue;
++      }
++      break;
++    }
++
++    if (!foundCommandFlag || flagIdx >= tokens.length) break;
++    const script = tokens[flagIdx]!.trim();
++    if (!script) break;
++    // Only unwrap when the script is the payload (ignore optional $0 / positional args only if none or standard)
++    if (flagIdx !== tokens.length - 1) break;
++    current = script;
++  }
++  return current;
++}
++
++/**
++ * Splits a shell command into top-level segments separated by `&&`, `||`, `;`, `|`, or newlines,
++ * ignoring operators inside single/double/ANSI-C quotes and skipping heredoc body lines.
++ */
++function splitShellSegments(command: string): string[] {
++  const segments: string[] = [];
++  const pendingHeredocs: Array<{ readonly delimiter: string; readonly stripTabs: boolean }> = [];
++  let current = "";
++  let inSingle = false;
++  let inAnsiSingle = false;
++  let inDouble = false;
++
++  const pushCurrent = () => {
++    const trimmed = current.trim();
++    if (trimmed.length > 0) {
++      segments.push(trimmed);
++    }
++    current = "";
++  };
++
++  for (let i = 0; i < command.length; i += 1) {
++    const ch = command[i]!;
++    if (inSingle) {
++      current += ch;
++      if (ch === "'") inSingle = false;
++      continue;
++    }
++    if (inAnsiSingle) {
++      current += ch;
++      if (ch === "\\" && i + 1 < command.length) {
++        current += command[i + 1]!;
++        i += 1;
++        continue;
++      }
++      if (ch === "'") inAnsiSingle = false;
++      continue;
++    }
++    if (inDouble) {
++      current += ch;
++      if (ch === "\\" && i + 1 < command.length) {
++        current += command[i + 1]!;
++        i += 1;
++        continue;
++      }
++      if (ch === '"') inDouble = false;
++      continue;
++    }
++    if (ch === "\\" && i + 1 < command.length) {
++      current += ch + command[i + 1]!;
++      i += 1;
++      continue;
++    }
++    if (ch === "$" && command[i + 1] === "'") {
++      inAnsiSingle = true;
++      current += "$'";
++      i += 1;
++      continue;
++    }
++    if (ch === "'") {
++      inSingle = true;
++      current += ch;
++      continue;
++    }
++    if (ch === '"') {
++      inDouble = true;
++      current += ch;
++      continue;
++    }
++    if (ch === "<" && command[i + 1] === "<") {
++      if (command[i + 2] === "<") {
++        current += "<<<";
++        i += 2;
++        continue;
++      }
++      let scan = i + 2;
++      let stripTabs = false;
++      if (command[scan] === "-") {
++        stripTabs = true;
++        scan += 1;
++      }
++      while (scan < command.length && (command[scan] === " " || command[scan] === "\t")) {
++        scan += 1;
++      }
++      let delimiter = "";
++      let delimQuote: "'" | '"' | null = null;
++      while (scan < command.length) {
++        const dc = command[scan]!;
++        if (delimQuote !== null) {
++          if (dc === delimQuote) {
++            delimQuote = null;
++          } else {
++            delimiter += dc;
++          }
++          scan += 1;
++          continue;
++        }
++        if (dc === "'" || dc === '"') {
++          delimQuote = dc;
++          scan += 1;
++          continue;
++        }
++        if (dc === "\\" && scan + 1 < command.length) {
++          delimiter += command[scan + 1]!;
++          scan += 2;
++          continue;
++        }
++        if (/[\s;&|<>()]/u.test(dc)) {
++          break;
++        }
++        delimiter += dc;
++        scan += 1;
++      }
++      if (delimiter.length > 0) {
++        pendingHeredocs.push({ delimiter, stripTabs });
++      }
++      current += command.slice(i, scan);
++      i = scan - 1;
++      continue;
++    }
++    if (ch === "\n") {
++      pushCurrent();
++      if (pendingHeredocs.length > 0) {
++        let cursor = i + 1;
++        for (const heredoc of pendingHeredocs) {
++          while (cursor < command.length) {
++            const nextNewline = command.indexOf("\n", cursor);
++            const lineEnd = nextNewline === -1 ? command.length : nextNewline;
++            let line = command.slice(cursor, lineEnd);
++            if (line.endsWith("\r")) {
++              line = line.slice(0, -1);
++            }
++            const candidateLine = heredoc.stripTabs ? line.replace(/^\t+/u, "") : line;
++            cursor = nextNewline === -1 ? command.length : nextNewline + 1;
++            if (candidateLine === heredoc.delimiter) {
++              break;
++            }
++          }
++        }
++        pendingHeredocs.length = 0;
++        i = cursor - 1;
++      }
++      continue;
++    }
++    if (ch === ";") {
++      pushCurrent();
++      continue;
++    }
++    if (ch === "&" && command[i + 1] === "&") {
++      pushCurrent();
++      i += 1;
++      continue;
++    }
++    if (ch === "|") {
++      pushCurrent();
++      if (command[i + 1] === "|") {
++        i += 1;
++      }
++      continue;
++    }
++    current += ch;
++  }
++  pushCurrent();
++  return segments;
++}
++
++/**
++ * Strips leading env assignments and prefix wrappers (`sudo`, `env`, `time`, `command`, `nohup`, `nice`)
++ * from a tokenized segment and returns the remaining command tokens.
++ */
++function stripSegmentWrappers(tokens: ReadonlyArray<string>): string[] {
++  let idx = 0;
++  while (idx < tokens.length) {
++    const tok = tokens[idx]!;
++    if (isEnvAssignment(tok)) {
++      idx += 1;
++      continue;
++    }
++    const prog = normalizeProgramName(tok);
++    if (!COMMAND_PREFIX_WRAPPERS.has(prog)) {
++      break;
++    }
++    idx += 1;
++    if (prog === "sudo") {
++      idx = skipSudoFlags(tokens, idx);
++      continue;
++    }
++    if (prog === "env") {
++      idx = skipEnvFlags(tokens, idx);
++      continue;
++    }
++    if (prog === "nice") {
++      if (idx < tokens.length && tokens[idx] === "-n" && idx + 1 < tokens.length) {
++        idx += 2;
++      } else if (idx < tokens.length && /^-\d+$/u.test(tokens[idx]!)) {
++        idx += 1;
++      }
++      continue;
++    }
++    if (prog === "time") {
++      while (idx < tokens.length && tokens[idx]!.startsWith("-")) {
++        idx += 1;
++      }
++      continue;
++    }
++    if (prog === "command") {
++      while (idx < tokens.length) {
++        const arg = tokens[idx]!;
++        if (arg === "--") {
++          idx += 1;
++          break;
++        }
++        if (/^-[a-zA-Z]*[vV][a-zA-Z]*$/u.test(arg)) {
++          return [];
++        }
++        if (arg.startsWith("-")) {
++          idx += 1;
++          continue;
++        }
++        break;
++      }
++      continue;
++    }
++  }
++  return tokens.slice(idx);
++}
++
++function stripPackageRunnerPrefix(tokens: ReadonlyArray<string>): ReadonlyArray<string> {
++  if (tokens.length < 2) return tokens;
++  const first = normalizeProgramName(tokens[0]!);
++  if (!PACKAGE_RUNNERS.has(first)) return tokens;
++  let idx = 1;
++  while (idx < tokens.length && tokens[idx]!.startsWith("-")) {
++    // Handle `--filter pkg` or `-F pkg` for pnpm/yarn
++    if ((tokens[idx] === "--filter" || tokens[idx] === "-F") && idx + 1 < tokens.length) {
++      idx += 2;
++      continue;
++    }
++    idx += 1;
++  }
++  if (
++    idx < tokens.length &&
++    (tokens[idx] === "exec" || tokens[idx] === "dlx" || tokens[idx] === "run")
++  ) {
++    idx += 1;
++  }
++  return idx < tokens.length ? tokens.slice(idx) : tokens;
++}
++
++function classifySegmentTokens(rawTokens: ReadonlyArray<string>): "aws" | "query" | "cmd" {
++  const unwrapped = stripSegmentWrappers(rawTokens);
++  if (unwrapped.length === 0) return "cmd";
++
++  const effective = stripPackageRunnerPrefix(unwrapped);
++  const prog = normalizeProgramName(effective[0] ?? "");
++  if (!prog) return "cmd";
++
++  if (AWS_PROGRAMS.has(prog)) {
++    return "aws";
++  }
++  if (QUERY_CLI_PROGRAMS.has(prog)) {
++    return "query";
++  }
++
++  const sub1 = effective[1]?.toLowerCase();
++  const sub2 = effective[2]?.toLowerCase();
++  if (prog === "prisma" && sub1 === "db" && sub2 === "execute") {
++    return "query";
++  }
++  if (prog === "wrangler" && sub1 === "d1" && sub2 === "execute") {
++    return "query";
++  }
++  if (prog === "supabase" && sub1 === "db" && (sub2 === "query" || sub2 === "dump")) {
++    return "query";
++  }
++  if ((prog === "cockroach" || prog === "surreal") && sub1 === "sql") {
++    return "query";
++  }
++  if (prog === "gcloud" && sub1 === "sql" && sub2 === "connect") {
++    return "query";
++  }
++  if (
++    prog === "gcloud" &&
++    sub1 === "spanner" &&
++    effective.some((t) => t.toLowerCase() === "execute-sql")
++  ) {
++    return "query";
++  }
++
++  return "cmd";
++}
++
++export function classifyShellCommand(rawCommand: string): {
++  readonly category: "aws" | "query" | "cmd";
++  readonly badge: "AWS" | "QUERY" | "CMD";
++  readonly unwrappedCommand: string;
++} {
++  const unwrappedCommand = unwrapShellCommand(rawCommand);
++  const segments = splitShellSegments(unwrappedCommand);
++  let foundQuery = false;
++
++  for (const segment of segments) {
++    const tokens = tokenizeShellSegment(segment) ?? segment.split(/\s+/u).filter(Boolean);
++    const kind = classifySegmentTokens(tokens);
++    if (kind === "aws") {
++      return { category: "aws", badge: "AWS", unwrappedCommand };
++    }
++    if (kind === "query") {
++      foundQuery = true;
++    }
++  }
++
++  if (foundQuery) {
++    return { category: "query", badge: "QUERY", unwrappedCommand };
++  }
++  return { category: "cmd", badge: "CMD", unwrappedCommand };
++}
++
++function extractSkillPathFromCandidate(candidate: K3RawSpotlightCandidate): string | undefined {
++  const paths: string[] = [];
++  if (candidate.filePaths) {
++    for (const p of candidate.filePaths) {
++      if (p.trim()) paths.push(p.trim());
++    }
++  }
++  const inputRecord = asRecord(candidate.input);
++  if (inputRecord) {
++    for (const key of PATH_INPUT_KEYS) {
++      const value = asNonEmptyString(inputRecord[key]);
++      if (value) paths.push(value);
++    }
++  }
++  return paths.find((p) => SKILL_MD_PATTERN.test(p));
++}
++
++function deriveSkillNameFromPath(skillPath: string): string {
++  const normalized = skillPath.replaceAll("\\", "/").replace(/\/+$/u, "");
++  const parts = normalized.split("/").filter(Boolean);
++  if (parts.length >= 2) {
++    const parent = parts[parts.length - 2]!;
++    if (parent && parent !== "." && parent !== "..") {
++      return parent;
++    }
++  }
++  return "SKILL.md";
++}
++
++function collectLinksFromUnknown(
++  value: unknown,
++  links: K3SpotlightLink[],
++  seen: Set<string>,
++  depth: number,
++): void {
++  if (depth > 4 || links.length >= 20 || value == null) return;
++  if (typeof value === "string") {
++    const safe = sanitizeExternalUrl(value);
++    if (safe && !seen.has(safe)) {
++      seen.add(safe);
++      links.push({ url: safe });
++    }
++    return;
++  }
++  if (Array.isArray(value)) {
++    for (const entry of value) {
++      collectLinksFromUnknown(entry, links, seen, depth + 1);
++      if (links.length >= 20) return;
++    }
++    return;
++  }
++  const record = asRecord(value);
++  if (!record) return;
++
++  for (const key of URL_INPUT_KEYS) {
++    const raw = record[key];
++    if (typeof raw === "string") {
++      const safe = sanitizeExternalUrl(raw);
++      if (safe && !seen.has(safe)) {
++        seen.add(safe);
++        links.push({
++          url: safe,
++          title: asNonEmptyString(record.title),
++          snippet: asNonEmptyString(record.snippet),
++        });
++      }
++    } else if (Array.isArray(raw)) {
++      collectLinksFromUnknown(raw, links, seen, depth + 1);
++    }
++  }
++  for (const nestedKey of ["results", "items", "links", "pages", "sources"]) {
++    if (nestedKey in record) {
++      collectLinksFromUnknown(record[nestedKey], links, seen, depth + 1);
++    }
++  }
++}
++
++function extractCandidateLinks(candidate: K3RawSpotlightCandidate): K3SpotlightLink[] {
++  const links: K3SpotlightLink[] = [];
++  const seen = new Set<string>();
++
++  if (candidate.webSearchResults) {
++    for (const result of candidate.webSearchResults) {
++      const safe = sanitizeExternalUrl(result.url);
++      if (safe && !seen.has(safe)) {
++        seen.add(safe);
++        links.push({
++          url: safe,
++          title: asNonEmptyString(result.title),
++          snippet: asNonEmptyString(result.snippet),
++        });
++      }
++    }
++  }
++
++  collectLinksFromUnknown(candidate.input, links, seen, 0);
++  return links;
++}
++
++function extractQueryPreviewFromInput(input: unknown): string | undefined {
++  const record = asRecord(input);
++  if (!record) {
++    return asNonEmptyString(input);
++  }
++  const preferredKeys = [
++    ...QUERY_INPUT_KEYS,
++    "glob",
++    "globPattern",
++    "q",
++    "search",
++    "term",
++    "expression",
++    "queries",
++    "logGroupName",
++    "log_group",
++    "table",
++    "prompt",
++  ];
++  for (const key of preferredKeys) {
++    const val = record[key];
++    if (typeof val === "string" && val.trim().length > 0) {
++      return val.trim();
++    }
++    if (Array.isArray(val)) {
++      const joined = val
++        .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
++        .map((entry) => entry.trim())
++        .join(", ");
++      if (joined) return joined;
++    }
++    if (val !== null && typeof val === "object") {
++      try {
++        const serialized = JSON.stringify(val);
++        if (serialized && serialized !== "{}") return serialized;
++      } catch {
++        // Ignore unserializable objects.
++      }
++    }
++  }
++  return undefined;
++}
++
++function hasQueryInputKey(input: unknown): boolean {
++  const record = asRecord(input);
++  if (!record) return false;
++  return QUERY_INPUT_KEYS.some((key) => {
++    const value = record[key];
++    if (typeof value === "string") return value.trim().length > 0;
++    if (Array.isArray(value)) return value.length > 0;
++    return (
++      value !== null &&
++      value !== undefined &&
++      typeof value === "object" &&
++      Object.keys(value).length > 0
++    );
++  });
++}
++
++export function classifySpotlightCandidate(
++  candidate: K3RawSpotlightCandidate,
++): K3ClassifiedSpotlight | null {
++  const itemType = candidate.itemType;
++  const tone = candidate.tone;
++
++  if (tone === "thinking") return null;
++  if (itemType && EXCLUDED_ITEM_TYPES.has(itemType)) return null;
++
++  const commandSource =
++    asNonEmptyString(candidate.command) ?? asNonEmptyString(candidate.rawCommand);
++
++  // `file_change` is excluded unless a legacy entry explicitly carries a command.
++  if (itemType === "file_change" && !commandSource) {
++    return null;
++  }
++
++  const toolName = asNonEmptyString(candidate.toolName);
++  const normalizedToolName = toolName?.toLowerCase();
++
++  // 1. Skill tool invocation (`Skill` dynamic_tool)
++  if (candidate.skillInvocation?.name.trim()) {
++    const skillName = candidate.skillInvocation.name.trim();
++    const skillArgs = asNonEmptyString(candidate.skillInvocation.args);
++    const skillPath = extractSkillPathFromCandidate(candidate);
++    return {
++      category: "skill",
++      badge: "SKILL",
++      summary: skillArgs ? `${skillName} ${skillArgs}` : skillName,
++      skillName,
++      skillPath,
++      skillArgs,
++      toolName: toolName ?? "Skill",
++      links: [],
++    };
++  }
++
++  // 2. Shell commands (`command_execution` or entries with a shell command)
++  if (itemType === "command_execution" || commandSource) {
++    if (!commandSource) return null;
++    const { category, badge, unwrappedCommand } = classifyShellCommand(commandSource);
++    const displayCmd = unwrappedCommand || commandSource;
++    return {
++      category,
++      badge,
++      summary: displayCmd,
++      commandText: displayCmd,
++      rawCommand: asNonEmptyString(candidate.rawCommand) ?? commandSource,
++      links: [],
++    };
++  }
++
++  // 3. `SKILL.md` file Read (restricted to read operations, excluding search/write/edit tools)
++  const isEditTool =
++    candidate.toolAction === "edit" ||
++    (normalizedToolName !== undefined && EDIT_ONLY_TOOLS.has(normalizedToolName));
++  const isReadTool =
++    candidate.toolAction === "read" ||
++    (normalizedToolName !== undefined && READ_ONLY_TOOLS.has(normalizedToolName));
++  if (!isEditTool && isReadTool) {
++    const skillPath = extractSkillPathFromCandidate(candidate);
++    if (skillPath) {
++      const skillName = deriveSkillNameFromPath(skillPath);
++      return {
++        category: "skill",
++        badge: "SKILL",
++        summary: skillName,
++        skillName,
++        skillPath,
++        toolName,
++        links: [],
++      };
++    }
++  }
++
++  // 4. Web search / web fetch / browse tools with external URLs
++  const links = extractCandidateLinks(candidate);
++  if (itemType === "web_search") {
++    const patterns = candidate.webSearchPatterns?.map((pattern) => pattern.trim()).filter(Boolean);
++    const queryText =
++      (patterns && patterns.length > 0 ? patterns.join(", ") : undefined) ??
++      extractQueryPreviewFromInput(candidate.input) ??
++      asNonEmptyString(candidate.toolTitle) ??
++      asNonEmptyString(candidate.label);
++    const badge: K3SpotlightBadge = links.length > 0 ? "URL" : "SEARCH";
++    const summary = queryText ?? links[0]?.title ?? links[0]?.url ?? "Web search";
++    return {
++      category: "url",
++      badge,
++      summary,
++      queryText,
++      toolName,
++      links,
++    };
++  }
++
++  const isWebDynamicTool =
++    (normalizedToolName !== undefined && WEB_TOOL_NAME_PATTERN.test(normalizedToolName)) ||
++    (candidate.toolAction === "search" && links.length > 0);
++  if (isWebDynamicTool) {
++    const queryText = extractQueryPreviewFromInput(candidate.input);
++    const badge: K3SpotlightBadge = links.length > 0 ? "URL" : "SEARCH";
++    const summary =
++      links[0]?.url ?? queryText ?? toolName ?? asNonEmptyString(candidate.toolTitle) ?? "Web";
++    return {
++      category: "url",
++      badge,
++      summary,
++      queryText,
++      toolName,
++      links,
++    };
++  }
++
++  // 5. File search (`file_search`)
++  if (itemType === "file_search") {
++    const queryText =
++      asNonEmptyString(candidate.searchPattern) ??
++      extractQueryPreviewFromInput(candidate.input) ??
++      asNonEmptyString(candidate.toolTitle) ??
++      asNonEmptyString(candidate.label);
++    return {
++      category: "query",
++      badge: "QUERY",
++      // oxlint-disable-next-line t3code/no-untranslated-copy -- pure classifier fallback without React/i18n dependency
++      summary: queryText ?? "File search",
++      queryText,
++      toolName,
++      links: [],
++    };
++  }
++
++  // 6. Exclude plain file read/edit/write tools (already checked for SKILL.md above)
++  if (
++    candidate.toolAction === "read" ||
++    candidate.toolAction === "edit" ||
++    (normalizedToolName !== undefined && PLAIN_FILE_EDIT_OR_READ_TOOLS.has(normalizedToolName))
++  ) {
++    return null;
++  }
++
++  // 7. Search / MCP / Query `dynamic_tool` calls
++  const isSearchAction =
++    candidate.toolAction === "file-search" ||
++    candidate.toolAction === "code-search" ||
++    candidate.toolAction === "search";
++  const isQueryToolName =
++    normalizedToolName !== undefined && QUERY_TOOL_NAME_PATTERN.test(normalizedToolName);
++  const isQueryInput = hasQueryInputKey(candidate.input);
++
++  if (isSearchAction || isQueryToolName || isQueryInput) {
++    const queryText =
++      asNonEmptyString(candidate.searchPattern) ??
++      extractQueryPreviewFromInput(candidate.input) ??
++      asNonEmptyString(candidate.detail) ??
++      asNonEmptyString(candidate.toolTitle);
++    const summary =
++      toolName && queryText
++        ? queryText.startsWith(toolName)
++          ? queryText
++          : `${toolName}: ${queryText}`
++        : (queryText ?? toolName ?? asNonEmptyString(candidate.label) ?? "Query");
++    return {
++      category: "query",
++      badge: "QUERY",
++      summary,
++      queryText,
++      toolName,
++      links,
++    };
++  }
++
++  return null;
++}
+diff --git a/apps/web/src/k3/commandSpotlight/index.ts b/apps/web/src/k3/commandSpotlight/index.ts
+new file mode 100644
+index 00000000..bfe69878
+--- /dev/null
++++ b/apps/web/src/k3/commandSpotlight/index.ts
+@@ -0,0 +1,7 @@
++export {
++  K3CommandSpotlightProvider,
++  type K3CommandSpotlightProviderProps,
++  type K3DeferredWorkLoader,
++} from "./K3CommandSpotlightProvider";
++export { K3LiveCommandDecorator, type K3LiveCommandDecoratorProps } from "./K3LiveCommandDecorator";
++export { K3TurnSpotlightHost, type K3TurnSpotlightHostProps } from "./K3TurnSpotlightHost";
+diff --git a/apps/web/src/k3/commandSpotlight/liveLabel.ts b/apps/web/src/k3/commandSpotlight/liveLabel.ts
+new file mode 100644
+index 00000000..9497c1a7
+--- /dev/null
++++ b/apps/web/src/k3/commandSpotlight/liveLabel.ts
+@@ -0,0 +1,69 @@
++import {
++  classifySpotlightCandidate,
++  type K3RawSpotlightCandidate,
++  type K3SpotlightBadge,
++  type K3SpotlightCategory,
++} from "./classifier";
++
++export interface K3LiveSpotlightPreview {
++  readonly category: K3SpotlightCategory;
++  readonly badge: K3SpotlightBadge;
++  readonly preview: string;
++}
++
++export function normalizeSingleLine(text: string): string {
++  return text.replace(/\s+/gu, " ").trim();
++}
++
++export function truncatePreviewText(text: string, maxLength: number): string {
++  const normalized = normalizeSingleLine(text);
++  if (maxLength <= 0) return "";
++  if (normalized.length <= maxLength) return normalized;
++  if (maxLength === 1) return "…";
++  return `${normalized.slice(0, maxLength - 1).trimEnd()}…`;
++}
++
++export function formatLiveSpotlightPreview(
++  candidate: K3RawSpotlightCandidate | null | undefined,
++  maxLength = 96,
++): K3LiveSpotlightPreview | null {
++  if (!candidate) return null;
++  const classified = classifySpotlightCandidate(candidate);
++  if (!classified) return null;
++
++  let rawPreview: string;
++  switch (classified.category) {
++    case "aws":
++    case "cmd":
++      rawPreview = classified.commandText ?? classified.summary;
++      break;
++    case "skill":
++      rawPreview = classified.skillArgs
++        ? `${classified.skillName ?? classified.summary} ${classified.skillArgs}`
++        : (classified.skillName ?? classified.summary);
++      break;
++    case "query":
++      if (classified.commandText) {
++        rawPreview = classified.commandText;
++      } else if (classified.toolName && classified.queryText) {
++        rawPreview = classified.queryText.startsWith(classified.toolName)
++          ? classified.queryText
++          : `${classified.toolName}: ${classified.queryText}`;
++      } else {
++        rawPreview = classified.queryText ?? classified.toolName ?? classified.summary;
++      }
++      break;
++    case "url":
++      rawPreview = classified.queryText ?? classified.links[0]?.url ?? classified.summary;
++      break;
++  }
++
++  const preview = truncatePreviewText(rawPreview, maxLength);
++  if (!preview) return null;
++
++  return {
++    category: classified.category,
++    badge: classified.badge,
++    preview,
++  };
++}

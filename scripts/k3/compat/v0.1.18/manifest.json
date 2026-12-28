@@ -1,0 +1,606 @@
+{
+  "schemaVersion": 1,
+  "target": "v0.1.18",
+  "upstreamBase": {
+    "ref": "v0.1.18",
+    "commit": "54edf6af83e72fefa86c2977afdd762b9075101c"
+  },
+  "mode": "compat-patches",
+  "features": [
+    {
+      "id": "command-spotlight",
+      "name": "コマンド検索 (Command Spotlight)",
+      "enabled": true,
+      "patchFile": "patches/command-spotlight.patch",
+      "patchSha256": "ab6ee9945879f4b4511dc10b67225d5fe61c773bd51dadfef9cc7733180403d5",
+      "dependsOn": [],
+      "allowedPaths": [
+        "apps/web/src/components/chat/MessagesTimeline.tsx",
+        "apps/web/src/k3/commandSpotlight/**"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": ["apps/web/src/k3/commandSpotlight/", "k3/commandSpotlight"],
+      "tests": [
+        {
+          "name": "command-spotlight-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandSpotlight/__tests__/adapter.test.ts",
+            "src/k3/commandSpotlight/__tests__/classifier.test.ts",
+            "src/k3/commandSpotlight/__tests__/liveLabel.test.ts"
+          ],
+          "requiresBrowser": false
+        },
+        {
+          "name": "command-spotlight-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandSpotlight/__tests__/K3CommandSpotlight.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "scripts/k3/compat/v0.1.18/patches/command-spotlight.patch の MessagesTimeline.tsx および apps/web/src/k3/commandSpotlight/"
+    },
+    {
+      "id": "project-scope-follow",
+      "name": "スコープ追従 (Project Scope Follow)",
+      "enabled": true,
+      "patchFile": "patches/project-scope-follow.patch",
+      "patchSha256": "fb1c4951860cba9845006f2070148b694deaa202ea4a57430e7ce7a2926bcf9f",
+      "dependsOn": [],
+      "allowedPaths": [
+        "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/k3/projectScopeFollow/**"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": ["apps/web/src/k3/projectScopeFollow/", "k3/projectScopeFollow"],
+      "tests": [
+        {
+          "name": "project-scope-follow-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/projectScopeFollow/__tests__/resolveFollowScope.test.ts"
+          ],
+          "requiresBrowser": false
+        }
+      ],
+      "fixHint": "scripts/k3/compat/v0.1.18/patches/project-scope-follow.patch の Sidebar.tsx および apps/web/src/k3/projectScopeFollow/"
+    },
+    {
+      "id": "command-detail-panel",
+      "name": "右詳細パネル (Command Detail Panel)",
+      "enabled": true,
+      "patchFile": "patches/command-detail-panel.patch",
+      "patchSha256": "baaef441c990bcf8a90d085db6e4a294b229ec62acf05409e7ad5e7b65bf738a",
+      "dependsOn": ["command-spotlight"],
+      "allowedPaths": [
+        "apps/web/src/components/RightPanelTabs.tsx",
+        "apps/web/src/components/chat/RightPanelSurfaceContent.tsx",
+        "apps/web/src/components/chat/TimelineWorkEntryRow.tsx",
+        "apps/web/src/reopenClosedView.ts",
+        "apps/web/src/rightPanelStore.ts",
+        "apps/web/src/k3/commandDetail/**",
+        "apps/web/src/k3/commandSpotlight/K3TurnSpotlightHost.tsx",
+        "apps/web/src/k3/commandSpotlight/__tests__/K3CommandSpotlight.browser.test.tsx"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": ["apps/web/src/k3/commandDetail/", "k3/commandDetail"],
+      "tests": [
+        {
+          "name": "command-detail-panel-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandDetail/__tests__/openCommandDetail.test.ts",
+            "src/k3/commandDetail/__tests__/selection.test.ts",
+            "src/k3/commandDetail/__tests__/surface.test.ts"
+          ],
+          "requiresBrowser": false
+        },
+        {
+          "name": "command-detail-panel-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandDetail/__tests__/K3CommandDetail.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "scripts/k3/compat/v0.1.18/patches/command-detail-panel.patch の apps/web/src/k3/commandDetail/、RightPanelTabs.tsx、rightPanelStore.ts、K3TurnSpotlightHost.tsx"
+    },
+    {
+      "id": "sidebar-inbox",
+      "name": "サイドバー受信箱 (Sidebar Inbox)",
+      "enabled": true,
+      "patchFile": "patches/sidebar-inbox.patch",
+      "patchSha256": "3b93f608d334221c09a183ac5324a7e90cb86dbabd259d4b0a2041187ad787b0",
+      "dependsOn": [],
+      "allowedPaths": [
+        "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/components/Sidebar.browser.test.tsx",
+        "apps/web/src/k3/sidebarInbox/**"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": ["apps/web/src/k3/sidebarInbox/", "k3/sidebarInbox"],
+      "tests": [
+        {
+          "name": "sidebar-inbox-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": ["exec", "vp", "test", "run", "src/k3/sidebarInbox/__tests__/model.test.ts"],
+          "requiresBrowser": false
+        },
+        {
+          "name": "sidebar-inbox-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "scripts/k3/compat/v0.1.18/patches/sidebar-inbox.patch の Sidebar.tsx および apps/web/src/k3/sidebarInbox/"
+    },
+    {
+      "id": "sidebar-inbox-default-collapsed",
+      "name": "受信箱の初期折りたたみ (Sidebar Inbox Default Collapsed)",
+      "enabled": true,
+      "patchFile": "patches/sidebar-inbox-default-collapsed.patch",
+      "patchSha256": "4a1a86de57bbc79d0fde27109047f9e2c534359be2a086de636235ed30ae0a37",
+      "dependsOn": ["sidebar-inbox"],
+      "allowedPaths": [
+        "apps/web/src/components/Sidebar.browser.test.tsx",
+        "apps/web/src/components/Sidebar.shortcuts.browser.test.tsx",
+        "apps/web/src/k3/sidebarInbox/**"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": [],
+      "tests": [
+        {
+          "name": "sidebar-inbox-default-collapsed-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "scripts/k3/compat/v0.1.18/patches/sidebar-inbox-default-collapsed.patch の useK3SidebarInbox.ts および Sidebar ブラウザテスト"
+    },
+    {
+      "id": "skill-content-panel",
+      "name": "スキルSKILL.md右パネル表示とj/k移動 (Skill Content Panel)",
+      "enabled": true,
+      "patchFile": "patches/skill-content-panel.patch",
+      "patchSha256": "6da35d7b5125e79d4207ce5e4e01d622ab7271430c7a26cd05b2cb11b691b2da",
+      "dependsOn": ["command-spotlight", "command-detail-panel"],
+      "allowedPaths": [
+        "apps/web/src/components/ComposerPromptEditorTiptap.tsx",
+        "apps/web/src/components/chat/SkillInlineText.tsx",
+        "apps/web/src/components/chat/TimelineWorkEntryRow.tsx",
+        "apps/web/src/components/chat/UserMessageContextChips.tsx",
+        "apps/web/src/k3/commandDetail/**",
+        "apps/web/src/k3/commandSpotlight/K3TurnSpotlightHost.tsx",
+        "apps/web/src/k3/commandSpotlight/navigation.ts",
+        "apps/web/src/k3/commandSpotlight/__tests__/navigation.test.ts"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": [
+        "apps/web/src/k3/commandSpotlight/navigation.ts",
+        "k3/commandSpotlight/navigation"
+      ],
+      "tests": [
+        {
+          "name": "skill-content-panel-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandSpotlight/__tests__/navigation.test.ts",
+            "src/k3/commandDetail/__tests__/openCommandDetail.test.ts"
+          ],
+          "requiresBrowser": false
+        },
+        {
+          "name": "skill-content-panel-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandDetail/__tests__/K3CommandDetail.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "scripts/k3/compat/v0.1.18/patches/skill-content-panel.patch の SkillInlineText.tsx、openCommandDetail.ts、K3TurnSpotlightHost.tsx、navigation.ts"
+    },
+    {
+      "id": "sidebar-unified-shelves",
+      "name": "Inbox/Working/Settled統合シェルフ (Sidebar Unified Shelves)",
+      "enabled": true,
+      "patchFile": "patches/sidebar-unified-shelves.patch",
+      "patchSha256": "52989b4b3a30a1998fd63abc3141fc17aa94bc8e27c754523022b86ee3ddb775",
+      "dependsOn": ["sidebar-inbox", "sidebar-inbox-default-collapsed"],
+      "allowedPaths": [
+        "apps/web/src/components/Sidebar.browser.test.tsx",
+        "apps/web/src/components/Sidebar.shiftGuard.ts",
+        "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/k3/sidebarInbox/**"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": [
+        "apps/web/src/k3/sidebarInbox/K3SidebarShelf.tsx",
+        "apps/web/src/k3/sidebarInbox/K3ProviderAvatar.tsx",
+        "K3SidebarShelf"
+      ],
+      "tests": [
+        {
+          "name": "sidebar-unified-shelves-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": ["exec", "vp", "test", "run", "src/k3/sidebarInbox/__tests__/model.test.ts"],
+          "requiresBrowser": false
+        },
+        {
+          "name": "sidebar-unified-shelves-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "scripts/k3/compat/v0.1.18/patches/sidebar-unified-shelves.patch の Sidebar.tsx、Sidebar.shiftGuard.ts、apps/web/src/k3/sidebarInbox/"
+    },
+    {
+      "id": "strict-section-collapse",
+      "name": "折りたたみセクションの厳格非表示 (Strict Section Collapse)",
+      "enabled": true,
+      "patchFile": "patches/strict-section-collapse.patch",
+      "patchSha256": "3fc2976895458e9cd03061cdd8a47820fb6e67b5d744ee1f782ab04c0e31872d",
+      "dependsOn": ["sidebar-inbox", "sidebar-inbox-default-collapsed", "sidebar-unified-shelves"],
+      "allowedPaths": [
+        "apps/web/src/components/Sidebar.browser.test.tsx",
+        "apps/web/src/components/Sidebar.drag.ts",
+        "apps/web/src/components/Sidebar.logic.ts",
+        "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/components/sidebar/SidebarThreadGroup.tsx",
+        "apps/web/src/components/sidebar/routeReveal.ts",
+        "packages/client-runtime/src/state/threadList.ts",
+        "packages/client-runtime/src/state/threadListLayout.test.ts",
+        "packages/client-runtime/src/state/threadListLayout.ts"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": ["resolveHiddenRowBoundary", "completeSidebarRouteReveal"],
+      "tests": [
+        {
+          "name": "strict-section-collapse-runtime-unit",
+          "cwd": "packages/client-runtime",
+          "command": "pnpm",
+          "args": ["exec", "vp", "test", "run", "src/state/threadListLayout.test.ts"],
+          "requiresBrowser": false
+        },
+        {
+          "name": "strict-section-collapse-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/components/Sidebar.browser.test.tsx",
+            "-t",
+            "strictly hides rows in collapsed"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "scripts/k3/compat/v0.1.18/patches/strict-section-collapse.patch の Sidebar.tsx、routeReveal.ts、SidebarThreadGroup.tsx、packages/client-runtime/src/state/threadList*.ts"
+    },
+    {
+      "id": "project-last-thread",
+      "name": "単一プロジェクト切替の前回チャット復帰 (Project Last Thread)",
+      "enabled": true,
+      "patchFile": "patches/project-last-thread.patch",
+      "patchSha256": "b33a8b8cb209f0759fdd808bd43b22c3e006b13cb1b08b045eab5a61bfc4c36d",
+      "dependsOn": [],
+      "allowedPaths": [
+        "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/k3/projectLastThread/**"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": ["apps/web/src/k3/projectLastThread/", "k3/projectLastThread"],
+      "tests": [
+        {
+          "name": "project-last-thread-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/projectLastThread/__tests__/resolver.test.ts"
+          ],
+          "requiresBrowser": false
+        },
+        {
+          "name": "project-last-thread-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/projectLastThread/__tests__/K3ProjectLastThread.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "scripts/k3/compat/v0.1.18/patches/project-last-thread.patch の Sidebar.tsx および apps/web/src/k3/projectLastThread/"
+    },
+    {
+      "id": "sidebar-scope-header",
+      "name": "サイドバープロジェクトスコープヘッダーと受信箱枠線クリップ修正 (Sidebar Scope Header)",
+      "enabled": true,
+      "patchFile": "patches/sidebar-scope-header.patch",
+      "patchSha256": "ee45df90c2bc3e371f6421339d8a3058208dbae1d7fd3ded1a53b9a023ff2923",
+      "dependsOn": ["sidebar-inbox", "sidebar-inbox-default-collapsed", "sidebar-unified-shelves"],
+      "allowedPaths": [
+        "apps/web/src/components/Sidebar.browser.test.tsx",
+        "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/k3/sidebarInbox/**"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": ["K3SidebarScopeHeader"],
+      "tests": [
+        {
+          "name": "sidebar-scope-header-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": ["exec", "vp", "test", "run", "src/k3/sidebarInbox/__tests__/model.test.ts"],
+          "requiresBrowser": false
+        },
+        {
+          "name": "sidebar-scope-header-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "scripts/k3/compat/v0.1.18/patches/sidebar-scope-header.patch の Sidebar.tsx、K3SidebarScopeHeader.tsx、sidebarInbox.css"
+    },
+    {
+      "id": "sidebar-scoped-empty-state",
+      "name": "受信箱シェルフ有効時の冗長な空状態非表示 (Sidebar Scoped Empty State)",
+      "enabled": true,
+      "patchFile": "patches/sidebar-scoped-empty-state.patch",
+      "patchSha256": "295000a7402baa782f53cdfccbc65ffb1cce0bee3a830b9d3e2408d9b0ba19b3",
+      "dependsOn": [
+        "sidebar-inbox",
+        "sidebar-inbox-default-collapsed",
+        "sidebar-unified-shelves",
+        "sidebar-scope-header"
+      ],
+      "allowedPaths": [
+        "apps/web/src/components/Sidebar.browser.test.tsx",
+        "apps/web/src/components/Sidebar.tsx"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": [],
+      "tests": [
+        {
+          "name": "sidebar-scoped-empty-state-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/components/Sidebar.browser.test.tsx",
+            "-t",
+            "k3 sidebar scoped empty state"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "scripts/k3/compat/v0.1.18/patches/sidebar-scoped-empty-state.patch の Sidebar.tsx および Sidebar.browser.test.tsx"
+    },
+    {
+      "id": "sidebar-empty-inbox-align",
+      "name": "空の受信箱ラベルとシェルフ見出しの左揃え (Sidebar Empty Inbox Align)",
+      "enabled": true,
+      "patchFile": "patches/sidebar-empty-inbox-align.patch",
+      "patchSha256": "36462f37c217dbf285245e9a7d3277e62bfc864a7492605ac069bcbe8338215c",
+      "dependsOn": [
+        "sidebar-inbox",
+        "sidebar-inbox-default-collapsed",
+        "sidebar-unified-shelves",
+        "sidebar-scope-header"
+      ],
+      "allowedPaths": [
+        "apps/web/src/k3/sidebarInbox/sidebarInbox.css",
+        "apps/web/src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": [],
+      "tests": [
+        {
+          "name": "sidebar-empty-inbox-align-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "scripts/k3/compat/v0.1.18/patches/sidebar-empty-inbox-align.patch の sidebarInbox.css および K3SidebarInbox.browser.test.tsx"
+    },
+    {
+      "id": "spotlight-jk-window-nav",
+      "name": "スポットライト j/k ウィンドウレベル移動継続 (Spotlight j/k Window Nav)",
+      "enabled": true,
+      "patchFile": "patches/spotlight-jk-window-nav.patch",
+      "patchSha256": "634c7b6b61796eef3ec2340461a7f9fc2f7236dd3377c770343de3d217ef34da",
+      "dependsOn": ["command-spotlight", "command-detail-panel", "skill-content-panel"],
+      "allowedPaths": [
+        "apps/web/src/k3/commandDetail/__tests__/K3CommandDetail.browser.test.tsx",
+        "apps/web/src/k3/commandSpotlight/K3CommandSpotlightProvider.tsx",
+        "apps/web/src/k3/commandSpotlight/K3TurnSpotlightHost.tsx",
+        "apps/web/src/k3/commandSpotlight/__tests__/navigation.test.ts",
+        "apps/web/src/k3/commandSpotlight/navigation.ts"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": ["findActiveSpotlightIndex"],
+      "tests": [
+        {
+          "name": "spotlight-jk-window-nav-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandSpotlight/__tests__/navigation.test.ts"
+          ],
+          "requiresBrowser": false
+        },
+        {
+          "name": "spotlight-jk-window-nav-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/commandDetail/__tests__/K3CommandDetail.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "scripts/k3/compat/v0.1.18/patches/spotlight-jk-window-nav.patch の K3CommandSpotlightProvider.tsx、K3TurnSpotlightHost.tsx、navigation.ts"
+    },
+    {
+      "id": "thread-link-panel",
+      "name": "子セッションリンクの右パネルタブ展開 (Thread Link Panel)",
+      "enabled": true,
+      "patchFile": "patches/thread-link-panel.patch",
+      "patchSha256": "2cd44b5f11b7973ee0ecff567f918ba4ab36c5d5c97ddd18702ada226d5db142",
+      "dependsOn": [],
+      "allowedPaths": [
+        "apps/web/src/components/ThreadContextChip.tsx",
+        "apps/web/src/components/chat/MarkdownThreadLink.tsx",
+        "apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx",
+        "apps/web/src/components/chat/UserMessageContextChips.tsx",
+        "apps/web/src/k3/threadLinkPanel/**"
+      ],
+      "excludePaths": [],
+      "exclusiveMarkers": ["apps/web/src/k3/threadLinkPanel/", "k3/threadLinkPanel"],
+      "tests": [
+        {
+          "name": "thread-link-panel-unit",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/threadLinkPanel/__tests__/resolveThreadLinkOpen.test.ts"
+          ],
+          "requiresBrowser": false
+        },
+        {
+          "name": "thread-link-panel-markdown-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/components/chat/MarkdownThreadLink.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        },
+        {
+          "name": "thread-link-panel-integration-browser",
+          "cwd": "apps/web",
+          "command": "pnpm",
+          "args": [
+            "exec",
+            "vp",
+            "test",
+            "run",
+            "src/k3/threadLinkPanel/__tests__/K3ThreadLinkPanel.browser.test.tsx"
+          ],
+          "requiresBrowser": true
+        }
+      ],
+      "fixHint": "scripts/k3/compat/v0.1.18/patches/thread-link-panel.patch の ThreadContextChip.tsx、MarkdownThreadLink.tsx、UserMessageContextChips.tsx および apps/web/src/k3/threadLinkPanel/"
+    }
+  ]
+}

@@ -1,0 +1,4738 @@
+diff --git a/apps/web/src/components/Sidebar.browser.test.tsx b/apps/web/src/components/Sidebar.browser.test.tsx
+index 32047c88..8d8dc4e0 100644
+--- a/apps/web/src/components/Sidebar.browser.test.tsx
++++ b/apps/web/src/components/Sidebar.browser.test.tsx
+@@ -46,6 +46,7 @@ import {
+ } from "../state/entities";
+ import { projectFaviconUrlAtom } from "../state/assets";
+ import { useEnvironmentIdentities } from "../state/environments";
++import { useEnvironmentScopeDenied } from "../state/session";
+ import { useOrchestrationCommand } from "../state/use-orchestration-command";
+ import { useThreadRunningTerminalIds } from "../state/terminalSessions";
+ import { useTerminalUiStateStore } from "../terminalUiStateStore";
+@@ -57,6 +58,7 @@ import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
+ import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
+ import { SharedTooltipProvider } from "./ui/shared-tooltip";
+ import { SidebarProvider } from "./ui/sidebar";
++import { K3_SIDEBAR_INBOX_EXPANDED_KEY, setK3SidebarInboxEnabled } from "../k3/sidebarInbox/config";
+ 
+ vi.mock(import("../state/olderSettledShelf"), async (original) => {
+   const actual = await original();
+@@ -82,6 +84,7 @@ vi.mock(import("../state/server"), async (original) => {
+     { key: "mod+1", command: "thread.jump.1" },
+     { key: "mod+2", command: "thread.jump.2" },
+     { key: "mod+shift+[", command: "thread.previous" },
++    { key: "mod+shift+]", command: "thread.next" },
+   ]);
+   return { ...(await original()), primaryServerKeybindingsAtom: Atom.make(keybindings) };
+ });
+@@ -359,6 +362,8 @@ describe("sidebar render isolation", () => {
+   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads
+   it("does not re-render thread rows when a quick Mod shortcut opens and focuses the terminal", async () => {
+     using stack = new DisposableStack();
++    setK3SidebarInboxEnabled(false);
++    stack.defer(() => setK3SidebarInboxEnabled(true));
+     const activeProject = project("active");
+     const threads = Array.from({ length: 5 }, (_, index) => threadShell(activeProject.id, index));
+     const routeThreadRef: ScopedThreadRef = {
+@@ -643,6 +648,8 @@ describe("sidebar render isolation", () => {
+     // Keep visibility subscriptions fixed while counting route-driven renders.
+     using _observer = stubGlobal("IntersectionObserver", undefined);
+     using stack = new DisposableStack();
++    setK3SidebarInboxEnabled(false);
++    stack.defer(() => setK3SidebarInboxEnabled(true));
+     const previousSettings = getClientSettings();
+     stack.defer(() => __setClientSettingsForTests(previousSettings));
+     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
+@@ -1342,6 +1349,8 @@ describe("sidebar thread card layout", () => {
+     stack.defer(() => style.remove());
+     const previousSettings = getClientSettings();
+     stack.defer(() => __setClientSettingsForTests(previousSettings));
++    setK3SidebarInboxEnabled(false);
++    stack.defer(() => setK3SidebarInboxEnabled(true));
+     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarRowLayout: layout });
+     const shortProject = project("web");
+     const longName = "a-project-name-long-enough-to-crowd-any-line-it-is-placed-on";
+@@ -1804,3 +1813,445 @@ describe("sidebar thread project name", () => {
+       .toBeInTheDocument();
+   });
+ });
++
++describe("K3 sidebar inbox integration on real Sidebar", () => {
++  it("isolates K3SidebarInboxRow renders when switching inbox threads or toggling terminal with inbox enabled", async () => {
++    using _observer = stubGlobal("IntersectionObserver", undefined);
++    using stack = new DisposableStack();
++    const prevExpanded = window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
++    window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
++    setK3SidebarInboxEnabled(true);
++    stack.defer(() => {
++      if (prevExpanded === null) window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
++      else window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, prevExpanded);
++    });
++    const previousSettings = getClientSettings();
++    stack.defer(() => __setClientSettingsForTests(previousSettings));
++    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
++
++    const activeProject = project("inbox-iso");
++    const threads = Array.from({ length: 12 }, (_, index) =>
++      makeThreadFixture({
++        environmentId: EnvironmentId.make("local"),
++        id: ThreadId.make(`inbox-${index}`),
++        projectId: activeProject.id,
++        title: `Inbox ${index}`,
++        createdAt: `2026-01-01T00:${String(index).padStart(2, "0")}:00.000Z`,
++        updatedAt: `2026-01-01T00:${String(index).padStart(2, "0")}:00.000Z`,
++        lastVisitedAt: `2026-01-01T00:${String(20 - index).padStart(2, "0")}:00.000Z`,
++      }),
++    );
++    const keys = threads.map((t) => scopedThreadKey(scopeThreadRef(t.environmentId, t.id)));
++
++    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
++    vi.mocked(useProjects).mockReturnValue([activeProject]);
++    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
++    vi.mocked(useThreadRouteTarget).mockReset();
++    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([activeProject.environmentId]));
++    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
++    stack.defer(() => {
++      vi.mocked(useNowMinute).mockReset();
++      vi.mocked(useProjects).mockReset();
++      vi.mocked(useQuietThreadShells).mockReset();
++      vi.mocked(useServerConfigEnvironmentIds).mockReset();
++      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
++    });
++
++    const root = createRootRoute({
++      component: () => (
++        <SidebarProvider>
++          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
++        </SidebarProvider>
++      ),
++    });
++    const router = createRouter({
++      routeTree: root.addChildren([
++        createRoute({ getParentRoute: () => root, path: "/" }),
++        createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
++      ]),
++      history: createMemoryHistory({ initialEntries: ["/local/inbox-0"] }),
++      disableGlobalCatchBoundary: true,
++    });
++
++    await using screen = await render(
++      <I18nProvider>
++        <RouterProvider router={router} />
++      </I18nProvider>,
++      { router: false },
++    );
++    const row = (index: number) =>
++      page.elementLocator(screen.container.querySelector(`[data-sidebar-row="${keys[index]}"]`)!);
++    await expect.element(row(0)).toHaveAttribute("aria-current", "page");
++
++    using _timers = fakeTimers();
++    const inboxRowRenderCount = () => vi.mocked(useEnvironmentScopeDenied).mock.calls.length;
++    const beforeSwitch = inboxRowRenderCount();
++    await userEvent.click(screen.getByText("Inbox 1", { exact: true }));
++    await expect.element(row(1)).toHaveAttribute("aria-current", "page");
++    // Across 12 inbox rows, only the hovered/activated/deactivated rows may re-render (<= 3, never 12).
++    expect(
++      inboxRowRenderCount() - beforeSwitch,
++      "unaffected inbox rows re-rendered on thread switch",
++    ).toBeLessThanOrEqual(3);
++
++    const beforeQuickMod = inboxRowRenderCount();
++    const terminalTarget = scopeThreadRef(threads[1]!.environmentId, threads[1]!.id);
++    useTerminalUiStateStore.getState().setTerminalOpen(terminalTarget, false);
++    const modKey = isMacPlatform(navigator.platform) ? "Meta" : "Control";
++    await userEvent.keyboard(`{${modKey}>}j{/${modKey}}`);
++    expect(inboxRowRenderCount() - beforeQuickMod, "inbox rows re-rendered on quick Mod+J").toBe(0);
++  });
++
++  it("handles collapsed inbox navigation, selection cleanup, mixed Active groups, and 1000-row windowing on real Sidebar", async () => {
++    using stack = new DisposableStack();
++    const prevExpanded = window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
++    window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
++    setK3SidebarInboxEnabled(true);
++    stack.defer(() => {
++      if (prevExpanded === null) window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
++      else window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, prevExpanded);
++    });
++    const previousSettings = getClientSettings();
++    stack.defer(() => __setClientSettingsForTests(previousSettings));
++    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: true });
++
++    const proj = project("inbox-nav");
++    const pinnedThread = makeThreadFixture({
++      environmentId: proj.environmentId,
++      id: ThreadId.make("pinned-0"),
++      projectId: proj.id,
++      title: "Pinned Zero",
++      pinnedAt: "2026-01-01T00:00:00.000Z",
++      pinOrderKey: "a",
++    });
++    const activeA = makeThreadFixture({
++      environmentId: proj.environmentId,
++      id: ThreadId.make("active-0"),
++      projectId: proj.id,
++      title: "Active Zero",
++      group: { id: "g1" as never, name: "Group One" },
++    });
++    const activeB = makeThreadFixture({
++      environmentId: proj.environmentId,
++      id: ThreadId.make("active-1"),
++      projectId: proj.id,
++      title: "Active One",
++    });
++    const workingThread = makeThreadFixture({
++      environmentId: proj.environmentId,
++      id: ThreadId.make("working-0"),
++      projectId: proj.id,
++      title: "Working Zero",
++      runtime: {
++        status: "running",
++        activeRunId: RunId.make("run-w"),
++        providerInstanceId: ProviderInstanceId.make("codex"),
++        providerName: "codex",
++        lastError: null,
++        updatedAt: "2026-01-01T00:05:00.000Z",
++      },
++      latestRun: {
++        runId: RunId.make("run-w"),
++        status: "running",
++        requestedAt: "2026-01-01T00:00:00.000Z",
++        startedAt: "2026-01-01T00:00:00.000Z",
++        completedAt: null,
++        assistantMessageId: null,
++      },
++    });
++    const activeAKey = scopedThreadKey(scopeThreadRef(activeA.environmentId, activeA.id));
++    const activeBKey = scopedThreadKey(scopeThreadRef(activeB.environmentId, activeB.id));
++    const selection = useThreadSelectionStore.getState();
++    selection.clearSelection();
++    stack.defer(() => selection.clearSelection());
++
++    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
++    vi.mocked(useProjects).mockReturnValue([proj]);
++    vi.mocked(useQuietThreadShells).mockReturnValue([
++      pinnedThread,
++      activeA,
++      activeB,
++      workingThread,
++    ]);
++    vi.mocked(useThreadRouteTarget).mockReset();
++    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
++    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
++    stack.defer(() => {
++      vi.mocked(useNowMinute).mockReset();
++      vi.mocked(useProjects).mockReset();
++      vi.mocked(useQuietThreadShells).mockReset();
++      vi.mocked(useServerConfigEnvironmentIds).mockReset();
++      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
++    });
++
++    const root = createRootRoute({
++      component: () => (
++        <SidebarProvider>
++          <div style={{ height: "600px", width: "256px", overflowY: "auto" }}>
++            <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
++          </div>
++        </SidebarProvider>
++      ),
++    });
++    const router = createRouter({
++      routeTree: root.addChildren([
++        createRoute({ getParentRoute: () => root, path: "/" }),
++        createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
++      ]),
++      history: createMemoryHistory({ initialEntries: ["/local/active-1"] }),
++      disableGlobalCatchBoundary: true,
++    });
++
++    await using screen = await render(
++      <I18nProvider>
++        <RouterProvider router={router} />
++      </I18nProvider>,
++      { router: false },
++    );
++
++    // Mixed grouped + ungrouped Active stays in one continuous inbox box and ArrowRight enters Active group
++    const header = screen.getByTestId("k3-sidebar-inbox-header");
++    await expect.element(header).toHaveAttribute("data-k3-inbox-closed", "false");
++    const toggle = screen.getByTestId("k3-sidebar-inbox-toggle").element() as HTMLElement;
++    toggle.focus();
++    await userEvent.keyboard("{ArrowRight}");
++    expect(document.activeElement?.getAttribute("data-sidebar-row")).toBe("group:active:g1");
++
++    // Collapsing inbox clears hidden Active multi-selection and keeps prev/next working from hidden open route
++    await act(() => {
++      useThreadSelectionStore.setState({
++        selectedThreadKeys: new Set([activeAKey, activeBKey]),
++        anchorThreadKey: activeAKey,
++      });
++    });
++    await userEvent.click(page.elementLocator(toggle));
++    await expect.element(page.elementLocator(toggle)).toHaveAttribute("aria-expanded", "false");
++    expect(useThreadSelectionStore.getState().selectedThreadKeys.size).toBe(0);
++
++    const modKey = isMacPlatform(navigator.platform) ? "Meta" : "Control";
++    await userEvent.keyboard(`{${modKey}>}{Shift>}{BracketRight}{/Shift}{/${modKey}}`);
++    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/local/working-0"));
++
++    await act(() =>
++      router.navigate({
++        to: "/$environmentId/$threadId",
++        params: { environmentId: "local", threadId: "active-1" },
++      }),
++    );
++    await userEvent.keyboard(`{${modKey}>}{Shift>}{BracketLeft}{/Shift}{/${modKey}}`);
++    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/local/pinned-0"));
++  });
++
++  it("windows 1000 Active inbox threads in real Sidebar to keep mounted DOM rows bounded", async () => {
++    using stack = new DisposableStack();
++    const prevExpanded = window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
++    window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
++    setK3SidebarInboxEnabled(true);
++    stack.defer(() => {
++      if (prevExpanded === null) window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
++      else window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, prevExpanded);
++    });
++    const previousSettings = getClientSettings();
++    stack.defer(() => __setClientSettingsForTests(previousSettings));
++    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
++
++    const proj = project("inbox-1000");
++    const manyThreads = Array.from({ length: 1000 }, (_, i) =>
++      makeThreadFixture({
++        environmentId: proj.environmentId,
++        id: ThreadId.make(`mass-${i}`),
++        projectId: proj.id,
++        title: `Mass thread ${i}`,
++        createdAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + i * 1000).toISOString(),
++        updatedAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + i * 1000).toISOString(),
++        lastVisitedAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + i * 1000).toISOString(),
++      }),
++    );
++
++    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
++    vi.mocked(useProjects).mockReturnValue([proj]);
++    vi.mocked(useQuietThreadShells).mockReturnValue(manyThreads);
++    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
++    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
++    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
++    stack.defer(() => {
++      vi.mocked(useNowMinute).mockReset();
++      vi.mocked(useProjects).mockReset();
++      vi.mocked(useQuietThreadShells).mockReset();
++      vi.mocked(useThreadRouteTarget).mockReset();
++      vi.mocked(useServerConfigEnvironmentIds).mockReset();
++      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
++    });
++
++    await using screen = await render(
++      <SidebarProvider>
++        <div style={{ height: "600px", width: "256px", overflowY: "auto" }}>
++          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
++        </div>
++      </SidebarProvider>,
++    );
++
++    await expect
++      .element(screen.getByTestId("k3-sidebar-inbox-total-count"))
++      .toHaveTextContent("1000");
++    const mountedCount = screen.container.querySelectorAll(
++      '[data-testid="k3-sidebar-inbox-row"]',
++    ).length;
++    expect(mountedCount).toBeGreaterThan(0);
++    expect(mountedCount).toBeLessThan(65);
++    expect(screen.container.querySelector('[data-k3-inbox-spacer="bottom"]')).not.toBeNull();
++
++    const toggle = screen.getByTestId("k3-sidebar-inbox-toggle");
++    await userEvent.click(toggle);
++    expect(screen.container.querySelectorAll('[data-testid="k3-sidebar-inbox-row"]').length).toBe(
++      0,
++    );
++    await userEvent.click(toggle);
++    const remountedCount = screen.container.querySelectorAll(
++      '[data-testid="k3-sidebar-inbox-row"]',
++    ).length;
++    expect(remountedCount).toBeGreaterThan(0);
++    expect(remountedCount).toBeLessThan(65);
++  });
++
++  it("anchors windowed ungrouped rows after a tall Active group (>600px) and recalculates when the group collapses", async () => {
++    using stack = new DisposableStack();
++    const prevExpanded = window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
++    const prevCollapsedGroups = window.localStorage.getItem("t3code:sidebar:collapsed-groups");
++    window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
++    window.localStorage.removeItem("t3code:sidebar:collapsed-groups");
++    setK3SidebarInboxEnabled(true);
++    const style = document.createElement("style");
++    style.textContent = appCss;
++    document.head.append(style);
++    stack.defer(() => {
++      style.remove();
++      if (prevExpanded === null) window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
++      else window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, prevExpanded);
++      if (prevCollapsedGroups === null)
++        window.localStorage.removeItem("t3code:sidebar:collapsed-groups");
++      else window.localStorage.setItem("t3code:sidebar:collapsed-groups", prevCollapsedGroups);
++    });
++    const previousSettings = getClientSettings();
++    stack.defer(() => __setClientSettingsForTests(previousSettings));
++    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
++
++    const proj = project("inbox-tall-group");
++    const groupThreads = Array.from({ length: 16 }, (_, i) =>
++      makeThreadFixture({
++        environmentId: proj.environmentId,
++        id: ThreadId.make(`grp-${i}`),
++        projectId: proj.id,
++        title: `Grouped item ${i}`,
++        group: { id: "g-tall" as never, name: "Tall Active Group" },
++        lastVisitedAt: new Date(Date.parse("2026-01-01T00:59:00.000Z") - i * 1000).toISOString(),
++      }),
++    );
++    const ungroupedThreads = Array.from({ length: 100 }, (_, i) =>
++      makeThreadFixture({
++        environmentId: proj.environmentId,
++        id: ThreadId.make(`ungrouped-${i}`),
++        projectId: proj.id,
++        title: `Ungrouped thread ${i}`,
++        createdAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + i * 1000).toISOString(),
++        updatedAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + i * 1000).toISOString(),
++        // Reverse so ungrouped-0 is most recently viewed (first ungrouped item)
++        lastVisitedAt: new Date(Date.parse("2026-01-01T00:50:00.000Z") - i * 1000).toISOString(),
++      }),
++    );
++
++    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
++    vi.mocked(useProjects).mockReturnValue([proj]);
++    vi.mocked(useQuietThreadShells).mockReturnValue([...groupThreads, ...ungroupedThreads]);
++    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
++    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
++    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
++    stack.defer(() => {
++      vi.mocked(useNowMinute).mockReset();
++      vi.mocked(useProjects).mockReset();
++      vi.mocked(useQuietThreadShells).mockReset();
++      vi.mocked(useThreadRouteTarget).mockReset();
++      vi.mocked(useServerConfigEnvironmentIds).mockReset();
++      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
++    });
++
++    await using screen = await render(
++      <SidebarProvider className="!min-h-0 h-[600px] w-64">
++        <div
++          style={{
++            height: "600px",
++            width: "256px",
++            display: "flex",
++            flexDirection: "column",
++            overflow: "hidden",
++          }}
++        >
++          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
++        </div>
++      </SidebarProvider>,
++    );
++
++    const firstKey = scopedThreadKey(
++      scopeThreadRef(ungroupedThreads[0]!.environmentId, ungroupedThreads[0]!.id),
++    );
++    const deeperKey = scopedThreadKey(
++      scopeThreadRef(ungroupedThreads[30]!.environmentId, ungroupedThreads[30]!.id),
++    );
++    const scroller = screen.container.querySelector<HTMLElement>(
++      '[data-slot="scroll-area-viewport"]',
++    )!;
++    expect(scroller).not.toBeNull();
++    expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
++    const firstRowBefore = screen.container.querySelector<HTMLElement>(
++      `[data-sidebar-row="${firstKey}"]`,
++    )!;
++    expect(firstRowBefore).not.toBeNull();
++    const ungroupedStartOffset =
++      firstRowBefore.getBoundingClientRect().top -
++      scroller.getBoundingClientRect().top +
++      scroller.scrollTop;
++    // Confirm the expanded group pushes ungrouped-0 past 600px (> 400px overscan).
++    expect(ungroupedStartOffset).toBeGreaterThanOrEqual(600);
++
++    // Scroll deep into ungrouped items so top spacer mounts, then scroll back to the exact
++    // 1st ungrouped item and verify ungrouped-0 re-mounts with no blank topSpacer gap.
++    scroller.scrollTop = ungroupedStartOffset + 1200;
++    scroller.dispatchEvent(new Event("scroll"));
++    await expect
++      .poll(() => screen.container.querySelector('[data-k3-inbox-spacer="top"]') !== null)
++      .toBe(true);
++
++    scroller.scrollTop = ungroupedStartOffset;
++    expect(scroller.scrollTop).toBeGreaterThanOrEqual(600);
++    scroller.dispatchEvent(new Event("scroll"));
++    await expect
++      .poll(() => screen.container.querySelector(`[data-sidebar-row="${firstKey}"]`) !== null)
++      .toBe(true);
++    expect(screen.container.querySelector('[data-k3-inbox-spacer="top"]')).toBeNull();
++    expect(screen.container.querySelector(`[data-sidebar-row="${deeperKey}"]`)).toBeNull();
++
++    // Collapse the tall group while scrolled at ~ungroupedStartOffset -> list resize recalculates
++    // immediately so a top spacer appears and deeperKey (previously offscreen) mounts.
++    const groupHeading = screen.container.querySelector<HTMLButtonElement>(
++      'button[data-sidebar-row="group:active:g-tall"]',
++    )!;
++    await act(() => groupHeading.click());
++    await expect
++      .element(page.elementLocator(groupHeading))
++      .toHaveAttribute("aria-expanded", "false");
++    await expect
++      .poll(() => screen.container.querySelector('[data-k3-inbox-spacer="top"]') !== null)
++      .toBe(true);
++    expect(screen.container.querySelector(`[data-sidebar-row="${deeperKey}"]`)).not.toBeNull();
++
++    // Re-expanding the tall group while scrolled at the same offset recalculates back so ungrouped-0 reappears with no blank gap.
++    await act(() => groupHeading.click());
++    await expect
++      .element(page.elementLocator(groupHeading))
++      .toHaveAttribute("aria-expanded", "true");
++    await expect
++      .poll(() => screen.container.querySelector(`[data-sidebar-row="${firstKey}"]`) !== null)
++      .toBe(true);
++    expect(screen.container.querySelector('[data-k3-inbox-spacer="top"]')).toBeNull();
++  });
++});
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index e2a96735..4f4ca78a 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -279,6 +279,14 @@ import { onNavigationBlocked } from "../lib/navigationBlockers";
+ import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
+ import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
+ import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
++import {
++  K3SidebarInboxEmptyRow,
++  K3SidebarInboxHeader,
++  K3SidebarInboxRow,
++  K3SidebarInboxSpacer,
++  useK3InboxWindow,
++  useK3SidebarInbox,
++} from "../k3/sidebarInbox";
+ import {
+   composerDraftHasUserContent,
+   DraftId,
+@@ -378,6 +386,33 @@ const MemoSortableThreadRow = memo(SortableThreadRow);
+ // Rows call the strategy only while dragging, so between drags one fixed strategy keeps them still.
+ const IDLE_SORTING_STRATEGY = () => null;
+ 
++function wrapSidebarSortingStrategyWithInboxHeader(
++  baseStrategy: ReturnType<typeof createSidebarSortingStrategy>,
++  pinnedDividerIndex: number,
++  inboxHeaderHeight: number,
++): ReturnType<typeof createSidebarSortingStrategy> {
++  if (pinnedDividerIndex < 0 || inboxHeaderHeight <= 0) return baseStrategy;
++  let cachedSource: Parameters<typeof baseStrategy>[0]["rects"] | undefined;
++  let cachedAdjusted: Parameters<typeof baseStrategy>[0]["rects"] = [];
++  return (args) => {
++    if (args.rects !== cachedSource) {
++      cachedSource = args.rects;
++      const dividerRect = args.rects[pinnedDividerIndex];
++      if (dividerRect) {
++        cachedAdjusted = args.rects.slice();
++        cachedAdjusted[pinnedDividerIndex] = {
++          ...dividerRect,
++          height: dividerRect.height + inboxHeaderHeight,
++          bottom: dividerRect.bottom + inboxHeaderHeight,
++        };
++      } else {
++        cachedAdjusted = args.rects;
++      }
++    }
++    return baseStrategy({ ...args, rects: cachedAdjusted });
++  };
++}
++
+ // A new strategy changes SortableContext's value, which re-renders every row. React Compiler can't
+ // memoize one built in the sidebar body from the derived drag order, but it memoizes one built here.
+ function SidebarSortableContext({
+@@ -390,22 +425,32 @@ function SidebarSortableContext({
+   settledVisibleCount,
+   routeThreadKey,
+   snoozedThreadCount,
++  inboxHeaderHeight = 0,
+ }: Required<
+   Omit<Parameters<typeof createSidebarSortingStrategy>[0], "cardHeight" | "slimHeight">
+ > & {
+   dragging: boolean;
++  inboxHeaderHeight?: number;
+   children: ReactNode;
+ }) {
++  const pinnedDividerIndex =
++    dragging && inboxHeaderHeight > 0
++      ? items.findIndex((item) => item.kind === "marker" && item.marker === "pinned-divider")
++      : -1;
+   const strategy = dragging
+-    ? createSidebarSortingStrategy({
+-        items,
+-        enabled,
+-        settledOrder,
+-        settledExpanded,
+-        settledVisibleCount,
+-        routeThreadKey,
+-        snoozedThreadCount,
+-      })
++    ? wrapSidebarSortingStrategyWithInboxHeader(
++        createSidebarSortingStrategy({
++          items,
++          enabled,
++          settledOrder,
++          settledExpanded,
++          settledVisibleCount,
++          routeThreadKey,
++          snoozedThreadCount,
++        }),
++        pinnedDividerIndex,
++        inboxHeaderHeight,
++      )
+     : IDLE_SORTING_STRATEGY;
+   return (
+     <SortableContext items={items.map(sidebarListItemId)} strategy={strategy}>
+@@ -614,8 +659,22 @@ function useSidebarThreads(input: {
+     clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
+   });
+ 
+-  const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
+-    partition;
++  const {
++    pinnedThreads,
++    activeThreads: partitionedActiveThreads,
++    workingThreads,
++    snoozedThreads,
++    settledThreads,
++  } = partition;
++  const k3Inbox = useK3SidebarInbox({
++    active: folderGroups === null,
++    activeThreads: partitionedActiveThreads,
++    allThreads: threads,
++    routeRowThreadKey,
++    snoozeNow: partition.snoozeNow,
++  });
++  const activeThreads = k3Inbox.model ? k3Inbox.model.orderedThreads : partitionedActiveThreads;
++  const visibleActiveThreads = k3Inbox.visibleActiveThreads;
+   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
+   const olderSettledShelf = useOlderSettledShelf({
+     scopes: resolveOlderSettledScopes({
+@@ -679,7 +738,7 @@ function useSidebarThreads(input: {
+   const orderedThreads = [
+     ...pinnedThreads,
+     ...(projectFolders === null
+-      ? activeThreads
++      ? visibleActiveThreads
+       : projectFolders.flatMap((folder) => folder.threads)),
+     ...visibleWorkingThreads,
+     ...visibleSnoozedThreads,
+@@ -697,6 +756,9 @@ function useSidebarThreads(input: {
+   }
+   return {
+     ...partition,
++    activeThreads,
++    visibleActiveThreads,
++    k3Inbox,
+     workingShelfEnabled,
+     threads,
+     searchableThreads:
+@@ -740,7 +802,12 @@ function useSidebarThreads(input: {
+     visibleSnoozedThreads,
+     visibleWorkingThreads,
+     orderedThreadKeys: orderedThreads.map(threadShellKey),
+-    threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread] as const)),
++    visibleThreadKeys: new Set(orderedThreads.map(threadShellKey)),
++    threadByKey: new Map(
++      [...orderedThreads, ...activeThreads].map(
++        (thread) => [threadShellKey(thread), thread] as const,
++      ),
++    ),
+     settledThreadKeys: new Set(settledThreads.map(threadShellKey)),
+     snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
+     sectionByThreadKey,
+@@ -1471,6 +1538,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     pinnedThreads,
+     draggableThreadKeys,
+     activeThreads,
++    visibleActiveThreads,
++    k3Inbox,
+     workingThreads,
+     snoozedThreads,
+     settledThreads,
+@@ -1498,6 +1567,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     visibleSnoozedThreads,
+     visibleWorkingThreads,
+     orderedThreadKeys: allOrderedThreadKeys,
++    visibleThreadKeys,
+     threadByKey,
+     settledThreadKeys,
+     snoozedThreadKeys,
+@@ -1524,12 +1594,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+   });
+ 
++  const [inboxHeaderEl, setInboxHeaderEl] = useState<HTMLElement | null>(null);
++  const toggleK3InboxExpanded = () => {
++    if (k3Inbox.expanded && activeKeys.length > 0) {
++      useThreadSelectionStore.getState().removeFromSelection(activeKeys);
++    }
++    k3Inbox.toggleExpanded();
++  };
++
+   const setThreadGroups = useSetThreadGroups();
+   const { outlines, groupOutlines, groupOutlinesByGroup, toggleGroup, orderedThreadKeys } =
+     useSidebarOutlines({
+       sections: [
+         ["pinned", pinnedThreads],
+-        ["active", projectFolders === null ? activeThreads : []],
++        ["active", projectFolders === null ? visibleActiveThreads : []],
+         ["working", workingShelfExpanded ? visibleWorkingThreads : []],
+         ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
+         ["settled", settledShelfExpanded ? renderedSettledThreads : []],
+@@ -1539,6 +1617,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       settledThreads,
+       loadedThreads: threads,
+     });
++  const inboxModelForWindow = k3Inbox.enabled && projectFolders === null ? k3Inbox.model : null;
++  let ungroupedInboxCount = 0;
++  if (inboxModelForWindow !== null) {
++    for (const entry of inboxModelForWindow.items) {
++      if (!outlines.has(entry.threadKey)) ungroupedInboxCount += 1;
++    }
++  }
++  const inboxWindow = useK3InboxWindow({
++    enabled: inboxModelForWindow !== null,
++    expanded: k3Inbox.expanded,
++    ungroupedCount: ungroupedInboxCount,
++    anchorElement: inboxHeaderEl,
++  });
+   const pinnedByGroup = pinnedThreadsByGroup(threads);
+   const groupPinTargets = (outline: Parameters<typeof SidebarThreadGroup>[0]["outline"]) =>
+     threadGroupPinTargets(
+@@ -1671,8 +1762,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   const orderedThreadKeysRef = useRef(orderedThreadKeys);
+   // Read changing maps/sets through refs so streamed events preserve row callbacks.
+   const threadByKeyRef = useRef(threadByKey);
++  const visibleThreadKeysRef = useRef(visibleThreadKeys);
++  const visiblePinnedCount = orderedThreadKeys.reduce(
++    (count, key) => (sectionByThreadKey.get(key) === "pinned" ? count + 1 : count),
++    0,
++  );
++  const pinnedCountRef = useRef(visiblePinnedCount);
+   const settledThreadKeysRef = useRef(settledThreadKeys);
+   const snoozedThreadKeysRef = useRef(snoozedThreadKeys);
++  const sectionByThreadKeyRef = useRef(sectionByThreadKey);
+ 
+   const { draftIds, routeDraftComposer } = useSidebarDrafts(
+     scopedProjectKeys,
+@@ -1919,22 +2017,29 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     const settledKeys = settledThreadKeysRef.current;
+     const snoozedKeys = snoozedThreadKeysRef.current;
+     const anchorKey = routeThreadKey === threadKey ? routeRowThreadKey : null;
+-    const currentIndex = orderedKeys.indexOf(anchorKey ?? threadKey);
+-    const nextCardRefs =
+-      currentIndex === -1
+-        ? []
+-        : [
++    const resolvedAnchorKey = anchorKey ?? threadKey;
++    const currentIndex = orderedKeys.indexOf(resolvedAnchorKey);
++    const candidateKeys =
++      currentIndex !== -1
++        ? [
+             ...orderedKeys.slice(currentIndex + 1),
+             ...(wrap ? orderedKeys.slice(0, currentIndex) : []),
+-          ].flatMap((key) => {
+-            const thread = threadByKeyRef.current.get(key);
+-            return thread &&
+-              !settledKeys.has(key) &&
+-              !snoozedKeys.has(key) &&
+-              !coParkingKeys?.has(key)
+-              ? [scopeThreadRef(thread.environmentId, thread.id)]
+-              : [];
+-          });
++          ]
++        : sectionByThreadKeyRef.current.get(resolvedAnchorKey) === "active"
++          ? (() => {
++              const boundary = Math.min(pinnedCountRef.current, orderedKeys.length);
++              return [
++                ...orderedKeys.slice(boundary),
++                ...(wrap ? orderedKeys.slice(0, boundary) : []),
++              ];
++            })()
++          : [];
++    const nextCardRefs = candidateKeys.flatMap((key) => {
++      const thread = threadByKeyRef.current.get(key);
++      return thread && !settledKeys.has(key) && !snoozedKeys.has(key) && !coParkingKeys?.has(key)
++        ? [scopeThreadRef(thread.environmentId, thread.id)]
++        : [];
++    });
+     return () => {
+       // Another client can delete, settle or snooze a candidate while the park is pending.
+       const now = new Date().toISOString();
+@@ -2246,12 +2351,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     commitReleasePosition: true,
+   };
+   const dndSensors = useSensors(useSensor(SidebarPointerSensor, pointerSensorOptions));
+-  const sectionByThreadKeyRef = useRef(sectionByThreadKey);
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes committed list data to refs read by stable drag and sweep callbacks
+   useLayoutEffect(() => {
+     projectGroupsRef.current = projectGroups;
+     orderedThreadKeysRef.current = orderedThreadKeys;
+     threadByKeyRef.current = threadByKey;
++    visibleThreadKeysRef.current = visibleThreadKeys;
++    pinnedCountRef.current = visiblePinnedCount;
+     settledThreadKeysRef.current = settledThreadKeys;
+     snoozedThreadKeysRef.current = snoozedThreadKeys;
+     sectionByThreadKeyRef.current = sectionByThreadKey;
+@@ -2556,7 +2662,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     const pinnedRows = rowsOf(pinnedThreads, "pinned");
+     items.push(...pinnedRows);
+     items.push({ kind: "marker", marker: "pinned-divider" });
+-    const activeRows = rowsOf(activeThreads, "active");
++    const activeRows = rowsOf(visibleActiveThreads, "active");
+     items.push({ kind: "marker", marker: "active-placeholder" });
+     items.push(...activeRows);
+     if (workingThreads.length > 0) {
+@@ -2621,6 +2727,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   // Cache on both fields so layout-key changes trigger the effect even when animate is unchanged.
+   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
+   const shelfLayoutKey = [
++    k3Inbox.expanded,
+     workingShelfExpanded,
+     snoozedShelfExpanded,
+     settledShelfExpanded,
+@@ -2759,6 +2866,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       )
+         return null;
+     }
++    if (k3Inbox.enabled && projectFolders === null) {
++      if (
++        source === "active" &&
++        target.section === "active" &&
++        plan.kind === "move-active" &&
++        !plan.unpin &&
++        !plan.unsettle &&
++        !plan.unsnooze &&
++        group === undefined
++      ) {
++        return null;
++      }
++      if (plan.kind === "move-active" && target.section === "active" && target.group === null) {
++        return {
++          target,
++          thread,
++          source,
++          group,
++          plan: { ...plan, assignments: [] },
++        };
++      }
++    }
+     return { target, thread, source, group, plan };
+   };
+   const dndCollisionDetection =
+@@ -3033,7 +3162,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       if (!api) return;
+       const selectedThreadKeys = [...useThreadSelectionStore.getState().selectedThreadKeys];
+       const threadKeys = selectedThreadKeys.filter((threadKey) =>
+-        threadByKeyRef.current.has(threadKey),
++        visibleThreadKeysRef.current.has(threadKey),
+       );
+       if (threadKeys.length === 0) return;
+       const count = threadKeys.length;
+@@ -3254,7 +3383,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       }
+       if (clicked.value === "mark-unread") {
+         for (const thread of markUnreadThreads) {
+-          markThreadUnread(scopeThreadRef(thread.environmentId, thread.id));
++          const ref = scopeThreadRef(thread.environmentId, thread.id);
++          k3Inbox.notifyMarkThreadUnread(scopedThreadKey(ref));
++          markThreadUnread(ref);
+         }
+         clearSelection();
+         return;
+@@ -3560,6 +3691,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+             return;
+           }
+           case "mark-unread":
++            k3Inbox.notifyMarkThreadUnread(scopedThreadKey(threadRef));
+             markThreadUnread(threadRef);
+             return;
+           case "copy-path":
+@@ -3688,13 +3820,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       if (traversalDirection === null && jumpIndex === null) return;
+       if (blockConfirmationShortcut(event)) return;
+       if (traversalDirection !== null) {
+-        navigateToRowKey(
+-          resolveAdjacentThreadId({
++        let targetKey: string | null;
++        if (
++          routeRowKey !== null &&
++          !orderedRowKeys.includes(routeRowKey) &&
++          sectionByThreadKey.get(routeRowKey) === "active"
++        ) {
++          const boundary = Math.min(
++            draftIdByRowKey.size + visiblePinnedCount,
++            orderedRowKeys.length,
++          );
++          targetKey =
++            traversalDirection === "next"
++              ? (orderedRowKeys[boundary] ?? orderedRowKeys[0] ?? null)
++              : (orderedRowKeys[boundary - 1] ?? orderedRowKeys.at(-1) ?? null);
++        } else {
++          targetKey = resolveAdjacentThreadId({
+             threadIds: orderedRowKeys,
+             currentThreadId: routeRowKey,
+             direction: traversalDirection,
+-          }),
+-        );
++          });
++        }
++        navigateToRowKey(targetKey);
+         return;
+       }
+       if (jumpIndex === null) return;
+@@ -3715,8 +3862,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     navigateToThread,
+     orderedRowKeys,
+     routeRowKey,
++    sectionByThreadKey,
+     shortcutPanelRef,
+     threadByKey,
++    visiblePinnedCount,
+   ]);
+ 
+   const showJumpHints = useThreadJumpHintsVisible(keybindings, shortcutPanelRef);
+@@ -4021,9 +4170,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                 settledVisibleCount={settledVisibleCount}
+                 routeThreadKey={routeRowThreadKey}
+                 snoozedThreadCount={snoozedThreads.length}
++                inboxHeaderHeight={
++                  k3Inbox.enabled && projectFolders === null
++                    ? inboxHeaderEl && inboxHeaderEl.offsetHeight > 0
++                      ? inboxHeaderEl.offsetHeight + 1
++                      : 44
++                    : 0
++                }
+               >
+                 <ul
+                   ref={attachTreeRef}
++                  data-k3-sidebar-inbox-list={
++                    k3Inbox.enabled && projectFolders === null ? "true" : undefined
++                  }
+                   // Presentation flattens VoiceOver's list interaction boundary while preserving descendant
+                   // controls.
+                   role="presentation"
+@@ -4046,6 +4205,59 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                   }
+                 >
+                   {(() => {
++                    const inboxModel =
++                      k3Inbox.enabled && projectFolders === null ? k3Inbox.model : null;
++                    const activeGroupIds: string[] = [];
++                    const seenActiveGroupIds = new Set<string>();
++                    let lastInboxRowKey: string | null = null;
++                    let bandEndRowKey: string | null = null;
++                    const ungroupedInboxIndexByKey = new Map<string, number>();
++                    if (inboxModel !== null) {
++                      let lastAttentionKey: string | null = null;
++                      let hasFollowingNonBand = false;
++                      for (const entry of inboxModel.items) {
++                        const entryOutline = outlines.get(entry.threadKey);
++                        if (entryOutline !== undefined) {
++                          if (!seenActiveGroupIds.has(entryOutline.id)) {
++                            seenActiveGroupIds.add(entryOutline.id);
++                            activeGroupIds.push(entryOutline.id);
++                          }
++                          continue;
++                        }
++                        ungroupedInboxIndexByKey.set(
++                          entry.threadKey,
++                          ungroupedInboxIndexByKey.size,
++                        );
++                        lastInboxRowKey = entry.threadKey;
++                        if (entry.isAttentionBand) {
++                          lastAttentionKey = entry.threadKey;
++                          hasFollowingNonBand = false;
++                        } else if (lastAttentionKey !== null) {
++                          hasFollowingNonBand = true;
++                        }
++                      }
++                      if (lastAttentionKey !== null && hasFollowingNonBand) {
++                        bandEndRowKey = lastAttentionKey;
++                      }
++                    }
++                    const activeGroupIdsKey = activeGroupIds.join(",");
++                    let hasTrailingBottomSpacer = false;
++                    if (inboxWindow.windowed && ungroupedInboxIndexByKey.size > 0) {
++                      let lastRenderedUngroupedIdx = inboxWindow.endIndex - 1;
++                      for (const key of [
++                        routeRowThreadKey,
++                        dragState?.activeKey,
++                        renamingThreadKey,
++                      ]) {
++                        if (!key) continue;
++                        const idx = ungroupedInboxIndexByKey.get(key);
++                        if (idx !== undefined && idx > lastRenderedUngroupedIdx) {
++                          lastRenderedUngroupedIdx = idx;
++                        }
++                      }
++                      hasTrailingBottomSpacer =
++                        lastRenderedUngroupedIdx < ungroupedInboxIndexByKey.size - 1;
++                    }
+                     const draggedOutline =
+                       dragState === null || isContextDrag
+                         ? undefined
+@@ -4062,6 +4274,74 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                       const isCard =
+                         section === "active" || section === "pinned" || section === "working";
+                       const outline = outlines.get(threadKey);
++                      if (section === "active" && inboxModel !== null && !outline && !folderRow) {
++                        const inboxItem = inboxModel.itemByKey.get(threadKey);
++                        if (inboxItem !== undefined) {
++                          return (
++                            <K3SidebarInboxRow
++                              key={threadKey}
++                              thread={thread}
++                              threadKey={threadKey}
++                              category={inboxItem.category}
++                              statusKind={inboxItem.statusKind}
++                              isAttentionBand={inboxItem.isAttentionBand}
++                              viewedAtMs={inboxItem.viewedAtMs}
++                              canSnoozeRow={inboxItem.canSnoozeRow}
++                              isLastInInbox={
++                                threadKey === lastInboxRowKey && !hasTrailingBottomSpacer
++                              }
++                              isBandEnd={threadKey === bandEndRowKey}
++                              sortableId={threadKey}
++                              contextDrag={isContextDrag}
++                              sortableDisabled={
++                                renamingThreadKey === threadKey ||
++                                !draggableThreadKeys.has(threadKey) ||
++                                optimisticDrop !== null
++                              }
++                              settlementSupported={serverConfigs.has(thread.environmentId)}
++                              snoozeSupported={serverConfigs.has(thread.environmentId)}
++                              dropVerb={
++                                dragState?.activeKey === threadKey
++                                  ? resolveSidebarDropVerb(
++                                      dragState.activeSection,
++                                      dragTargetSection,
++                                    )
++                                  : null
++                              }
++                              sweepAction={
++                                actionSweep?.keys.has(threadKey) ? actionSweep.action : null
++                              }
++                              isActive={routeRowThreadKey === threadKey}
++                              isRouteThread={routeThreadKey === threadKey}
++                              revealRef={
++                                routeRowThreadKey === threadKey ? revealActiveRow : undefined
++                              }
++                              jumpLabel={
++                                showJumpHints ? (jumpLabelByKey.get(threadKey) ?? null) : null
++                              }
++                              projectDisplayName={
++                                projectDisplayNameByKey.get(
++                                  `${thread.environmentId}:${thread.projectId}`,
++                                ) ?? null
++                              }
++                              timestampFormat={timestampFormat}
++                              isRenaming={renamingThreadKey === threadKey}
++                              renamingTitle={renamingThreadKey === threadKey ? renamingTitle : ""}
++                              onThreadClick={handleThreadClickStable}
++                              onThreadActivate={navigateToThread}
++                              onStartRename={startThreadRename}
++                              onRenameTitleChange={setRenamingTitle}
++                              onCommitRename={commitThreadRename}
++                              onCancelRename={cancelThreadRename}
++                              onContextMenu={handleThreadContextMenu}
++                              onSettle={attemptSettleStable}
++                              onActionSweepStart={startActionSweep}
++                              onSnooze={attemptSnooze}
++                              onFileDropThreads={handleFileDrop}
++                            />
++                          );
++                        }
++                      }
+                       const rowVariant = outline
+                         ? "outline"
+                         : folderRow
+@@ -4197,6 +4477,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                         onFileDropDraft={handleFileDrop}
+                       />,
+                     ];
++                    let prevRenderedUngroupedIdx = -1;
+                     for (const item of sidebarListItems) {
+                       if (item.kind === "group") {
+                         const outline = groupOutlines.get(item.key);
+@@ -4285,8 +4566,54 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                       if (item.kind === "thread") {
+                         // Folders draw active rows in their own place below.
+                         if (projectFolders !== null && item.section === "active") continue;
+-                        if (!item.hidden)
++                        if (!item.hidden) {
++                          if (inboxWindow.windowed && item.section === "active") {
++                            const ungroupedIdx = ungroupedInboxIndexByKey.get(item.key);
++                            if (ungroupedIdx !== undefined) {
++                              const inWindow =
++                                ungroupedIdx >= inboxWindow.startIndex &&
++                                ungroupedIdx < inboxWindow.endIndex;
++                              const forceMount =
++                                item.key === routeRowThreadKey ||
++                                item.key === dragState?.activeKey ||
++                                item.key === renamingThreadKey;
++                              const isLastUngrouped =
++                                ungroupedIdx === ungroupedInboxIndexByKey.size - 1;
++                              if (inWindow || forceMount) {
++                                const skippedCount = ungroupedIdx - prevRenderedUngroupedIdx - 1;
++                                if (skippedCount > 0) {
++                                  items.push(
++                                    <K3SidebarInboxSpacer
++                                      key={`k3-inbox-gap-${prevRenderedUngroupedIdx + 1}`}
++                                      position={
++                                        ungroupedIdx <= inboxWindow.startIndex ? "top" : "bottom"
++                                      }
++                                      heightPx={skippedCount * 40}
++                                    />,
++                                  );
++                                }
++                                items.push(
++                                  renderThreadRow(threadByKey.get(item.key)!, item.section),
++                                );
++                                prevRenderedUngroupedIdx = ungroupedIdx;
++                              } else if (
++                                isLastUngrouped &&
++                                prevRenderedUngroupedIdx < ungroupedIdx
++                              ) {
++                                items.push(
++                                  <K3SidebarInboxSpacer
++                                    key="k3-inbox-gap-tail"
++                                    position="bottom"
++                                    heightPx={(ungroupedIdx - prevRenderedUngroupedIdx) * 40}
++                                    isLast
++                                  />,
++                                );
++                              }
++                              continue;
++                            }
++                          }
+                           items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
++                        }
+                         continue;
+                       }
+                       if (projectFolders !== null && item.marker === "active-placeholder") {
+@@ -4369,6 +4696,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                           );
+                           break;
+                         case "active-placeholder":
++                          if (inboxModel !== null) {
++                            const showEmptyRow =
++                              k3Inbox.expanded && inboxModel.counts.total === 0 && from === null;
++                            items.push(
++                              <K3SidebarInboxHeader
++                                key="k3-sidebar-inbox-header"
++                                counts={inboxModel.counts}
++                                expanded={k3Inbox.expanded}
++                                hasBodyRows={
++                                  k3Inbox.expanded && (inboxModel.counts.total > 0 || showEmptyRow)
++                                }
++                                activeGroupIdsKey={activeGroupIdsKey}
++                                headerRef={setInboxHeaderEl}
++                                onToggle={toggleK3InboxExpanded}
++                              />,
++                            );
++                          }
+                           items.push(
+                             <SidebarSectionPlaceholder
+                               key="active-placeholder"
+@@ -4376,15 +4720,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                               label={gt({ context: "sidebar section" })`Active`}
+                               showHint={
+                                 from !== null &&
+-                                (activeThreads.length === 0 ||
++                                (visibleActiveThreads.length === 0 ||
+                                   (from === "active" &&
+-                                    activeThreads.length === 1 &&
++                                    visibleActiveThreads.length === 1 &&
+                                     dragTargetSection !== null &&
+                                     dragTargetSection !== "active"))
+                               }
+                               isDropTarget={dragTargetSection === "active"}
+                             />,
+                           );
++                          if (
++                            inboxModel !== null &&
++                            k3Inbox.expanded &&
++                            inboxModel.counts.total === 0 &&
++                            from === null
++                          ) {
++                            items.push(<K3SidebarInboxEmptyRow key="k3-sidebar-inbox-empty" />);
++                          }
+                           break;
+                         case "working-header":
+                           items.push(
+diff --git a/apps/web/src/k3/sidebarInbox/K3SidebarInboxHeader.tsx b/apps/web/src/k3/sidebarInbox/K3SidebarInboxHeader.tsx
+new file mode 100644
+index 00000000..6307cea9
+--- /dev/null
++++ b/apps/web/src/k3/sidebarInbox/K3SidebarInboxHeader.tsx
+@@ -0,0 +1,152 @@
++import { ChevronDownIcon } from "lucide-react";
++import { useLayoutEffect, useRef } from "react";
++
++import { cn } from "~/lib/utils";
++import type { K3InboxCounts } from "./model";
++
++export interface K3SidebarInboxHeaderProps {
++  readonly counts: K3InboxCounts;
++  readonly expanded: boolean;
++  readonly hasBodyRows?: boolean;
++  readonly activeGroupIdsKey?: string;
++  readonly headerRef?: (node: HTMLElement | null) => void;
++  readonly onToggle: () => void;
++}
++
++export const K3_SIDEBAR_INBOX_HEADER_ROW_ID = "k3:inbox-header";
++
++export function K3SidebarInboxHeader(props: K3SidebarInboxHeaderProps) {
++  const { counts, expanded, hasBodyRows = true, activeGroupIdsKey = "", onToggle } = props;
++  const showEmptyFooter = expanded && counts.total === 0;
++  const closedVisual = !expanded || !hasBodyRows;
++  const liRef = useRef<HTMLLIElement | null>(null);
++
++  // Link Active thread-group headings as direct children of the inbox header in the DOM tree
++  // so sidebarTree's ArrowRight enters the first group instead of skipping over groups, and
++  // ArrowLeft from a collapsed Active group returns to the inbox header.
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- links DOM data-sidebar-parent for upstream sidebarTree keyboard navigation without patching SidebarThreadGroup
++  useLayoutEffect(() => {
++    const list = liRef.current?.parentElement;
++    if (!list) return;
++    const activeGroupButtons = Array.from(
++      list.querySelectorAll<HTMLElement>('button[data-sidebar-row^="group:active:"]'),
++    );
++    if (expanded && activeGroupIdsKey.length > 0) {
++      for (const button of activeGroupButtons) {
++        button.dataset.sidebarParent = K3_SIDEBAR_INBOX_HEADER_ROW_ID;
++      }
++    }
++    return () => {
++      for (const button of activeGroupButtons) {
++        if (button.dataset.sidebarParent === K3_SIDEBAR_INBOX_HEADER_ROW_ID) {
++          delete button.dataset.sidebarParent;
++        }
++      }
++    };
++  }, [expanded, activeGroupIdsKey]);
++
++  return (
++    <li
++      ref={(node) => {
++        liRef.current = node;
++        props.headerRef?.(node);
++      }}
++      data-thread-selection-safe
++      data-testid="k3-sidebar-inbox-header"
++      data-k3-inbox-box="header"
++      data-k3-inbox-closed={closedVisual ? "true" : "false"}
++      data-k3-inbox-empty={showEmptyFooter ? "true" : "false"}
++      className="list-none"
++    >
++      <button
++        type="button"
++        data-sidebar-row={K3_SIDEBAR_INBOX_HEADER_ROW_ID}
++        data-testid="k3-sidebar-inbox-toggle"
++        data-k3-inbox-part="header-button"
++        aria-expanded={expanded}
++        onClick={onToggle}
++      >
++        <span className="flex min-w-0 shrink-0 items-center gap-1.5">
++          <ChevronDownIcon
++            aria-hidden
++            className={cn(
++              "size-3.5 shrink-0 transition-transform duration-150",
++              !expanded && "-rotate-90",
++            )}
++          />
++          <span
++            data-k3-inbox-part="header-title"
++            className="truncate text-sm font-semibold tracking-tight"
++          >
++            {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese sidebar inbox heading */}
++            受信箱
++          </span>
++          <span
++            data-testid="k3-sidebar-inbox-total-count"
++            data-k3-inbox-part="header-total"
++            className="text-xs font-semibold tabular-nums"
++          >
++            {counts.total}
++          </span>
++        </span>
++        {counts.decision > 0 || counts.unreadReport > 0 ? (
++          <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-0.5 text-2xs font-medium tabular-nums">
++            {counts.decision > 0 ? (
++              <span
++                data-testid="k3-sidebar-inbox-decision-count"
++                data-k3-inbox-part="header-decision"
++                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap"
++              >
++                {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese sidebar inbox count label */}
++                <span>判断待ち</span>
++                <span>{counts.decision}</span>
++              </span>
++            ) : null}
++            {counts.unreadReport > 0 ? (
++              <span
++                data-testid="k3-sidebar-inbox-report-count"
++                data-k3-inbox-part="header-report"
++                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap"
++              >
++                {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese sidebar inbox count label */}
++                <span>報告</span>
++                <span>{counts.unreadReport}</span>
++              </span>
++            ) : null}
++          </span>
++        ) : null}
++      </button>
++    </li>
++  );
++}
++
++export function K3SidebarInboxEmptyRow() {
++  return (
++    <li
++      data-thread-selection-safe
++      data-testid="k3-sidebar-inbox-empty"
++      data-k3-inbox-box="empty"
++      className="list-none"
++    >
++      {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese sidebar inbox empty label */}
++      <span>受信箱は空です</span>
++    </li>
++  );
++}
++
++export function K3SidebarInboxSpacer(props: {
++  readonly position: "top" | "bottom";
++  readonly heightPx: number;
++  readonly isLast?: boolean;
++}) {
++  if (props.heightPx <= 0) return null;
++  return (
++    <li
++      aria-hidden
++      data-k3-inbox-spacer={props.position}
++      data-k3-inbox-last={props.isLast ? "true" : "false"}
++      style={{ height: `${props.heightPx}px` }}
++      className="pointer-events-none list-none"
++    />
++  );
++}
+diff --git a/apps/web/src/k3/sidebarInbox/K3SidebarInboxRow.tsx b/apps/web/src/k3/sidebarInbox/K3SidebarInboxRow.tsx
+new file mode 100644
+index 00000000..9a5ca785
+--- /dev/null
++++ b/apps/web/src/k3/sidebarInbox/K3SidebarInboxRow.tsx
+@@ -0,0 +1,648 @@
++import { useSortable } from "@dnd-kit/sortable";
++import { CSS } from "@dnd-kit/utilities";
++import { scopeThreadRef } from "@t3tools/client-runtime/environment";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
++import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import type { ContextMenuSource } from "@t3tools/contracts/ipc";
++import type { TimestampFormat } from "@t3tools/contracts/settings";
++import {
++  AlarmClockOffIcon,
++  CheckIcon,
++  ClockIcon,
++  PinIcon,
++  PinOffIcon,
++  SquarePenIcon,
++  Undo2Icon,
++} from "lucide-react";
++import {
++  memo,
++  useRef,
++  useState,
++  type KeyboardEvent as ReactKeyboardEvent,
++  type MouseEvent as ReactMouseEvent,
++  type PointerEvent as ReactPointerEvent,
++  type ReactNode,
++} from "react";
++import { T, useGT, useMessages } from "gt-react";
++
++import { useThreadHasUnsentDraft } from "../../composerDraftStore";
++import { contextMenuSourceOf } from "../../contextMenuSource";
++import { useNowMinute } from "../../hooks/useNowMinute";
++import { cn } from "~/lib/utils";
++import {
++  readEnvironmentScope,
++  useEnvironmentScope,
++  useEnvironmentScopeDenied,
++} from "../../state/session";
++import { textDirection } from "~/textDirection";
++import { useThreadSelectionStore } from "../../threadSelectionStore";
++import { makeWorkspaceFileDropHandlers } from "../../components/chat/workspaceFileDrop";
++import {
++  animateSidebarLayoutChanges,
++  resolveSidebarRowAccessibility,
++  setFileDragActive,
++  type SidebarDropVerb,
++} from "../../components/Sidebar.logic";
++import {
++  pickSnoozePreset,
++  resolveSnoozePresets,
++  type SnoozePreset,
++} from "../../components/Sidebar.snooze";
++import { requestCustomSnooze } from "../../components/customSnoozeDialogStore";
++import {
++  JUMP_HINT_SLOT_CLASS_NAME,
++  JumpHintBadge,
++  SIDEBAR_SORTABLE_DRAG_DISABLED,
++  SIDEBAR_SORTABLE_DRAG_ENABLED,
++  type SidebarSweepAction,
++} from "../../components/sidebar/SidebarThreadRow";
++import { useThreadIntentPrefetch } from "../../components/sidebar/useThreadIntentPrefetch";
++import {
++  Menu,
++  MenuItem,
++  MenuItemDetail,
++  MenuPopup,
++  MenuSeparator,
++  MenuTrigger,
++} from "../../components/ui/menu";
++import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
++import { K3_SIDEBAR_INBOX_HEADER_ROW_ID } from "./K3SidebarInboxHeader";
++import {
++  formatK3InboxViewedLabel,
++  resolveK3InboxStatusText,
++  type K3InboxCategory,
++  type K3InboxStatusKind,
++} from "./model";
++
++const DROP_VERB_LABELS: Record<SidebarDropVerb, ReactNode> = {
++  pin: (
++    <>
++      <PinIcon aria-hidden className="size-3" />
++      <T>Pin</T>
++    </>
++  ),
++  unpin: (
++    <>
++      <PinOffIcon aria-hidden className="size-3" />
++      <T>Unpin</T>
++    </>
++  ),
++  settle: (
++    <>
++      <CheckIcon aria-hidden className="size-3" />
++      <T>Settle</T>
++    </>
++  ),
++  unsettle: (
++    <>
++      <Undo2Icon aria-hidden className="size-3" />
++      <T>Un-settle</T>
++    </>
++  ),
++  wake: (
++    <>
++      <AlarmClockOffIcon aria-hidden className="size-3" />
++      <T>Wake</T>
++    </>
++  ),
++};
++
++// Subscribes to minute ticks only inside rows displaying relative viewed timestamps.
++function K3InboxViewedTimeText(props: { readonly viewedAtMs: number | null }) {
++  const nowMinute = useNowMinute();
++  return <>{formatK3InboxViewedLabel(props.viewedAtMs, Date.parse(`${nowMinute}:00.000Z`))}</>;
++}
++
++function K3InboxRenameInput(props: {
++  readonly title: string;
++  readonly onTitleChange: (title: string) => void;
++  readonly onCommit: () => void;
++  readonly onCancel: () => void;
++}) {
++  const settledRef = useRef(false);
++  const gt = useGT();
++  const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
++    event.stopPropagation();
++    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
++    if (event.key === "Enter") {
++      event.preventDefault();
++      settledRef.current = true;
++      props.onCommit();
++    } else if (event.key === "Escape") {
++      event.preventDefault();
++      settledRef.current = true;
++      props.onCancel();
++    }
++  };
++  return (
++    <input
++      autoFocus
++      value={props.title}
++      dir="auto"
++      aria-label={gt`Thread title`}
++      onChange={(event) => props.onTitleChange(event.target.value)}
++      onFocus={(event) => event.currentTarget.select()}
++      onKeyDown={handleKeyDown}
++      onBlur={() => {
++        if (!settledRef.current) props.onCommit();
++      }}
++      onClick={(event) => event.stopPropagation()}
++      onDoubleClick={(event) => event.stopPropagation()}
++      className="min-w-0 flex-1 rounded-sm bg-card px-1.5 text-sm font-medium text-card-foreground outline-none ring-1 ring-inset ring-input focus:ring-foreground"
++    />
++  );
++}
++
++function K3InboxSnoozeButton(props: {
++  readonly open: boolean;
++  readonly onOpenChange: (open: boolean) => void;
++  readonly onSnooze: (preset: Pick<SnoozePreset, "snoozedUntil">) => void;
++  readonly timestampFormat: TimestampFormat;
++  readonly environmentId: EnvironmentThreadShell["environmentId"];
++}) {
++  const gt = useGT();
++  const messages = useMessages();
++  const presets = props.open
++    ? // oxlint-disable-next-line react/purity -- Presets resolve only while the menu is open.
++      resolveSnoozePresets(new Date(), props.timestampFormat, props.environmentId, messages)
++    : [];
++  return (
++    <Menu open={props.open} onOpenChange={props.onOpenChange}>
++      <SharedTooltipTrigger
++        render={
++          <MenuTrigger
++            render={
++              <button
++                type="button"
++                aria-label={gt`Snooze thread`}
++                onClick={(event) => event.stopPropagation()}
++                onDoubleClick={(event) => event.stopPropagation()}
++                className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground hover:text-foreground"
++              />
++            }
++          />
++        }
++        label={<T>Snooze thread</T>}
++      >
++        <ClockIcon className="size-3" />
++      </SharedTooltipTrigger>
++      <MenuPopup side="bottom" align="end">
++        {presets.map((preset) => (
++          <MenuItem
++            key={preset.id}
++            onClick={(event) => {
++              event.stopPropagation();
++              const picked = pickSnoozePreset(
++                presets,
++                preset.id,
++                props.timestampFormat,
++                props.environmentId,
++              );
++              if (picked) props.onSnooze(picked);
++            }}
++          >
++            {preset.label}
++            <MenuItemDetail>{preset.whenLabel}</MenuItemDetail>
++          </MenuItem>
++        ))}
++        {presets.length > 0 ? <MenuSeparator /> : null}
++        <MenuItem
++          onClick={async (event) => {
++            event.stopPropagation();
++            const choice = await requestCustomSnooze();
++            if (choice) props.onSnooze(choice);
++          }}
++        >
++          <T>Custom…</T>
++        </MenuItem>
++      </MenuPopup>
++    </Menu>
++  );
++}
++
++export interface K3SidebarInboxRowProps {
++  readonly thread: EnvironmentThreadShell;
++  readonly threadKey: string;
++  readonly category: K3InboxCategory;
++  readonly statusKind: K3InboxStatusKind;
++  readonly isAttentionBand: boolean;
++  readonly viewedAtMs: number | null;
++  readonly canSnoozeRow: boolean;
++  readonly isLastInInbox: boolean;
++  readonly isBandEnd: boolean;
++  readonly sortableId: string;
++  readonly sortableDisabled: boolean;
++  readonly contextDrag: boolean;
++  readonly settlementSupported: boolean;
++  readonly snoozeSupported: boolean;
++  readonly dropVerb: SidebarDropVerb | null;
++  readonly sweepAction: SidebarSweepAction | null;
++  readonly isActive: boolean;
++  readonly isRouteThread: boolean;
++  readonly revealRef?:
++    | ((row: HTMLElement, threadKey: string) => (() => void) | undefined)
++    | undefined;
++  readonly jumpLabel: string | null;
++  readonly projectDisplayName: string | null;
++  readonly timestampFormat: TimestampFormat;
++  readonly isRenaming: boolean;
++  readonly renamingTitle: string;
++  readonly onThreadClick: (event: ReactMouseEvent, threadRef: ScopedThreadRef) => void;
++  readonly onThreadActivate: (threadRef: ScopedThreadRef) => void;
++  readonly onStartRename: (threadRef: ScopedThreadRef, title: string) => void;
++  readonly onRenameTitleChange: (title: string) => void;
++  readonly onCommitRename: (threadRef: ScopedThreadRef, title: string) => void;
++  readonly onCancelRename: () => void;
++  readonly onContextMenu: (
++    threadRef: ScopedThreadRef,
++    position: { x: number; y: number },
++    source: ContextMenuSource,
++  ) => void;
++  readonly onSettle: (threadRef: ScopedThreadRef) => void;
++  readonly onActionSweepStart: (
++    threadRef: ScopedThreadRef,
++    action: SidebarSweepAction,
++    event: PointerEvent,
++  ) => void;
++  readonly onSnooze: (
++    threadRef: ScopedThreadRef,
++    preset: Pick<SnoozePreset, "snoozedUntil">,
++  ) => void;
++  readonly onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
++}
++
++function statusTone(statusKind: K3InboxStatusKind): "decision" | "report" | "muted" | undefined {
++  if (statusKind === "approval" || statusKind === "decision") return "decision";
++  if (statusKind === "unread_report") return "report";
++  if (statusKind === "viewed" || statusKind === "waiting") return "muted";
++  return undefined;
++}
++
++function statusClassName(statusKind: K3InboxStatusKind): string {
++  switch (statusKind) {
++    case "approval":
++    case "decision":
++      return "font-semibold";
++    case "unread_report":
++      return "font-medium";
++    case "failed":
++      return "font-medium text-error-foreground";
++    case "limited":
++    case "woke":
++      return "font-medium text-warning-foreground";
++    case "working":
++      return "font-medium text-info-foreground";
++    default:
++      return "font-normal";
++  }
++}
++
++type K3SortableRowProps = {
++  readonly listeners: ReturnType<typeof useSortable>["listeners"];
++  readonly setNodeRef: ReturnType<typeof useSortable>["setNodeRef"];
++  readonly effectiveTransform: ReturnType<typeof useSortable>["transform"];
++  readonly effectiveTransition: ReturnType<typeof useSortable>["transition"];
++  readonly dragging: boolean;
++};
++
++type K3SidebarInboxRowContentProps = Omit<
++  K3SidebarInboxRowProps,
++  "sortableId" | "sortableDisabled" | "contextDrag"
++> &
++  K3SortableRowProps;
++
++export const K3SidebarInboxRow = memo(function K3SidebarInboxRow(props: K3SidebarInboxRowProps) {
++  const { sortableId, sortableDisabled, contextDrag, ...contentProps } = props;
++  const canOperateThread = useEnvironmentScope(
++    contentProps.thread.environmentId,
++    AuthOrchestrationOperateScope,
++  );
++  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
++    id: sortableId,
++    disabled:
++      sortableDisabled || !canOperateThread
++        ? SIDEBAR_SORTABLE_DRAG_DISABLED
++        : SIDEBAR_SORTABLE_DRAG_ENABLED,
++    animateLayoutChanges: animateSidebarLayoutChanges,
++  });
++
++  const dragging = isDragging && !contextDrag;
++  const effectiveTransform =
++    contextDrag || !transform || (transform.x === 0 && transform.y === 0) ? null : transform;
++  const effectiveTransition = contextDrag && isDragging ? "transform 150ms ease-out" : transition;
++
++  return (
++    <K3SidebarInboxRowContent
++      {...contentProps}
++      listeners={listeners}
++      setNodeRef={setNodeRef}
++      effectiveTransform={effectiveTransform}
++      effectiveTransition={effectiveTransition}
++      dragging={dragging}
++    />
++  );
++});
++
++const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
++  props: K3SidebarInboxRowContentProps,
++) {
++  const {
++    thread,
++    threadKey,
++    category,
++    statusKind,
++    isAttentionBand,
++    viewedAtMs,
++    listeners,
++    setNodeRef,
++    effectiveTransform,
++    effectiveTransition,
++    dragging,
++  } = props;
++  const gt = useGT();
++  const threadRef = scopeThreadRef(thread.environmentId, thread.id);
++  const canTriageThread = !useEnvironmentScopeDenied(
++    thread.environmentId,
++    AuthOrchestrationOperateScope,
++  );
++  const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
++  const hasUnsentDraft = useThreadHasUnsentDraft(props.isRouteThread ? null : threadRef);
++  const intentPrefetch = useThreadIntentPrefetch(threadRef);
++  const [snoozeMenuOpenRaw, setSnoozeMenuOpen] = useState(false);
++  const [controlsMounted, setControlsMounted] = useState(false);
++  const [isFileDragOver, setIsFileDragOver] = useState(false);
++
++  const { revealRef } = props;
++  const rowRef = (node: HTMLElement | null) =>
++    node === null ? undefined : revealRef?.(node, threadKey);
++
++  const fileDropHandlers = props.onFileDropThreads
++    ? makeWorkspaceFileDropHandlers({
++        setDragActive: (active) => setFileDragActive(setIsFileDragOver, active),
++        addFiles: (files) => props.onFileDropThreads?.(threadRef, files),
++        addFolders: () => {},
++      })
++    : null;
++
++  const staticStatusLabel =
++    statusKind === "viewed" ? "閲覧済み" : resolveK3InboxStatusText({ statusKind, viewedAtMs }, 0);
++
++  const accessibility = resolveSidebarRowAccessibility({
++    title: thread.title,
++    statusLabel: staticStatusLabel,
++    projectDisplayName: props.projectDisplayName,
++    isActive: props.isActive,
++  });
++
++  const showSnoozeButton = canTriageThread && props.snoozeSupported && props.canSnoozeRow;
++  if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
++  const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
++  const showControls = props.settlementSupported || showSnoozeButton;
++  const jumpHintLabel = snoozeMenuOpen ? null : props.jumpLabel;
++  const isViewedMuted =
++    statusKind === "viewed" ||
++    statusKind === "waiting" ||
++    statusKind === "connecting" ||
++    statusKind === "reconnecting" ||
++    statusKind === "offline";
++
++  const handleClick = (event: ReactMouseEvent) => {
++    props.onThreadClick(event, threadRef);
++  };
++
++  const handleContextMenu = (event: ReactMouseEvent) => {
++    event.preventDefault();
++    props.onContextMenu(
++      threadRef,
++      { x: event.clientX, y: event.clientY },
++      contextMenuSourceOf(event),
++    );
++  };
++
++  const handleDoubleClick = (event: ReactMouseEvent) => {
++    if (
++      !readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope) ||
++      props.isRenaming ||
++      event.metaKey ||
++      event.ctrlKey ||
++      event.shiftKey ||
++      event.altKey
++    ) {
++      return;
++    }
++    if ((event.target as HTMLElement).closest("button, a, input")) return;
++    event.preventDefault();
++    props.onStartRename(threadRef, thread.title);
++  };
++
++  const handleKeyDown = (event: ReactKeyboardEvent) => {
++    if (event.target !== event.currentTarget) return;
++    if (
++      event.key === "F2" &&
++      !props.isRenaming &&
++      readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)
++    ) {
++      event.preventDefault();
++      props.onStartRename(threadRef, thread.title);
++      return;
++    }
++    if (event.key !== "Enter" && event.key !== " ") return;
++    event.preventDefault();
++    props.onThreadActivate(threadRef);
++  };
++
++  const handleSettleClick = (event: ReactMouseEvent) => {
++    event.preventDefault();
++    event.stopPropagation();
++    props.onSettle(threadRef);
++  };
++
++  const handleActionPointerDown = (event: ReactPointerEvent) => {
++    if (!event.isPrimary || event.button !== 0) return;
++    event.stopPropagation();
++    props.onActionSweepStart(threadRef, "settle", event.nativeEvent);
++  };
++
++  const destinationVerb: SidebarDropVerb | null = dragging
++    ? props.dropVerb
++    : props.sweepAction === "unsnooze"
++      ? "wake"
++      : props.sweepAction;
++
++  return (
++    <li
++      ref={setNodeRef}
++      data-thread-item={threadKey}
++      data-sidebar-section="active"
++      data-k3-inbox-row="true"
++      data-k3-inbox-category={category}
++      data-k3-inbox-status={statusKind}
++      data-k3-inbox-last={props.isLastInInbox ? "true" : "false"}
++      data-k3-inbox-dragging={dragging ? "true" : "false"}
++      style={{
++        transform: CSS.Translate.toString(effectiveTransform),
++        transition: effectiveTransition,
++        visibility: !dragging && effectiveTransform?.scaleY === 0 ? "hidden" : undefined,
++      }}
++      {...listeners}
++      {...(fileDropHandlers ?? {})}
++      className={cn(
++        "list-none [content-visibility:auto] [contain-intrinsic-size:auto_--spacing(10)]",
++        dragging && "relative z-20 shadow-lg",
++      )}
++    >
++      <div
++        ref={rowRef}
++        role="button"
++        tabIndex={0}
++        data-sidebar-row={threadKey}
++        data-sidebar-parent={K3_SIDEBAR_INBOX_HEADER_ROW_ID}
++        data-testid="k3-sidebar-inbox-row"
++        data-k3-inbox-part="row-surface"
++        data-k3-inbox-band={isAttentionBand ? "true" : "false"}
++        data-k3-inbox-band-end={props.isBandEnd ? "true" : "false"}
++        data-k3-inbox-active={props.isActive ? "true" : "false"}
++        data-k3-inbox-selected={isSelected || props.sweepAction !== null ? "true" : "false"}
++        data-k3-inbox-file-drag={isFileDragOver ? "true" : "false"}
++        aria-label={accessibility.label}
++        aria-current={accessibility.current}
++        className="group/k3-inbox-row"
++        onClick={handleClick}
++        onPointerEnter={(event) => {
++          if (showControls && !controlsMounted) setControlsMounted(true);
++          intentPrefetch.onPointerEnter(event);
++        }}
++        onFocus={() => {
++          if (showControls && !controlsMounted) setControlsMounted(true);
++        }}
++        onPointerLeave={intentPrefetch.onPointerLeave}
++        onPointerDown={intentPrefetch.onPointerDown}
++        onDoubleClick={handleDoubleClick}
++        onKeyDown={handleKeyDown}
++        onContextMenu={handleContextMenu}
++      >
++        {hasUnsentDraft ? (
++          <SquarePenIcon
++            aria-label={gt`Unsent draft`}
++            className="size-3 shrink-0 text-warning-foreground"
++          />
++        ) : null}
++
++        {props.isRenaming ? (
++          <K3InboxRenameInput
++            title={props.renamingTitle}
++            onTitleChange={props.onRenameTitleChange}
++            onCommit={() => props.onCommitRename(threadRef, props.renamingTitle)}
++            onCancel={props.onCancelRename}
++          />
++        ) : (
++          <span
++            dir={textDirection(thread.title)}
++            data-k3-inbox-part="row-title"
++            data-k3-inbox-muted={isViewedMuted && !props.isActive && !isSelected ? "true" : "false"}
++            className={cn(
++              "min-w-0 flex-1 truncate text-sm leading-5",
++              isViewedMuted && !props.isActive && !isSelected ? "font-medium" : "font-semibold",
++            )}
++          >
++            {thread.title}
++          </span>
++        )}
++
++        {destinationVerb !== null ? (
++          <span
++            role="status"
++            className="pointer-events-none ml-auto inline-flex h-5 shrink-0 items-center gap-1 rounded-sm border border-primary/40 bg-primary/10 px-1.5 text-2xs font-medium text-primary"
++          >
++            {DROP_VERB_LABELS[destinationVerb]}
++          </span>
++        ) : (
++          <span
++            className={cn(
++              "group/k3-inbox-status-slot relative ml-auto flex shrink-0 items-center justify-end",
++              jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
++            )}
++          >
++            <span
++              data-testid="k3-sidebar-inbox-row-status"
++              data-k3-inbox-part="row-status"
++              data-k3-inbox-tone={statusTone(statusKind)}
++              className={cn(
++                "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs tabular-nums transition-opacity",
++                statusClassName(statusKind),
++                showControls &&
++                  "group-hover/k3-inbox-row:opacity-0 group-has-[:focus-visible]/k3-inbox-status-slot:opacity-0",
++                snoozeMenuOpen && "opacity-0",
++              )}
++            >
++              {statusKind === "unread_report" ? (
++                <span
++                  aria-hidden
++                  data-testid="k3-sidebar-inbox-unread-dot"
++                  data-k3-inbox-part="unread-dot"
++                  className="shrink-0 rounded-full"
++                />
++              ) : null}
++              {statusKind === "viewed" ? (
++                <K3InboxViewedTimeText viewedAtMs={viewedAtMs} />
++              ) : (
++                staticStatusLabel
++              )}
++            </span>
++
++            {showControls ? (
++              <span
++                className={cn(
++                  "pointer-events-none absolute right-0 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/k3-inbox-row:pointer-events-auto group-hover/k3-inbox-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
++                  snoozeMenuOpen && "pointer-events-auto opacity-100",
++                )}
++              >
++                {showSnoozeButton && (controlsMounted || snoozeMenuOpen) ? (
++                  <K3InboxSnoozeButton
++                    open={snoozeMenuOpen}
++                    onOpenChange={setSnoozeMenuOpen}
++                    onSnooze={(preset) => props.onSnooze(threadRef, preset)}
++                    timestampFormat={props.timestampFormat}
++                    environmentId={thread.environmentId}
++                  />
++                ) : null}
++                {props.settlementSupported ? (
++                  controlsMounted ? (
++                    <SharedTooltipTrigger
++                      side="right"
++                      render={
++                        <button
++                          type="button"
++                          aria-label={gt`Settle thread`}
++                          onClick={handleSettleClick}
++                          onPointerDown={handleActionPointerDown}
++                          className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground hover:text-foreground"
++                        />
++                      }
++                      label={<T>Settle thread</T>}
++                    >
++                      <CheckIcon className="size-3" />
++                    </SharedTooltipTrigger>
++                  ) : (
++                    <button
++                      type="button"
++                      aria-label={gt`Settle thread`}
++                      onClick={handleSettleClick}
++                      onPointerDown={handleActionPointerDown}
++                      className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground hover:text-foreground"
++                    >
++                      <CheckIcon className="size-3" />
++                    </button>
++                  )
++                ) : null}
++              </span>
++            ) : null}
++
++            {jumpHintLabel ? <JumpHintBadge label={jumpHintLabel} /> : null}
++          </span>
++        )}
++      </div>
++    </li>
++  );
++});
+diff --git a/apps/web/src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx b/apps/web/src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx
+new file mode 100644
+index 00000000..cc740d4a
+--- /dev/null
++++ b/apps/web/src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx
+@@ -0,0 +1,608 @@
++import appCss from "../../../index.css?inline";
++import { DndContext } from "@dnd-kit/core";
++import { SortableContext } from "@dnd-kit/sortable";
++import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
++import {
++  presentThreadShell,
++  type EnvironmentThreadShell,
++} from "@t3tools/client-runtime/state/shell";
++import {
++  EnvironmentId,
++  ProjectId,
++  RunId,
++  RuntimeRequestId,
++  ThreadId,
++} from "@t3tools/contracts/baseSchemas";
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
++import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import * as DateTime from "effect/DateTime";
++import { useState, type MouseEvent as ReactMouseEvent } from "react";
++import { describe, expect, it } from "vite-plus/test";
++import { page, userEvent } from "vite-plus/test/browser";
++
++import { act, render } from "../../../../test/render";
++import { resolveAdjacentThreadId } from "../../../components/Sidebar.logic";
++import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers";
++import { I18nProvider } from "../../../i18n/I18nProvider";
++import { attachSidebarTree } from "../../../lib/sidebarTree";
++import { useThreadSelectionStore } from "../../../threadSelectionStore";
++import { K3_SIDEBAR_INBOX_EXPANDED_KEY, setK3SidebarInboxEnabled } from "../config";
++import {
++  K3SidebarInboxEmptyRow,
++  K3SidebarInboxHeader,
++  K3SidebarInboxRow,
++  useK3SidebarInbox,
++} from "../index";
++
++const ENV_ID = EnvironmentId.make("local");
++const PROJECT_ID = ProjectId.make("proj-inbox");
++const PROVIDER_ID = ProviderInstanceId.make("codex");
++const NOW = "2026-12-18T12:00:00.000Z";
++
++function makeShell(
++  id: string,
++  title: string,
++  overrides: Partial<OrchestrationV2ThreadShell> = {},
++): EnvironmentThreadShell {
++  const threadId = ThreadId.make(id);
++  return presentThreadShell(ENV_ID, {
++    id: threadId,
++    projectId: PROJECT_ID,
++    title,
++    providerInstanceId: PROVIDER_ID,
++    modelSelection: { instanceId: PROVIDER_ID, model: "gpt-5.4" },
++    runtimeMode: "full-access",
++    interactionMode: "default",
++    branch: null,
++    worktreePath: null,
++    activeProviderThreadId: null,
++    lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
++    forkedFrom: null,
++    createdBy: "user",
++    creationSource: "web",
++    latestRunId: null,
++    activeRunId: null,
++    status: "idle",
++    pendingRuntimeRequest: null,
++    latestVisibleMessage: null,
++    latestUserMessageAt: null,
++    hasActionableProposedPlan: false,
++    pendingBackgroundTasks: [],
++    itemCount: 1,
++    visibleItemCount: 1,
++    createdAt: DateTime.makeUnsafe("2026-12-18T09:00:00.000Z"),
++    updatedAt: DateTime.makeUnsafe("2026-12-18T11:00:00.000Z"),
++    archivedAt: null,
++    settledOverride: null,
++    settledAt: null,
++    unsettledAt: null,
++    snoozedUntil: null,
++    snoozedAt: null,
++    pinnedAt: null,
++    pinOrderKey: null,
++    activeOrderKey: null,
++    lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++    deletedAt: null,
++    ...overrides,
++  });
++}
++
++function keyOf(thread: EnvironmentThreadShell): string {
++  return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
++}
++
++function makeFixtureThreads() {
++  const approval = makeShell("t-approval", "配布の承認", {
++    pendingRuntimeRequest: {
++      id: RuntimeRequestId.make("req-approval"),
++      kind: "command",
++      createdAt: DateTime.makeUnsafe("2026-12-18T11:05:00.000Z"),
++    },
++  });
++  const decision = makeShell("t-decision", "公開範囲の確認", {
++    pendingRuntimeRequest: {
++      id: RuntimeRequestId.make("req-decision"),
++      kind: "user_input",
++      createdAt: DateTime.makeUnsafe("2026-12-18T11:10:00.000Z"),
++    },
++  });
++  const report = makeShell("t-report", "検索の速度調査", {
++    latestRunId: RunId.make("run-report"),
++    status: "completed",
++    latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:30:00.000Z"),
++    lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++  });
++  const viewed = makeShell("t-viewed", "通知の見直し", {
++    latestRunId: RunId.make("run-viewed"),
++    status: "completed",
++    latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++    lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:39:00.000Z"),
++  });
++  const working = makeShell("t-working", "自動テストを実行中", {
++    latestRunId: RunId.make("run-working"),
++    activeRunId: RunId.make("run-working"),
++    status: "running",
++  });
++  return { approval, decision, report, viewed, working };
++}
++
++function InboxHarness(props: {
++  readonly activeThreads: readonly EnvironmentThreadShell[];
++  readonly workingThreads?: readonly EnvironmentThreadShell[];
++  readonly initialRouteKey?: string | null;
++  readonly theme?: "dark" | "light";
++  readonly widthPx?: number;
++}) {
++  const [routeKey, setRouteKey] = useState<string | null>(props.initialRouteKey ?? null);
++  const [workingExpanded, setWorkingExpanded] = useState(true);
++  const [settledExpanded, setSettledExpanded] = useState(false);
++  const workingThreads = props.workingThreads ?? [];
++  const k3Inbox = useK3SidebarInbox({
++    active: true,
++    activeThreads: props.activeThreads,
++    allThreads: [...props.activeThreads, ...workingThreads],
++    routeRowThreadKey: routeKey,
++    snoozeNow: NOW,
++  });
++
++  const orderedKeys = [
++    ...k3Inbox.visibleActiveThreads.map(keyOf),
++    ...(workingExpanded ? workingThreads.map(keyOf) : []),
++  ];
++
++  const handleClick = (event: ReactMouseEvent, ref: ScopedThreadRef) => {
++    const key = scopedThreadKey(ref);
++    if (event.shiftKey) {
++      useThreadSelectionStore.getState().rangeSelectTo(key, orderedKeys, routeKey);
++      return;
++    }
++    useThreadSelectionStore.getState().clearSelection();
++    setRouteKey(key);
++  };
++
++  const handleNext = () => {
++    const next = resolveAdjacentThreadId({
++      threadIds: orderedKeys,
++      currentThreadId: routeKey,
++      direction: "next",
++    });
++    if (next) setRouteKey(next);
++  };
++
++  const model = k3Inbox.model;
++  let lastKey: string | null = null;
++  let bandEndKey: string | null = null;
++  if (model !== null) {
++    let lastBand: string | null = null;
++    let hasAfter = false;
++    for (const item of model.items) {
++      lastKey = item.threadKey;
++      if (item.isAttentionBand) {
++        lastBand = item.threadKey;
++        hasAfter = false;
++      } else if (lastBand !== null) {
++        hasAfter = true;
++      }
++    }
++    if (lastBand !== null && hasAfter) bandEndKey = lastBand;
++  }
++
++  return (
++    <I18nProvider>
++      <div
++        className={
++          props.theme === "light"
++            ? "flex flex-col bg-sidebar p-2 text-sidebar-foreground"
++            : "dark flex flex-col bg-sidebar p-2 text-sidebar-foreground"
++        }
++        style={{ width: `${props.widthPx ?? 256}px` }}
++      >
++        <div data-testid="harness-route">{routeKey ?? "none"}</div>
++        <button type="button" data-testid="harness-next" onClick={handleNext}>
++          next
++        </button>
++        <button type="button" data-testid="harness-clear-route" onClick={() => setRouteKey(null)}>
++          clear
++        </button>
++        <DndContext>
++          <SortableContext items={orderedKeys}>
++            <ul
++              ref={attachSidebarTree}
++              role="presentation"
++              data-k3-sidebar-inbox-list={k3Inbox.enabled ? "true" : undefined}
++              className="relative flex flex-col gap-px"
++            >
++              {k3Inbox.enabled && model !== null ? (
++                <>
++                  <K3SidebarInboxHeader
++                    counts={model.counts}
++                    expanded={k3Inbox.expanded}
++                    onToggle={k3Inbox.toggleExpanded}
++                  />
++                  {k3Inbox.expanded && model.counts.total === 0 ? <K3SidebarInboxEmptyRow /> : null}
++                  {k3Inbox.expanded
++                    ? model.items.map((item) => (
++                        <K3SidebarInboxRow
++                          key={item.threadKey}
++                          thread={item.thread}
++                          threadKey={item.threadKey}
++                          category={item.category}
++                          statusKind={item.statusKind}
++                          isAttentionBand={item.isAttentionBand}
++                          viewedAtMs={item.viewedAtMs}
++                          canSnoozeRow={item.canSnoozeRow}
++                          isLastInInbox={item.threadKey === lastKey}
++                          isBandEnd={item.threadKey === bandEndKey}
++                          sortableId={item.threadKey}
++                          sortableDisabled
++                          contextDrag={false}
++                          settlementSupported
++                          snoozeSupported
++                          dropVerb={null}
++                          sweepAction={null}
++                          isActive={routeKey === item.threadKey}
++                          isRouteThread={routeKey === item.threadKey}
++                          jumpLabel={null}
++                          projectDisplayName="inbox-demo"
++                          timestampFormat="24-hour"
++                          isRenaming={false}
++                          renamingTitle=""
++                          onThreadClick={handleClick}
++                          onThreadActivate={(ref) => setRouteKey(scopedThreadKey(ref))}
++                          onStartRename={() => {}}
++                          onRenameTitleChange={() => {}}
++                          onCommitRename={() => {}}
++                          onCancelRename={() => {}}
++                          onContextMenu={() => {}}
++                          onSettle={() => {}}
++                          onActionSweepStart={() => {}}
++                          onSnooze={() => {}}
++                        />
++                      ))
++                    : null}
++                </>
++              ) : (
++                props.activeThreads.map((thread) => (
++                  <li key={keyOf(thread)} data-testid="fallback-active-row" className="list-none">
++                    {thread.title}
++                  </li>
++                ))
++              )}
++
++              {workingThreads.length > 0 ? (
++                <SidebarSectionHeader
++                  marker="working-header"
++                  label="Working"
++                  count={workingThreads.length}
++                  toggle={{
++                    expanded: workingExpanded,
++                    onToggle: () => setWorkingExpanded((v) => !v),
++                  }}
++                />
++              ) : null}
++              <SidebarSectionHeader
++                marker="settled-header"
++                label="Settled"
++                count={1}
++                toggle={{
++                  expanded: settledExpanded,
++                  onToggle: () => setSettledExpanded((v) => !v),
++                }}
++              />
++            </ul>
++          </SortableContext>
++        </DndContext>
++      </div>
++    </I18nProvider>
++  );
++}
++
++function setupEnvironment() {
++  const stack = new DisposableStack();
++  const prevExpanded = window.localStorage.getItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
++  window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
++  setK3SidebarInboxEnabled(true);
++  useThreadSelectionStore.getState().clearSelection();
++
++  const style = document.createElement("style");
++  style.textContent = appCss;
++  document.head.append(style);
++
++  stack.defer(() => {
++    style.remove();
++    useThreadSelectionStore.getState().clearSelection();
++    setK3SidebarInboxEnabled(true);
++    if (prevExpanded === null) window.localStorage.removeItem(K3_SIDEBAR_INBOX_EXPANDED_KEY);
++    else window.localStorage.setItem(K3_SIDEBAR_INBOX_EXPANDED_KEY, prevExpanded);
++  });
++  return stack;
++}
++
++describe("K3 sidebar inbox browser behavior", () => {
++  it("renders agreed dark/light inbox layout, counts, continuous band, deferred demotion, collapse skipping, and shift range selection", async () => {
++    using _env = setupEnvironment();
++    const fx = makeFixtureThreads();
++
++    await using screen = await render(
++      <InboxHarness
++        activeThreads={[fx.viewed, fx.report, fx.decision, fx.approval]}
++        workingThreads={[fx.working]}
++      />,
++    );
++
++    const toggle = screen.getByTestId("k3-sidebar-inbox-toggle");
++    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
++    await expect.element(screen.getByTestId("k3-sidebar-inbox-total-count")).toHaveTextContent("4");
++    await expect
++      .element(screen.getByTestId("k3-sidebar-inbox-decision-count"))
++      .toHaveTextContent("判断待ち2");
++    await expect
++      .element(screen.getByTestId("k3-sidebar-inbox-report-count"))
++      .toHaveTextContent("報告1");
++
++    const rows = Array.from(
++      screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]'),
++    );
++    expect(rows.map((el) => el.dataset.sidebarRow)).toEqual([
++      keyOf(fx.approval),
++      keyOf(fx.decision),
++      keyOf(fx.report),
++      keyOf(fx.viewed),
++    ]);
++
++    // Check agreed dimensions (~42px header, ~40px row) and zero-gap continuity between header and rows
++    const headerRect = toggle.element().getBoundingClientRect();
++    const row0Rect = rows[0]!.getBoundingClientRect();
++    expect(headerRect.height).toBeGreaterThanOrEqual(41);
++    expect(headerRect.height).toBeLessThanOrEqual(45);
++    expect(Math.round(row0Rect.height)).toBe(40);
++    expect(rows[0]!.dataset.k3InboxBand).toBe("true");
++    expect(rows[1]!.dataset.k3InboxBand).toBe("true");
++    expect(rows[1]!.dataset.k3InboxBandEnd).toBe("true");
++    expect(rows[2]!.dataset.k3InboxBand).toBe("false");
++    expect(rows[2]!.querySelector('[data-testid="k3-sidebar-inbox-unread-dot"]')).not.toBeNull();
++
++    // Focusing a row via keyboard keeps its right-side Japanese status visible (only hover or focusing action buttons swaps in controls)
++    rows[0]!.focus();
++    const focusedStatus = rows[0]!.querySelector<HTMLElement>(
++      '[data-testid="k3-sidebar-inbox-row-status"]',
++    )!;
++    expect(getComputedStyle(focusedStatus).opacity).toBe("1");
++
++    // Opening approval does not clear approval status or decision count
++    await userEvent.click(page.elementLocator(rows[0]!));
++    await expect.element(screen.getByTestId("harness-route")).toHaveTextContent(keyOf(fx.approval));
++    await expect
++      .element(screen.getByTestId("k3-sidebar-inbox-decision-count"))
++      .toHaveTextContent("判断待ち2");
++
++    // Shift+Click selects unified range order (approval -> decision -> report)
++    await userEvent.click(page.elementLocator(rows[2]!), { modifiers: ["Shift"] });
++    expect([...useThreadSelectionStore.getState().selectedThreadKeys]).toEqual([
++      keyOf(fx.approval),
++      keyOf(fx.decision),
++      keyOf(fx.report),
++    ]);
++
++    // Opening unread report immediately removes its unread dot and report count while keeping its slot
++    await userEvent.click(page.elementLocator(rows[2]!));
++    await expect.element(screen.getByTestId("harness-route")).toHaveTextContent(keyOf(fx.report));
++    expect(
++      screen.container.querySelector('[data-testid="k3-sidebar-inbox-report-count"]'),
++    ).toBeNull();
++    const rowsWhileOpen = Array.from(
++      screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]'),
++    );
++    expect(rowsWhileOpen[2]!.dataset.sidebarRow).toBe(keyOf(fx.report));
++    expect(
++      rowsWhileOpen[2]!.querySelector('[data-testid="k3-sidebar-inbox-unread-dot"]'),
++    ).toBeNull();
++
++    // Collapse preserves counts and hides inbox items; keyboard focus and traversal skip closed rows
++    await userEvent.click(toggle);
++    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
++    await expect.element(screen.getByTestId("k3-sidebar-inbox-total-count")).toHaveTextContent("4");
++    await expect
++      .element(screen.getByTestId("k3-sidebar-inbox-decision-count"))
++      .toHaveTextContent("判断待ち2");
++    expect(screen.container.querySelectorAll('[data-testid="k3-sidebar-inbox-row"]')).toHaveLength(
++      0,
++    );
++
++    // ArrowDown from collapsed inbox header moves focus straight to Working shelf header
++    (toggle.element() as HTMLElement).focus();
++    await userEvent.keyboard("{ArrowDown}");
++    expect(document.activeElement?.getAttribute("data-sidebar-row")).toBe("shelf:working");
++
++    // From a route outside the closed inbox (null), next jumps straight to Working, skipping closed inbox rows
++    await userEvent.click(screen.getByTestId("harness-clear-route"));
++    await userEvent.click(screen.getByTestId("harness-next"));
++    await expect.element(screen.getByTestId("harness-route")).toHaveTextContent(keyOf(fx.working));
++  });
++
++  it("prevents double borders under external K3 theme CSS, supports standalone disable, and handles narrow width with long titles and large counts", async () => {
++    using _env = setupEnvironment();
++    const externalThemeStyle = document.createElement("style");
++    externalThemeStyle.textContent = `
++      li[data-thread-item][data-sidebar-section="active"] > div {
++        border: 2px solid rgb(255, 0, 0);
++        box-shadow: 0 0 0 3px rgb(0, 255, 0);
++      }
++    `;
++    document.head.append(externalThemeStyle);
++    using _cleanupStyle = { [Symbol.dispose]: () => externalThemeStyle.remove() };
++
++    const longThreads = Array.from({ length: 125 }, (_, index) =>
++      makeShell(
++        `t-${index}`,
++        `とても長い会話タイトルの確認用ケース番号_${index}_狭幅256pxでステータスや件数が切れないこと`,
++        index < 12
++          ? {
++              pendingRuntimeRequest: {
++                id: RuntimeRequestId.make(`req-${index}`),
++                kind: index < 5 ? "command" : "user_input",
++                createdAt: DateTime.makeUnsafe(
++                  new Date(Date.parse("2026-12-18T10:00:00.000Z") + index * 1000).toISOString(),
++                ),
++              },
++            }
++          : index < 30
++            ? {
++                latestRunId: RunId.make(`run-${index}`),
++                status: "completed",
++                latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:30:00.000Z"),
++                lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++              }
++            : {},
++      ),
++    );
++
++    await using screen = await render(
++      <InboxHarness activeThreads={longThreads} theme="light" widthPx={240} />,
++    );
++
++    await expect
++      .element(screen.getByTestId("k3-sidebar-inbox-total-count"))
++      .toHaveTextContent("125");
++    await expect
++      .element(screen.getByTestId("k3-sidebar-inbox-decision-count"))
++      .toHaveTextContent("判断待ち12");
++    await expect
++      .element(screen.getByTestId("k3-sidebar-inbox-report-count"))
++      .toHaveTextContent("報告18");
++
++    const headerBtn = screen.getByTestId("k3-sidebar-inbox-toggle").element();
++    expect(headerBtn.scrollWidth).toBeLessThanOrEqual(headerBtn.clientWidth + 1);
++
++    const firstRow = screen.container.querySelector<HTMLElement>(
++      '[data-testid="k3-sidebar-inbox-row"]',
++    )!;
++    expect(getComputedStyle(firstRow).borderTopWidth).toBe("0px");
++    expect(getComputedStyle(firstRow).boxShadow).toBe("none");
++    expect(firstRow.scrollWidth).toBeLessThanOrEqual(firstRow.clientWidth + 1);
++
++    // Standalone disable returns control cleanly to upstream active rendering
++    await act(() => setK3SidebarInboxEnabled(false));
++    expect(screen.container.querySelector('[data-testid="k3-sidebar-inbox-header"]')).toBeNull();
++    expect(screen.container.querySelectorAll('[data-testid="fallback-active-row"]').length).toBe(
++      125,
++    );
++  });
++
++  it("renders empty inbox cleanly when Active has zero threads", async () => {
++    using _env = setupEnvironment();
++    await using screen = await render(<InboxHarness activeThreads={[]} />);
++    await expect.element(screen.getByTestId("k3-sidebar-inbox-total-count")).toHaveTextContent("0");
++    await expect
++      .element(screen.getByTestId("k3-sidebar-inbox-empty"))
++      .toHaveTextContent("受信箱は空です");
++  });
++
++  it("updates viewed order on revisit, clears stale mark-unread suppression after visit sync, and holds direct-link/late-arrival unread reports", async () => {
++    using _env = setupEnvironment();
++    const olderViewed = makeShell("t-old-viewed", "古い閲覧済み", {
++      latestRunId: RunId.make("run-old"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T09:30:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++    });
++    const newerViewed = makeShell("t-new-viewed", "新しい閲覧済み", {
++      latestRunId: RunId.make("run-new"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T09:40:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:30:00.000Z"),
++    });
++    const report = makeShell("t-reread", "再未読テスト", {
++      latestRunId: RunId.make("run-reread"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:40:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++    });
++    const reportKey = keyOf(report);
++    const olderKey = keyOf(olderViewed);
++    const newerKey = keyOf(newerViewed);
++
++    // Direct-link / late-arrival: mount with route already on report before report shell arrives
++    await using screen = await render(
++      <InboxHarness activeThreads={[olderViewed, newerViewed]} initialRouteKey={reportKey} />,
++    );
++    // Before report arrives, viewed order is newerViewed -> olderViewed
++    const initialRows = Array.from(
++      screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]'),
++    );
++    expect(initialRows.map((el) => el.dataset.sidebarRow)).toEqual([newerKey, olderKey]);
++
++    // Late-arriving unread report matching current route establishes readHold immediately
++    await screen.rerender(
++      <InboxHarness
++        activeThreads={[olderViewed, newerViewed, report]}
++        initialRouteKey={reportKey}
++      />,
++    );
++    expect(
++      screen.container.querySelector('[data-testid="k3-sidebar-inbox-report-count"]'),
++    ).toBeNull();
++    const afterLateArrival = Array.from(
++      screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]'),
++    );
++    // Held in the report slot (index 0) while active on route, without unread dot
++    expect(afterLateArrival[0]!.dataset.sidebarRow).toBe(reportKey);
++    expect(
++      afterLateArrival[0]!.querySelector('[data-testid="k3-sidebar-inbox-unread-dot"]'),
++    ).toBeNull();
++
++    // Finding ①: clicking olderViewed moves away from report (releasing hold) AND promotes olderViewed after revisit dwell
++    const olderRow = screen.container.querySelector<HTMLElement>(
++      `[data-sidebar-row="${olderKey}"]`,
++    )!;
++    await userEvent.click(page.elementLocator(olderRow));
++    await expect.element(screen.getByTestId("harness-route")).toHaveTextContent(olderKey);
++    await expect
++      .poll(
++        () =>
++          screen.container
++            .querySelector<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]')
++            ?.getAttribute("data-sidebar-row"),
++        { timeout: 3500 },
++      )
++      .toBe(olderKey);
++
++    // Finding ③: visit sync advances report.lastVisitedAt, then a second mark-unread (completedAt - 1ms)
++    // from chat header or another device must restore unread_report rather than being suppressed
++    const syncedReport = makeShell("t-reread", "再未読テスト", {
++      latestRunId: RunId.make("run-reread"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:40:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:45:00.000Z"),
++    });
++    await screen.rerender(
++      <InboxHarness
++        activeThreads={[olderViewed, newerViewed, syncedReport]}
++        initialRouteKey={reportKey}
++      />,
++    );
++    const markedUnreadAgain = makeShell("t-reread", "再未読テスト", {
++      latestRunId: RunId.make("run-reread"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:40:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:39:59.999Z"),
++    });
++    await screen.rerender(
++      <InboxHarness
++        activeThreads={[olderViewed, newerViewed, markedUnreadAgain]}
++        initialRouteKey={reportKey}
++      />,
++    );
++    await expect
++      .element(screen.getByTestId("k3-sidebar-inbox-report-count"))
++      .toHaveTextContent("報告1");
++    const afterReUnread = Array.from(
++      screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]'),
++    );
++    expect(afterReUnread[0]!.dataset.sidebarRow).toBe(reportKey);
++    expect(
++      afterReUnread[0]!.querySelector('[data-testid="k3-sidebar-inbox-unread-dot"]'),
++    ).not.toBeNull();
++  });
++});
+diff --git a/apps/web/src/k3/sidebarInbox/__tests__/model.test.ts b/apps/web/src/k3/sidebarInbox/__tests__/model.test.ts
+new file mode 100644
+index 00000000..2ee4e166
+--- /dev/null
++++ b/apps/web/src/k3/sidebarInbox/__tests__/model.test.ts
+@@ -0,0 +1,632 @@
++import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
++import {
++  presentThreadShell,
++  type EnvironmentThreadShell,
++} from "@t3tools/client-runtime/state/shell";
++import {
++  EnvironmentId,
++  ProjectId,
++  RuntimeRequestId,
++  RunId,
++  ThreadId,
++} from "@t3tools/contracts/baseSchemas";
++import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
++import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import * as DateTime from "effect/DateTime";
++import { describe, expect, it } from "vite-plus/test";
++
++import {
++  buildK3SidebarInboxModel,
++  formatK3InboxViewedLabel,
++  resolveK3InboxStatusText,
++} from "../model";
++
++const ENV_ID = EnvironmentId.make("env-local");
++const PROJECT_ID = ProjectId.make("proj-k3");
++const PROVIDER_ID = ProviderInstanceId.make("codex");
++const NOW = "2026-12-18T12:00:00.000Z";
++
++function makeShell(
++  id: string,
++  overrides: Partial<OrchestrationV2ThreadShell> = {},
++  pendingSubagentRequest: "approval" | "user_input" | null = null,
++): EnvironmentThreadShell {
++  const threadId = ThreadId.make(id);
++  const createdAt = DateTime.makeUnsafe("2026-12-18T09:00:00.000Z");
++  const updatedAt = DateTime.makeUnsafe("2026-12-18T11:00:00.000Z");
++  return presentThreadShell(
++    ENV_ID,
++    {
++      id: threadId,
++      projectId: PROJECT_ID,
++      title: `Thread ${id}`,
++      providerInstanceId: PROVIDER_ID,
++      modelSelection: { instanceId: PROVIDER_ID, model: "gpt-5.4" },
++      runtimeMode: "full-access",
++      interactionMode: "default",
++      branch: null,
++      worktreePath: null,
++      activeProviderThreadId: null,
++      lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
++      forkedFrom: null,
++      createdBy: "user",
++      creationSource: "web",
++      latestRunId: null,
++      activeRunId: null,
++      status: "idle",
++      pendingRuntimeRequest: null,
++      latestVisibleMessage: null,
++      latestUserMessageAt: null,
++      hasActionableProposedPlan: false,
++      pendingBackgroundTasks: [],
++      itemCount: 1,
++      visibleItemCount: 1,
++      createdAt,
++      updatedAt,
++      archivedAt: null,
++      settledOverride: null,
++      settledAt: null,
++      unsettledAt: null,
++      snoozedUntil: null,
++      snoozedAt: null,
++      pinnedAt: null,
++      pinOrderKey: null,
++      activeOrderKey: null,
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++      deletedAt: null,
++      ...overrides,
++    },
++    pendingSubagentRequest,
++  );
++}
++
++function keyOf(thread: EnvironmentThreadShell): string {
++  return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
++}
++
++describe("K3 sidebar inbox model", () => {
++  it("sorts approval (oldest wait) -> decision (oldest wait) -> unread report (newest completion) -> viewed (most recently viewed) and computes unified counts", () => {
++    const approvalNewer = makeShell("approval-newer", {
++      title: "新しい承認",
++      pendingRuntimeRequest: {
++        id: RuntimeRequestId.make("req-a2"),
++        kind: "command",
++        createdAt: DateTime.makeUnsafe("2026-12-18T11:10:00.000Z"),
++      },
++    });
++    const approvalOlder = makeShell("approval-older", {
++      title: "古い承認",
++      pendingRuntimeRequest: {
++        id: RuntimeRequestId.make("req-a1"),
++        kind: "file-change",
++        createdAt: DateTime.makeUnsafe("2026-12-18T11:05:00.000Z"),
++      },
++    });
++    const inputNewer = makeShell("input-newer", {
++      title: "新しい判断",
++      pendingRuntimeRequest: {
++        id: RuntimeRequestId.make("req-i2"),
++        kind: "user_input",
++        createdAt: DateTime.makeUnsafe("2026-12-18T11:20:00.000Z"),
++      },
++    });
++    const inputOlder = makeShell("input-older", {
++      title: "古い判断",
++      pendingRuntimeRequest: {
++        id: RuntimeRequestId.make("req-i1"),
++        kind: "user_input",
++        createdAt: DateTime.makeUnsafe("2026-12-18T11:01:00.000Z"),
++      },
++    });
++    const reportOlder = makeShell("report-older", {
++      title: "古い報告",
++      latestRunId: RunId.make("run-r1"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:15:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++    });
++    const reportNewer = makeShell("report-newer", {
++      title: "新しい報告",
++      latestRunId: RunId.make("run-r2"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:30:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++    });
++    const viewedOlder = makeShell("viewed-older", {
++      title: "前に閲覧",
++      latestRunId: RunId.make("run-v1"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:20:00.000Z"),
++    });
++    const viewedRecent = makeShell("viewed-recent", {
++      title: "最近閲覧",
++      latestRunId: RunId.make("run-v2"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:39:00.000Z"),
++    });
++
++    const model = buildK3SidebarInboxModel({
++      activeThreads: [
++        viewedOlder,
++        reportOlder,
++        inputNewer,
++        approvalNewer,
++        viewedRecent,
++        reportNewer,
++        inputOlder,
++        approvalOlder,
++      ],
++      localLastVisitedAtByKey: {},
++      snoozeNow: NOW,
++    });
++
++    expect(model.items.map((item) => item.thread.id)).toEqual([
++      "approval-older",
++      "approval-newer",
++      "input-older",
++      "input-newer",
++      "report-newer",
++      "report-older",
++      "viewed-recent",
++      "viewed-older",
++    ]);
++    expect(model.counts).toEqual({
++      total: 8,
++      approval: 2,
++      decisionOnly: 2,
++      decision: 4,
++      unreadReport: 2,
++      viewed: 2,
++    });
++  });
++
++  it("never misclassifies failed, usage-limited, interrupted, cancelled, or background-held runs as unread reports", () => {
++    const failed = makeShell("failed", {
++      latestRunId: RunId.make("run-fail"),
++      status: "failed",
++      lastError: "boom",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:40:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++    });
++    const limited = makeShell("limited", {
++      latestRunId: RunId.make("run-lim"),
++      status: "failed",
++      lastError: "limit",
++      lastErrorClass: "usage_limit",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:41:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++    });
++    const interrupted = makeShell("interrupted", {
++      latestRunId: RunId.make("run-int"),
++      status: "interrupted",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:42:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++    });
++    const backgroundHeld = makeShell("bg-held", {
++      latestRunId: RunId.make("run-bg"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:43:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++      pendingBackgroundTasks: [
++        {
++          taskId: "bg-1",
++          kind: "subagent",
++          description: "running child",
++        },
++      ],
++    });
++    const successUnread = makeShell("success-unread", {
++      latestRunId: RunId.make("run-ok"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:44:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++    });
++
++    const model = buildK3SidebarInboxModel({
++      activeThreads: [failed, limited, interrupted, backgroundHeld, successUnread],
++      localLastVisitedAtByKey: {},
++      snoozeNow: NOW,
++    });
++
++    expect(model.counts.unreadReport).toBe(1);
++    expect(model.counts.decision).toBe(0);
++    expect(model.itemByKey.get(keyOf(successUnread))?.statusKind).toBe("unread_report");
++    expect(model.itemByKey.get(keyOf(failed))?.statusKind).toBe("failed");
++    expect(model.itemByKey.get(keyOf(limited))?.statusKind).toBe("limited");
++    expect(model.itemByKey.get(keyOf(interrupted))?.statusKind).toBe("viewed");
++    expect(model.itemByKey.get(keyOf(backgroundHeld))?.statusKind).toBe("waiting");
++    expect(resolveK3InboxStatusText(model.itemByKey.get(keyOf(failed))!, Date.parse(NOW))).toBe(
++      "エラー",
++    );
++    expect(resolveK3InboxStatusText(model.itemByKey.get(keyOf(limited))!, Date.parse(NOW))).toBe(
++      "上限到達",
++    );
++  });
++
++  it("reads child subagent wait timestamps and falls back to stable existing order when timestamps are missing", () => {
++    const parentLate = makeShell("parent-late", {}, "approval");
++    const parentEarly = makeShell("parent-early", {}, "approval");
++    const childForLate = makeShell("child-late", {
++      lineage: {
++        rootThreadId: parentLate.id,
++        parentThreadId: parentLate.id,
++        relationshipToParent: "subagent",
++      },
++      pendingRuntimeRequest: {
++        id: RuntimeRequestId.make("req-child-2"),
++        kind: "command",
++        createdAt: DateTime.makeUnsafe("2026-12-18T11:20:00.000Z"),
++      },
++    });
++    const childForEarly = makeShell("child-early", {
++      lineage: {
++        rootThreadId: parentEarly.id,
++        parentThreadId: parentEarly.id,
++        relationshipToParent: "subagent",
++      },
++      pendingRuntimeRequest: {
++        id: RuntimeRequestId.make("req-child-1"),
++        kind: "command",
++        createdAt: DateTime.makeUnsafe("2026-12-18T11:05:00.000Z"),
++      },
++    });
++    const noTimestampA = makeShell("no-ts-a", {}, "approval");
++    const noTimestampB = makeShell("no-ts-b", {}, "approval");
++
++    const model = buildK3SidebarInboxModel({
++      activeThreads: [parentLate, noTimestampA, noTimestampB, parentEarly],
++      allThreads: [
++        parentLate,
++        parentEarly,
++        childForLate,
++        childForEarly,
++        noTimestampA,
++        noTimestampB,
++      ],
++      localLastVisitedAtByKey: {},
++      snoozeNow: NOW,
++    });
++
++    expect(model.items.map((item) => item.thread.id)).toEqual([
++      "parent-early",
++      "parent-late",
++      "no-ts-a",
++      "no-ts-b",
++    ]);
++  });
++
++  it("updates unread report badge/count immediately on open while holding row position until leaving, and handles mark-unread", () => {
++    const reportA = makeShell("report-a", {
++      latestRunId: RunId.make("run-a"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:30:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++    });
++    const reportB = makeShell("report-b", {
++      latestRunId: RunId.make("run-b"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:20:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++    });
++    const viewed = makeShell("viewed-c", {
++      latestRunId: RunId.make("run-c"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:25:00.000Z"),
++    });
++    const keyA = keyOf(reportA);
++    const hold = {
++      threadKey: keyA,
++      completedAt: "2026-12-18T11:30:00.000Z",
++      viewedAtIso: "2026-12-18T11:59:00.000Z",
++      baseVisitedAtWhenOpened: "2026-12-18T10:00:00.000Z",
++    };
++    const sessionViewA = {
++      viewedAtIso: hold.viewedAtIso,
++      baseVisitedAtWhenOpened: hold.baseVisitedAtWhenOpened,
++    };
++
++    const whileViewingA = buildK3SidebarInboxModel({
++      activeThreads: [viewed, reportB, reportA],
++      localLastVisitedAtByKey: {},
++      sessionViewedAtByKey: new Map([[keyA, sessionViewA]]),
++      readHold: hold,
++      routeRowThreadKey: keyA,
++      snoozeNow: NOW,
++    });
++
++    // Position stays above reportB while open, but visual state and count update immediately.
++    expect(whileViewingA.items.map((item) => item.thread.id)).toEqual([
++      "report-a",
++      "report-b",
++      "viewed-c",
++    ]);
++    expect(whileViewingA.itemByKey.get(keyA)?.category).toBe("viewed");
++    expect(whileViewingA.itemByKey.get(keyA)?.isDeferredDemotion).toBe(true);
++    expect(whileViewingA.counts.unreadReport).toBe(1);
++
++    // After navigating to another thread, reportA demotes into viewed sorted by most recently viewed.
++    const afterLeavingA = buildK3SidebarInboxModel({
++      activeThreads: [viewed, reportB, reportA],
++      localLastVisitedAtByKey: {},
++      sessionViewedAtByKey: new Map([[keyA, sessionViewA]]),
++      readHold: null,
++      routeRowThreadKey: keyOf(viewed),
++      snoozeNow: NOW,
++    });
++    expect(afterLeavingA.items.map((item) => item.thread.id)).toEqual([
++      "report-b",
++      "report-a",
++      "viewed-c",
++    ]);
++    expect(afterLeavingA.counts.unreadReport).toBe(1);
++
++    // Mark unread rewinds lastVisitedAt to completedAt - 1ms and restores unread report immediately.
++    const markedUnreadAt = "2026-12-18T11:29:59.999Z";
++    const markedUnreadA = makeShell("report-a", {
++      latestRunId: RunId.make("run-a"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:30:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe(markedUnreadAt),
++    });
++    const afterMarkUnread = buildK3SidebarInboxModel({
++      activeThreads: [viewed, reportB, markedUnreadA],
++      localLastVisitedAtByKey: {},
++      sessionViewedAtByKey: new Map([[keyA, sessionViewA]]),
++      readHold: hold,
++      routeRowThreadKey: keyA,
++      snoozeNow: NOW,
++    });
++    expect(afterMarkUnread.itemByKey.get(keyA)?.category).toBe("unread_report");
++    expect(afterMarkUnread.counts.unreadReport).toBe(2);
++
++    // Re-opening a thread that was already marked unread (completedAt - 1ms) clears dot/count immediately
++    // and holds position even before the server visit RPC updates lastVisitedAt.
++    const reopenedHold = {
++      threadKey: keyA,
++      completedAt: "2026-12-18T11:30:00.000Z",
++      viewedAtIso: "2026-12-18T11:59:30.000Z",
++      baseVisitedAtWhenOpened: markedUnreadAt,
++    };
++    const reopenedMarkedUnread = buildK3SidebarInboxModel({
++      activeThreads: [viewed, reportB, markedUnreadA],
++      localLastVisitedAtByKey: {},
++      sessionViewedAtByKey: new Map([
++        [
++          keyA,
++          {
++            viewedAtIso: reopenedHold.viewedAtIso,
++            baseVisitedAtWhenOpened: markedUnreadAt,
++          },
++        ],
++      ]),
++      readHold: reopenedHold,
++      routeRowThreadKey: keyA,
++      snoozeNow: NOW,
++    });
++    expect(reopenedMarkedUnread.items.map((item) => item.thread.id)).toEqual([
++      "report-a",
++      "report-b",
++      "viewed-c",
++    ]);
++    expect(reopenedMarkedUnread.itemByKey.get(keyA)?.category).toBe("viewed");
++    expect(reopenedMarkedUnread.itemByKey.get(keyA)?.isDeferredDemotion).toBe(true);
++    expect(reopenedMarkedUnread.counts.unreadReport).toBe(1);
++  });
++
++  it("reuses local visit timestamps when server lastVisitedAt is undefined and respects server override otherwise", () => {
++    const legacyShell = makeShell("legacy", {
++      latestRunId: RunId.make("run-legacy"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:00:00.000Z"),
++      lastVisitedAt: undefined,
++    });
++    const key = keyOf(legacyShell);
++
++    const unread = buildK3SidebarInboxModel({
++      activeThreads: [legacyShell],
++      localLastVisitedAtByKey: { [key]: "2026-12-18T10:30:00.000Z" },
++      snoozeNow: NOW,
++    });
++    expect(unread.itemByKey.get(key)?.category).toBe("unread_report");
++
++    const viewed = buildK3SidebarInboxModel({
++      activeThreads: [legacyShell],
++      localLastVisitedAtByKey: { [key]: "2026-12-18T11:39:00.000Z" },
++      snoozeNow: NOW,
++    });
++    expect(viewed.itemByKey.get(key)?.category).toBe("viewed");
++    expect(formatK3InboxViewedLabel(viewed.itemByKey.get(key)!.viewedAtMs, Date.parse(NOW))).toBe(
++      "21分前に閲覧",
++    );
++  });
++
++  it("keeps 1 conversation = 1 item and builds a 1000-thread model cleanly", () => {
++    const baseMs = Date.parse("2026-12-18T00:00:00.000Z");
++    const threads = Array.from({ length: 1000 }, (_, i) => {
++      const ts = DateTime.makeUnsafe(new Date(baseMs + i * 1000).toISOString());
++      if (i % 10 === 0) {
++        return makeShell(`t-${i}`, {
++          pendingRuntimeRequest: {
++            id: RuntimeRequestId.make(`req-a-${i}`),
++            kind: "command",
++            createdAt: ts,
++          },
++        });
++      }
++      if (i % 10 === 1) {
++        return makeShell(`t-${i}`, {
++          pendingRuntimeRequest: {
++            id: RuntimeRequestId.make(`req-i-${i}`),
++            kind: "user_input",
++            createdAt: ts,
++          },
++        });
++      }
++      if (i % 10 === 2) {
++        return makeShell(`t-${i}`, {
++          latestRunId: RunId.make(`run-${i}`),
++          status: "completed",
++          latestRunCompletedAt: ts,
++          lastVisitedAt: DateTime.makeUnsafe("2026-12-17T23:00:00.000Z"),
++        });
++      }
++      return makeShell(`t-${i}`, {
++        latestRunId: RunId.make(`run-${i}`),
++        status: "completed",
++        latestRunCompletedAt: DateTime.makeUnsafe("2026-12-17T23:00:00.000Z"),
++        lastVisitedAt: ts,
++      });
++    });
++
++    const model = buildK3SidebarInboxModel({
++      activeThreads: [...threads, threads[0]!],
++      localLastVisitedAtByKey: {},
++      snoozeNow: NOW,
++    });
++
++    expect(model.counts).toEqual({
++      total: 1000,
++      approval: 100,
++      decisionOnly: 100,
++      decision: 200,
++      unreadReport: 100,
++      viewed: 700,
++    });
++    expect(model.items[0]?.thread.id).toBe("t-0");
++    expect(model.items[99]?.thread.id).toBe("t-990");
++    expect(model.items[100]?.thread.id).toBe("t-1");
++    expect(model.items[200]?.thread.id).toBe("t-992");
++    expect(model.items[300]?.thread.id).toBe("t-999");
++  });
++
++  it("re-classifies re-runs as unread reports, promotes new requests immediately, and keeps approval/decision active when visited", () => {
++    const previouslyViewed = makeShell("rerun-thread", {
++      latestRunId: RunId.make("run-2"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:50:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:10:00.000Z"),
++    });
++    const rerunKey = keyOf(previouslyViewed);
++
++    // Earlier session visit timestamp must never hide a newer run completion.
++    const afterRerun = buildK3SidebarInboxModel({
++      activeThreads: [previouslyViewed],
++      localLastVisitedAtByKey: { [rerunKey]: "2026-12-18T11:20:00.000Z" },
++      sessionViewedAtByKey: new Map([
++        [
++          rerunKey,
++          {
++            viewedAtIso: "2026-12-18T11:30:00.000Z",
++            baseVisitedAtWhenOpened: "2026-12-18T11:10:00.000Z",
++          },
++        ],
++      ]),
++      snoozeNow: NOW,
++    });
++    expect(afterRerun.itemByKey.get(rerunKey)?.category).toBe("unread_report");
++    expect(afterRerun.counts.unreadReport).toBe(1);
++
++    // Opening / visiting an approval or decision thread does NOT clear its pending category.
++    const visitedApproval = makeShell("visited-approval", {
++      pendingRuntimeRequest: {
++        id: RuntimeRequestId.make("req-open-a"),
++        kind: "command",
++        createdAt: DateTime.makeUnsafe("2026-12-18T11:05:00.000Z"),
++      },
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:59:00.000Z"),
++    });
++    const visitedPlanDecision = makeShell("visited-plan", {
++      interactionMode: "plan",
++      latestRunId: RunId.make("run-plan"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:15:00.000Z"),
++      hasActionableProposedPlan: true,
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:59:00.000Z"),
++    });
++    // A thread with an active readHold that receives a new user_input request promotes immediately.
++    const heldPromotedToInput = makeShell("held-to-input", {
++      latestRunId: RunId.make("run-hold"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:30:00.000Z"),
++      pendingRuntimeRequest: {
++        id: RuntimeRequestId.make("req-new-input"),
++        kind: "user_input",
++        createdAt: DateTime.makeUnsafe("2026-12-18T11:40:00.000Z"),
++      },
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T11:31:00.000Z"),
++    });
++    const heldKey = keyOf(heldPromotedToInput);
++
++    const promoted = buildK3SidebarInboxModel({
++      activeThreads: [heldPromotedToInput, visitedPlanDecision, visitedApproval],
++      localLastVisitedAtByKey: {
++        [keyOf(visitedApproval)]: "2026-12-18T11:59:30.000Z",
++        [keyOf(visitedPlanDecision)]: "2026-12-18T11:59:30.000Z",
++      },
++      readHold: {
++        threadKey: heldKey,
++        completedAt: "2026-12-18T11:30:00.000Z",
++        viewedAtIso: "2026-12-18T11:31:00.000Z",
++        baseVisitedAtWhenOpened: "2026-12-18T10:00:00.000Z",
++      },
++      routeRowThreadKey: heldKey,
++      snoozeNow: NOW,
++    });
++
++    expect(promoted.items.map((item) => item.thread.id)).toEqual([
++      "visited-approval",
++      "visited-plan",
++      "held-to-input",
++    ]);
++    expect(promoted.counts).toEqual({
++      total: 3,
++      approval: 1,
++      decisionOnly: 2,
++      decision: 3,
++      unreadReport: 0,
++      viewed: 0,
++    });
++    expect(promoted.itemByKey.get(heldKey)?.category).toBe("decision");
++    expect(promoted.itemByKey.get(heldKey)?.isDeferredDemotion).toBe(false);
++  });
++
++  it("prioritizes Woke over pre-wake unread completion while surfacing newer post-wake completions as unread reports", () => {
++    const preWakeUnread = makeShell("woke-pre", {
++      latestRunId: RunId.make("run-pre"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T10:30:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++      snoozedAt: DateTime.makeUnsafe("2026-12-18T10:40:00.000Z"),
++      snoozedUntil: DateTime.makeUnsafe("2026-12-18T11:30:00.000Z"),
++    });
++    const postWakeUnread = makeShell("woke-post", {
++      latestRunId: RunId.make("run-post"),
++      status: "completed",
++      latestRunCompletedAt: DateTime.makeUnsafe("2026-12-18T11:45:00.000Z"),
++      lastVisitedAt: DateTime.makeUnsafe("2026-12-18T10:00:00.000Z"),
++      snoozedAt: DateTime.makeUnsafe("2026-12-18T10:40:00.000Z"),
++      snoozedUntil: DateTime.makeUnsafe("2026-12-18T11:30:00.000Z"),
++    });
++
++    const model = buildK3SidebarInboxModel({
++      activeThreads: [preWakeUnread, postWakeUnread],
++      localLastVisitedAtByKey: {},
++      snoozeNow: NOW,
++    });
++
++    const preItem = model.itemByKey.get(keyOf(preWakeUnread))!;
++    const postItem = model.itemByKey.get(keyOf(postWakeUnread))!;
++    expect(preItem.category).toBe("viewed");
++    expect(preItem.statusKind).toBe("woke");
++    expect(resolveK3InboxStatusText(preItem, Date.parse(NOW))).toBe("再通知");
++    expect(postItem.category).toBe("unread_report");
++    expect(postItem.statusKind).toBe("unread_report");
++    expect(model.counts.unreadReport).toBe(1);
++    expect(model.counts.viewed).toBe(1);
++    expect(preItem.canSnoozeRow).toBe(true);
++    expect(postItem.canSnoozeRow).toBe(true);
++  });
++});
+diff --git a/apps/web/src/k3/sidebarInbox/config.ts b/apps/web/src/k3/sidebarInbox/config.ts
+new file mode 100644
+index 00000000..988794f0
+--- /dev/null
++++ b/apps/web/src/k3/sidebarInbox/config.ts
+@@ -0,0 +1,61 @@
++import { useSyncExternalStore } from "react";
++
++const K3_SIDEBAR_INBOX_ENABLED_KEY = "k3:sidebar-inbox:enabled";
++export const K3_SIDEBAR_INBOX_EXPANDED_KEY = "k3:sidebar-inbox:expanded";
++const K3_SIDEBAR_INBOX_TOGGLE_EVENT = "k3:sidebar-inbox:enabled-change";
++
++declare global {
++  interface Window {
++    __K3_DISABLE_SIDEBAR_INBOX__?: boolean;
++  }
++}
++
++function isK3SidebarInboxEnabled(): boolean {
++  if (typeof window === "undefined") return true;
++  if (window.__K3_DISABLE_SIDEBAR_INBOX__ === true) return false;
++  try {
++    const stored = window.localStorage.getItem(K3_SIDEBAR_INBOX_ENABLED_KEY);
++    if (stored === "false" || stored === "0") return false;
++  } catch {
++    return true;
++  }
++  return true;
++}
++
++export function setK3SidebarInboxEnabled(enabled: boolean): void {
++  if (typeof window === "undefined") return;
++  try {
++    if (enabled) {
++      window.localStorage.removeItem(K3_SIDEBAR_INBOX_ENABLED_KEY);
++    } else {
++      window.localStorage.setItem(K3_SIDEBAR_INBOX_ENABLED_KEY, "false");
++    }
++  } catch {
++    // Ignore storage quota or sandbox errors; runtime listeners still observe global override.
++  }
++  if (enabled) {
++    delete window.__K3_DISABLE_SIDEBAR_INBOX__;
++  } else {
++    window.__K3_DISABLE_SIDEBAR_INBOX__ = true;
++  }
++  window.dispatchEvent(new Event(K3_SIDEBAR_INBOX_TOGGLE_EVENT));
++}
++
++function subscribeK3SidebarInboxEnabled(listener: () => void): () => void {
++  if (typeof window === "undefined") return () => {};
++  const onStorage = (event: StorageEvent) => {
++    if (event.key === null || event.key === K3_SIDEBAR_INBOX_ENABLED_KEY) {
++      listener();
++    }
++  };
++  window.addEventListener(K3_SIDEBAR_INBOX_TOGGLE_EVENT, listener);
++  window.addEventListener("storage", onStorage);
++  return () => {
++    window.removeEventListener(K3_SIDEBAR_INBOX_TOGGLE_EVENT, listener);
++    window.removeEventListener("storage", onStorage);
++  };
++}
++
++export function useK3SidebarInboxEnabled(): boolean {
++  return useSyncExternalStore(subscribeK3SidebarInboxEnabled, isK3SidebarInboxEnabled, () => true);
++}
+diff --git a/apps/web/src/k3/sidebarInbox/index.ts b/apps/web/src/k3/sidebarInbox/index.ts
+new file mode 100644
+index 00000000..e723f525
+--- /dev/null
++++ b/apps/web/src/k3/sidebarInbox/index.ts
+@@ -0,0 +1,10 @@
++import "./sidebarInbox.css";
++
++export {
++  K3SidebarInboxEmptyRow,
++  K3SidebarInboxHeader,
++  K3SidebarInboxSpacer,
++} from "./K3SidebarInboxHeader";
++export { K3SidebarInboxRow } from "./K3SidebarInboxRow";
++export { useK3InboxWindow } from "./useK3InboxWindow";
++export { useK3SidebarInbox } from "./useK3SidebarInbox";
+diff --git a/apps/web/src/k3/sidebarInbox/model.ts b/apps/web/src/k3/sidebarInbox/model.ts
+new file mode 100644
+index 00000000..4a061ea9
+--- /dev/null
++++ b/apps/web/src/k3/sidebarInbox/model.ts
+@@ -0,0 +1,673 @@
++import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
++import {
++  hasUnseenCompletion,
++  resolveThreadListRowStatus,
++  type ThreadListStatus,
++} from "@t3tools/client-runtime/state/thread-status";
++import { canSnooze, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
++import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
++import * as DateTime from "effect/DateTime";
++
++import { resolveThreadLastVisitedAt } from "../../components/Sidebar.logic";
++import { isLatestRunSettled } from "../../session-logic";
++
++export type K3InboxCategory = "approval" | "decision" | "unread_report" | "viewed";
++
++export type K3InboxStatusKind =
++  | "approval"
++  | "decision"
++  | "unread_report"
++  | "viewed"
++  | "failed"
++  | "limited"
++  | "working"
++  | "waiting"
++  | "connecting"
++  | "reconnecting"
++  | "offline"
++  | "woke";
++
++export interface K3InboxSessionView {
++  readonly viewedAtIso: string;
++  readonly baseVisitedAtWhenOpened: string | null;
++}
++
++export interface K3InboxReadHold {
++  readonly threadKey: string;
++  readonly completedAt: string;
++  readonly viewedAtIso: string;
++  readonly baseVisitedAtWhenOpened: string | null;
++}
++
++export interface K3InboxItem<TThread extends EnvironmentThreadShell = EnvironmentThreadShell> {
++  readonly thread: TThread;
++  readonly threadKey: string;
++  /** Visual category used for badge/band/counts. A currently-open unread report shows as viewed immediately. */
++  readonly category: K3InboxCategory;
++  /** Sort category keeps a currently-open unread report in place until the user leaves it. */
++  readonly sortCategory: K3InboxCategory;
++  readonly statusKind: K3InboxStatusKind;
++  readonly listStatus: ThreadListStatus;
++  readonly isUnreadReport: boolean;
++  readonly isAttentionBand: boolean;
++  readonly isDeferredDemotion: boolean;
++  readonly canSnoozeRow: boolean;
++  readonly effectiveLastVisitedAt: string | null;
++  readonly viewedAtMs: number | null;
++  readonly waitStartedAtMs: number | null;
++  readonly completedAtMs: number | null;
++  readonly originalIndex: number;
++}
++
++export interface K3InboxCounts {
++  readonly total: number;
++  readonly approval: number;
++  readonly decisionOnly: number;
++  /** Includes approval + decision (判断待ち件数は承認込み). */
++  readonly decision: number;
++  /** Unread successful completions only (報告は未読成功のみ). */
++  readonly unreadReport: number;
++  readonly viewed: number;
++}
++
++export interface K3SidebarInboxModel<
++  TThread extends EnvironmentThreadShell = EnvironmentThreadShell,
++> {
++  readonly items: readonly K3InboxItem<TThread>[];
++  readonly orderedThreads: readonly TThread[];
++  readonly itemByKey: ReadonlyMap<string, K3InboxItem<TThread>>;
++  readonly counts: K3InboxCounts;
++}
++
++export interface BuildK3SidebarInboxModelInput<
++  TThread extends EnvironmentThreadShell = EnvironmentThreadShell,
++> {
++  readonly activeThreads: readonly TThread[];
++  /** All shells (including subagents/side chats) used only to read explicit child wait timestamps. */
++  readonly allThreads?: readonly EnvironmentThreadShell[] | undefined;
++  readonly localLastVisitedAtByKey: Readonly<Record<string, string | undefined>>;
++  readonly sessionViewedAtByKey?: ReadonlyMap<string, K3InboxSessionView> | undefined;
++  readonly readHold?: K3InboxReadHold | null | undefined;
++  readonly routeRowThreadKey?: string | null | undefined;
++  readonly snoozeNow: string;
++}
++
++const CATEGORY_RANK: Record<K3InboxCategory, number> = {
++  approval: 0,
++  decision: 1,
++  unread_report: 2,
++  viewed: 3,
++};
++
++function parseIsoMs(value: string | null | undefined): number | null {
++  if (!value) return null;
++  const parsed = Date.parse(value);
++  return Number.isFinite(parsed) ? parsed : null;
++}
++
++function parseDateTimeUtcMs(value: DateTime.Utc | string | null | undefined): number | null {
++  if (value == null) return null;
++  if (typeof value === "string") return parseIsoMs(value);
++  const ms = DateTime.toEpochMillis(value);
++  return Number.isFinite(ms) ? ms : null;
++}
++
++function threadKeyOf(thread: Pick<EnvironmentThreadShell, "environmentId" | "id">): string {
++  return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
++}
++
++function isExplicitlyMarkedUnread(
++  thread: Pick<EnvironmentThreadShell, "latestRun">,
++  resolvedLastVisitedAt: string | undefined,
++): boolean {
++  const completedAtMs = parseIsoMs(thread.latestRun?.completedAt);
++  const visitedAtMs = parseIsoMs(resolvedLastVisitedAt);
++  return completedAtMs !== null && visitedAtMs !== null && visitedAtMs === completedAtMs - 1;
++}
++
++function isStalePreOpenMarkUnread(
++  baseVisitedAt: string | undefined,
++  openedAtBaseVisitedAt: string | null | undefined,
++): boolean {
++  return (
++    baseVisitedAt !== undefined &&
++    openedAtBaseVisitedAt != null &&
++    baseVisitedAt === openedAtBaseVisitedAt
++  );
++}
++
++function resolveEffectiveLastVisitedAt(input: {
++  readonly thread: EnvironmentThreadShell;
++  readonly threadKey: string;
++  readonly localLastVisitedAt: string | undefined;
++  readonly sessionView: K3InboxSessionView | undefined;
++}): {
++  readonly iso: string | null;
++  readonly ms: number | null;
++  readonly newlyMarkedUnread: boolean;
++} {
++  const baseVisited = resolveThreadLastVisitedAt(
++    input.thread.lastVisitedAt,
++    input.localLastVisitedAt,
++  );
++  const baseMs = parseIsoMs(baseVisited);
++  const markedUnread = isExplicitlyMarkedUnread(input.thread, baseVisited);
++  if (
++    markedUnread &&
++    !isStalePreOpenMarkUnread(baseVisited, input.sessionView?.baseVisitedAtWhenOpened)
++  ) {
++    return { iso: baseVisited ?? null, ms: baseMs, newlyMarkedUnread: true };
++  }
++  const sessionMs = parseIsoMs(input.sessionView?.viewedAtIso);
++  const completedAtMs = parseIsoMs(input.thread.latestRun?.completedAt);
++  // Session view bridges visit-RPC latency (including after opening a marked-unread thread),
++  // but never hides a newer completion.
++  if (
++    sessionMs !== null &&
++    (completedAtMs === null || sessionMs >= completedAtMs) &&
++    (baseMs === null || sessionMs > baseMs)
++  ) {
++    return { iso: input.sessionView?.viewedAtIso ?? null, ms: sessionMs, newlyMarkedUnread: false };
++  }
++  return { iso: baseVisited ?? null, ms: baseMs, newlyMarkedUnread: false };
++}
++
++/** Collects earliest explicit wait-start timestamps rolled up from child subagents/side chats. */
++function buildChildWaitTimestamps(allThreads: readonly EnvironmentThreadShell[] | undefined): {
++  readonly approvalMsByParentKey: ReadonlyMap<string, number>;
++  readonly inputMsByParentKey: ReadonlyMap<string, number>;
++} {
++  const approvalMsByParentKey = new Map<string, number>();
++  const inputMsByParentKey = new Map<string, number>();
++  if (!allThreads || allThreads.length === 0) {
++    return { approvalMsByParentKey, inputMsByParentKey };
++  }
++
++  const byKey = new Map<string, EnvironmentThreadShell>();
++  for (const thread of allThreads) {
++    byKey.set(threadKeyOf(thread), thread);
++  }
++
++  const recordEarliest = (map: Map<string, number>, key: string, timestampMs: number) => {
++    const existing = map.get(key);
++    if (existing === undefined || timestampMs < existing) {
++      map.set(key, timestampMs);
++    }
++  };
++
++  for (const thread of allThreads) {
++    if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
++    const parentId = thread.lineage.parentThreadId;
++    if (parentId === null) continue;
++    if (thread.lineage.relationshipToParent !== "subagent" && thread.lineage.sideChat !== true) {
++      continue;
++    }
++    const request = thread.source?.pendingRuntimeRequest;
++    let approvalMs: number | null = null;
++    let inputMs: number | null = null;
++    if (request != null && request.kind !== "auth_refresh") {
++      const createdAtMs = parseDateTimeUtcMs(request.createdAt);
++      if (createdAtMs !== null) {
++        if (request.kind === "user_input") inputMs = createdAtMs;
++        else approvalMs = createdAtMs;
++      }
++    }
++    const userInputAtMs = parseIsoMs(thread.pendingUserInputAt);
++    if (userInputAtMs !== null && (inputMs === null || userInputAtMs < inputMs)) {
++      inputMs = userInputAtMs;
++    }
++    if (approvalMs === null && inputMs === null) continue;
++
++    let cursorParentId: typeof thread.lineage.parentThreadId = parentId;
++    const seen = new Set<string>([thread.id]);
++    while (cursorParentId !== null && !seen.has(cursorParentId)) {
++      seen.add(cursorParentId);
++      const parentKey = scopedThreadKey(scopeThreadRef(thread.environmentId, cursorParentId));
++      if (approvalMs !== null) recordEarliest(approvalMsByParentKey, parentKey, approvalMs);
++      if (inputMs !== null) recordEarliest(inputMsByParentKey, parentKey, inputMs);
++      const parent = byKey.get(parentKey);
++      cursorParentId =
++        parent &&
++        (parent.lineage.relationshipToParent === "subagent" || parent.lineage.sideChat === true)
++          ? parent.lineage.parentThreadId
++          : null;
++    }
++  }
++
++  return { approvalMsByParentKey, inputMsByParentKey };
++}
++
++function resolveApprovalWaitStartedAtMs(
++  thread: EnvironmentThreadShell,
++  childApprovalMs: number | undefined,
++): number | null {
++  const request = thread.source?.pendingRuntimeRequest;
++  const ownMs =
++    request != null && request.kind !== "user_input" && request.kind !== "auth_refresh"
++      ? parseDateTimeUtcMs(request.createdAt)
++      : null;
++  if (ownMs !== null && childApprovalMs !== undefined) {
++    return Math.min(ownMs, childApprovalMs);
++  }
++  return ownMs ?? childApprovalMs ?? null;
++}
++
++function resolveInputWaitStartedAtMs(
++  thread: EnvironmentThreadShell,
++  childInputMs: number | undefined,
++): number | null {
++  let earliest: number | null = null;
++  const consider = (ms: number | null | undefined) => {
++    if (ms != null && (earliest === null || ms < earliest)) {
++      earliest = ms;
++    }
++  };
++  const request = thread.source?.pendingRuntimeRequest;
++  if (request?.kind === "user_input") {
++    consider(parseDateTimeUtcMs(request.createdAt));
++  }
++  for (const task of thread.pendingBackgroundTasks ?? []) {
++    if (task.needsUserAction === true) {
++      consider(parseIsoMs(task.needsUserActionAt));
++    }
++  }
++  consider(parseIsoMs(thread.pendingUserInputAt));
++  consider(childInputMs);
++  return earliest;
++}
++
++function isSuccessfulUnreadReport(
++  thread: EnvironmentThreadShell,
++  listStatus: ThreadListStatus,
++  effectiveLastVisitedAt: string | null,
++): boolean {
++  if (listStatus !== "ready") return false;
++  if (thread.latestRun?.status !== "completed") return false;
++  if (thread.runtime?.status === "failed") return false;
++  if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return false;
++  return hasUnseenCompletion({
++    latestRun: thread.latestRun,
++    lastVisitedAt: effectiveLastVisitedAt,
++  });
++}
++
++function isPlanReadyDecision(
++  thread: EnvironmentThreadShell,
++  listStatus: ThreadListStatus,
++): boolean {
++  if (listStatus !== "ready") return false;
++  if (thread.hasPendingUserInput) return false;
++  if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return false;
++  return (
++    thread.interactionMode === "plan" &&
++    isLatestRunSettled(thread.latestRun, thread.runtime) &&
++    thread.hasActionableProposedPlan
++  );
++}
++
++function isReadHoldActive(
++  readHold: K3InboxReadHold | null | undefined,
++  routeRowThreadKey: string | null | undefined,
++  threadKey: string,
++  thread: EnvironmentThreadShell,
++  listStatus: ThreadListStatus,
++  baseLastVisitedAt: string | undefined,
++): boolean {
++  if (!readHold) return false;
++  if (readHold.threadKey !== threadKey) return false;
++  if (routeRowThreadKey !== threadKey) return false;
++  if (listStatus !== "ready") return false;
++  if (thread.latestRun?.status !== "completed") return false;
++  if (thread.latestRun.completedAt !== readHold.completedAt) return false;
++  if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return false;
++  if (
++    isExplicitlyMarkedUnread(thread, baseLastVisitedAt) &&
++    !isStalePreOpenMarkUnread(baseLastVisitedAt, readHold.baseVisitedAtWhenOpened)
++  ) {
++    return false;
++  }
++  return true;
++}
++
++function compareInboxItems<TThread extends EnvironmentThreadShell>(
++  left: K3InboxItem<TThread>,
++  right: K3InboxItem<TThread>,
++): number {
++  const rankDiff = CATEGORY_RANK[left.sortCategory] - CATEGORY_RANK[right.sortCategory];
++  if (rankDiff !== 0) return rankDiff;
++
++  switch (left.sortCategory) {
++    case "approval":
++    case "decision": {
++      if (left.waitStartedAtMs !== null && right.waitStartedAtMs !== null) {
++        if (left.waitStartedAtMs !== right.waitStartedAtMs) {
++          return left.waitStartedAtMs - right.waitStartedAtMs;
++        }
++      } else if (left.waitStartedAtMs !== null) {
++        return -1;
++      } else if (right.waitStartedAtMs !== null) {
++        return 1;
++      }
++      return left.originalIndex - right.originalIndex;
++    }
++    case "unread_report": {
++      if (left.completedAtMs !== null && right.completedAtMs !== null) {
++        if (left.completedAtMs !== right.completedAtMs) {
++          return right.completedAtMs - left.completedAtMs;
++        }
++      } else if (left.completedAtMs !== null) {
++        return -1;
++      } else if (right.completedAtMs !== null) {
++        return 1;
++      }
++      return left.originalIndex - right.originalIndex;
++    }
++    case "viewed": {
++      if (left.viewedAtMs !== null && right.viewedAtMs !== null) {
++        if (left.viewedAtMs !== right.viewedAtMs) {
++          return right.viewedAtMs - left.viewedAtMs;
++        }
++      } else if (left.viewedAtMs !== null) {
++        return -1;
++      } else if (right.viewedAtMs !== null) {
++        return 1;
++      }
++      return left.originalIndex - right.originalIndex;
++    }
++  }
++}
++
++export function buildK3SidebarInboxModel<TThread extends EnvironmentThreadShell>(
++  input: BuildK3SidebarInboxModelInput<TThread>,
++): K3SidebarInboxModel<TThread> {
++  const { approvalMsByParentKey, inputMsByParentKey } = buildChildWaitTimestamps(input.allThreads);
++  const groupedItems: K3InboxItem<TThread>[] = [];
++  const ungroupedItems: K3InboxItem<TThread>[] = [];
++  const seenKeys = new Set<string>();
++
++  let approvalCount = 0;
++  let decisionOnlyCount = 0;
++  let unreadReportCount = 0;
++  let viewedCount = 0;
++
++  for (let index = 0; index < input.activeThreads.length; index += 1) {
++    const thread = input.activeThreads[index]!;
++    const threadKey = threadKeyOf(thread);
++    // Guarantee one item per conversation even if upstream ever passes a duplicate reference.
++    if (seenKeys.has(threadKey)) continue;
++    seenKeys.add(threadKey);
++
++    const baseLastVisitedAt = resolveThreadLastVisitedAt(
++      thread.lastVisitedAt,
++      input.localLastVisitedAtByKey[threadKey],
++    );
++    const effectiveVisit = resolveEffectiveLastVisitedAt({
++      thread,
++      threadKey,
++      localLastVisitedAt: input.localLastVisitedAtByKey[threadKey],
++      sessionView: input.sessionViewedAtByKey?.get(threadKey),
++    });
++
++    const listStatus = resolveThreadListRowStatus({
++      ...thread,
++      lastVisitedAt: effectiveVisit.iso,
++    });
++    const completedAtMs = parseIsoMs(thread.latestRun?.completedAt);
++
++    let category: K3InboxCategory;
++    let sortCategory: K3InboxCategory;
++    let statusKind: K3InboxStatusKind;
++    let waitStartedAtMs: number | null = null;
++    let isDeferredDemotion = false;
++    let effectiveLastVisitedAt = effectiveVisit.iso;
++    const openedAtMs =
++      !effectiveVisit.newlyMarkedUnread &&
++      thread.opens?.openedAt != null &&
++      Number.isFinite(thread.opens.openedAt)
++        ? thread.opens.openedAt
++        : null;
++    let viewedAtMs =
++      effectiveVisit.ms !== null && openedAtMs !== null
++        ? Math.max(effectiveVisit.ms, openedAtMs)
++        : (effectiveVisit.ms ?? openedAtMs);
++
++    const wokeAtIso = threadWokeAt(thread, { now: input.snoozeNow });
++    const wokeAtMs = parseIsoMs(wokeAtIso);
++    const isWoke =
++      wokeAtMs !== null &&
++      (effectiveVisit.ms === null || effectiveVisit.ms < wokeAtMs) &&
++      thread.settledOverride !== "settled";
++    const wokeOverridesUnread =
++      isWoke && (completedAtMs === null || wokeAtMs === null || completedAtMs <= wokeAtMs);
++
++    if (listStatus === "approval") {
++      category = "approval";
++      sortCategory = "approval";
++      statusKind = "approval";
++      waitStartedAtMs = resolveApprovalWaitStartedAtMs(
++        thread,
++        approvalMsByParentKey.get(threadKey),
++      );
++      approvalCount += 1;
++    } else if (listStatus === "input") {
++      category = "decision";
++      sortCategory = "decision";
++      statusKind = "decision";
++      waitStartedAtMs = resolveInputWaitStartedAtMs(thread, inputMsByParentKey.get(threadKey));
++      decisionOnlyCount += 1;
++    } else if (listStatus === "request") {
++      category = "decision";
++      sortCategory = "decision";
++      statusKind = "decision";
++      waitStartedAtMs = null;
++      decisionOnlyCount += 1;
++    } else if (isPlanReadyDecision(thread, listStatus)) {
++      category = "decision";
++      sortCategory = "decision";
++      statusKind = "decision";
++      waitStartedAtMs = completedAtMs;
++      decisionOnlyCount += 1;
++    } else if (
++      !wokeOverridesUnread &&
++      isReadHoldActive(
++        input.readHold,
++        input.routeRowThreadKey,
++        threadKey,
++        thread,
++        listStatus,
++        baseLastVisitedAt,
++      )
++    ) {
++      // Viewing an unread completion updates badge/count immediately, while holding row position until navigation away.
++      category = "viewed";
++      sortCategory = "unread_report";
++      statusKind = "viewed";
++      isDeferredDemotion = true;
++      const holdVisitedIso = input.readHold!.viewedAtIso;
++      const holdVisitedMs = parseIsoMs(holdVisitedIso);
++      if (holdVisitedMs !== null && (viewedAtMs === null || holdVisitedMs > viewedAtMs)) {
++        effectiveLastVisitedAt = holdVisitedIso;
++        viewedAtMs = holdVisitedMs;
++      }
++      viewedCount += 1;
++    } else if (
++      !wokeOverridesUnread &&
++      isSuccessfulUnreadReport(thread, listStatus, effectiveVisit.iso)
++    ) {
++      category = "unread_report";
++      sortCategory = "unread_report";
++      statusKind = "unread_report";
++      unreadReportCount += 1;
++    } else {
++      category = "viewed";
++      sortCategory = "viewed";
++      viewedCount += 1;
++      if (listStatus === "failed") statusKind = "failed";
++      else if (listStatus === "limited") statusKind = "limited";
++      else if (listStatus === "connecting") statusKind = "connecting";
++      else if (listStatus === "reconnecting") statusKind = "reconnecting";
++      else if (listStatus === "offline") statusKind = "offline";
++      else if (listStatus === "preparing" || listStatus === "working") statusKind = "working";
++      else if (listStatus === "waiting") statusKind = "waiting";
++      else if (isWoke) statusKind = "woke";
++      else statusKind = "viewed";
++    }
++
++    const item: K3InboxItem<TThread> = {
++      thread,
++      threadKey,
++      category,
++      sortCategory,
++      statusKind,
++      listStatus,
++      isUnreadReport: category === "unread_report",
++      isAttentionBand: category === "approval" || category === "decision",
++      isDeferredDemotion,
++      canSnoozeRow: canSnooze(thread, { now: input.snoozeNow }),
++      effectiveLastVisitedAt,
++      viewedAtMs,
++      waitStartedAtMs,
++      completedAtMs,
++      originalIndex: index,
++    };
++
++    if (thread.group != null) {
++      groupedItems.push(item);
++    } else {
++      ungroupedItems.push(item);
++    }
++  }
++
++  ungroupedItems.sort(compareInboxItems);
++  // Active lists thread groups before ungrouped threads so upstream drag bounds stay valid.
++  const items = groupedItems.length === 0 ? ungroupedItems : [...groupedItems, ...ungroupedItems];
++  const itemByKey = new Map<string, K3InboxItem<TThread>>();
++  const orderedThreads: TThread[] = [];
++  for (const item of items) {
++    itemByKey.set(item.threadKey, item);
++    orderedThreads.push(item.thread);
++  }
++
++  return {
++    items,
++    orderedThreads,
++    itemByKey,
++    counts: {
++      total: items.length,
++      approval: approvalCount,
++      decisionOnly: decisionOnlyCount,
++      decision: approvalCount + decisionOnlyCount,
++      unreadReport: unreadReportCount,
++      viewed: viewedCount,
++    },
++  };
++}
++
++export function formatK3InboxViewedLabel(viewedAtMs: number | null, nowMs: number): string {
++  if (viewedAtMs === null || !Number.isFinite(viewedAtMs)) {
++    return "閲覧済み";
++  }
++  const diffMs = Math.max(0, nowMs - viewedAtMs);
++  const minutes = Math.floor(diffMs / 60_000);
++  if (minutes < 1) {
++    return "たった今閲覧";
++  }
++  if (minutes < 60) {
++    return `${minutes}分前に閲覧`;
++  }
++  const hours = Math.floor(minutes / 60);
++  if (hours < 24) {
++    return `${hours}時間前に閲覧`;
++  }
++  const days = Math.floor(hours / 24);
++  if (days < 7) {
++    return `${days}日前に閲覧`;
++  }
++  const weeks = Math.floor(days / 7);
++  return `${weeks}週間前に閲覧`;
++}
++
++export function resolveK3InboxStatusText(
++  item: Pick<K3InboxItem, "statusKind" | "viewedAtMs">,
++  nowMs: number,
++): string {
++  switch (item.statusKind) {
++    case "approval":
++      return "承認待ち";
++    case "decision":
++      return "判断待ち";
++    case "unread_report":
++      return "完了報告";
++    case "failed":
++      return "エラー";
++    case "limited":
++      return "上限到達";
++    case "working":
++      return "実行中";
++    case "waiting":
++      return "待機中";
++    case "connecting":
++      return "接続中";
++    case "reconnecting":
++      return "再接続中";
++    case "offline":
++      return "オフライン";
++    case "woke":
++      return "再通知";
++    case "viewed":
++      return formatK3InboxViewedLabel(item.viewedAtMs, nowMs);
++  }
++}
++
++export function isCandidateUnreadCompletion(
++  thread: EnvironmentThreadShell,
++  localLastVisitedAt: string | undefined,
++  sessionView: K3InboxSessionView | undefined,
++  snoozeNow: string,
++): boolean {
++  const effectiveVisit = resolveEffectiveLastVisitedAt({
++    thread,
++    threadKey: threadKeyOf(thread),
++    localLastVisitedAt,
++    sessionView,
++  });
++  const listStatus = resolveThreadListRowStatus({
++    ...thread,
++    lastVisitedAt: effectiveVisit.iso,
++  });
++  const wokeAtIso = threadWokeAt(thread, { now: snoozeNow });
++  const wokeAtMs = parseIsoMs(wokeAtIso);
++  const completedAtMs = parseIsoMs(thread.latestRun?.completedAt);
++  const isWoke =
++    wokeAtMs !== null &&
++    (effectiveVisit.ms === null || effectiveVisit.ms < wokeAtMs) &&
++    thread.settledOverride !== "settled";
++  if (isWoke && (completedAtMs === null || completedAtMs <= wokeAtMs)) {
++    return false;
++  }
++  return isSuccessfulUnreadReport(thread, listStatus, effectiveVisit.iso);
++}
++
++export function isInboxPendingAttention(
++  thread: EnvironmentThreadShell,
++  localLastVisitedAt: string | undefined,
++  sessionView: K3InboxSessionView | undefined,
++): boolean {
++  const effectiveVisit = resolveEffectiveLastVisitedAt({
++    thread,
++    threadKey: threadKeyOf(thread),
++    localLastVisitedAt,
++    sessionView,
++  });
++  const listStatus = resolveThreadListRowStatus({
++    ...thread,
++    lastVisitedAt: effectiveVisit.iso,
++  });
++  return (
++    listStatus === "approval" ||
++    listStatus === "input" ||
++    listStatus === "request" ||
++    isPlanReadyDecision(thread, listStatus)
++  );
++}
+diff --git a/apps/web/src/k3/sidebarInbox/sidebarInbox.css b/apps/web/src/k3/sidebarInbox/sidebarInbox.css
+new file mode 100644
+index 00000000..1fbba2de
+--- /dev/null
++++ b/apps/web/src/k3/sidebarInbox/sidebarInbox.css
+@@ -0,0 +1,320 @@
++/*
++ * K3 Sidebar Inbox theme styles.
++ * Uses data-k3-inbox-* attribute selectors so components stay on standard Tailwind tokens,
++ * light/dark themes both work, and external K3 theme CSS never produces double borders.
++ */
++
++:root {
++  --k3-inbox-border: rgba(124, 58, 237, 0.28);
++  --k3-inbox-surface: rgba(139, 92, 246, 0.055);
++  --k3-inbox-header-hover: rgba(139, 92, 246, 0.08);
++  --k3-inbox-divider: rgba(124, 58, 237, 0.14);
++  --k3-inbox-band-bg: rgba(139, 92, 246, 0.115);
++  --k3-inbox-band-hover: rgba(139, 92, 246, 0.17);
++  --k3-inbox-row-hover: rgba(139, 92, 246, 0.08);
++  --k3-inbox-active-bg: rgba(139, 92, 246, 0.19);
++  --k3-inbox-selected-bg: rgba(139, 92, 246, 0.14);
++  --k3-inbox-accent: #7c3aed;
++  --k3-inbox-accent-soft: #6d28d9;
++  --k3-inbox-dot: #8b5cf6;
++  --k3-inbox-focus-ring: #7c3aed;
++  --k3-inbox-title: var(--sidebar-foreground, #18181b);
++  --k3-inbox-viewed-title: color-mix(in srgb, var(--sidebar-foreground, #18181b) 74%, transparent);
++  --k3-inbox-viewed-meta: color-mix(in srgb, var(--sidebar-foreground, #18181b) 64%, transparent);
++  --k3-working-border: rgba(56, 189, 248, 0.34);
++  --k3-working-surface: rgba(56, 189, 248, 0.075);
++  --k3-working-accent: #0284c7;
++  --k3-settled-border: rgba(52, 211, 153, 0.32);
++  --k3-settled-surface: rgba(16, 185, 129, 0.065);
++  --k3-settled-accent: #059669;
++}
++
++.dark {
++  --k3-inbox-border: rgba(167, 139, 250, 0.34);
++  --k3-inbox-surface: rgba(139, 92, 246, 0.09);
++  --k3-inbox-header-hover: rgba(167, 139, 250, 0.1);
++  --k3-inbox-divider: rgba(167, 139, 250, 0.16);
++  --k3-inbox-band-bg: rgba(139, 92, 246, 0.18);
++  --k3-inbox-band-hover: rgba(139, 92, 246, 0.25);
++  --k3-inbox-row-hover: rgba(167, 139, 250, 0.1);
++  --k3-inbox-active-bg: rgba(167, 139, 250, 0.24);
++  --k3-inbox-selected-bg: rgba(167, 139, 250, 0.16);
++  --k3-inbox-accent: #c4b5fd;
++  --k3-inbox-accent-soft: #ddd6fe;
++  --k3-inbox-dot: #a855f7;
++  --k3-inbox-focus-ring: #c4b5fd;
++  --k3-inbox-title: var(--sidebar-foreground, #f4f4f5);
++  --k3-inbox-viewed-title: color-mix(in srgb, var(--sidebar-foreground, #f4f4f5) 76%, transparent);
++  --k3-inbox-viewed-meta: color-mix(in srgb, var(--sidebar-foreground, #f4f4f5) 70%, transparent);
++  --k3-working-border: rgba(56, 189, 248, 0.34);
++  --k3-working-surface: rgba(14, 165, 233, 0.09);
++  --k3-working-accent: #7dd3fc;
++  --k3-settled-border: rgba(52, 211, 153, 0.3);
++  --k3-settled-surface: rgba(16, 185, 129, 0.08);
++  --k3-settled-accent: #6ee7b7;
++}
++
++/* Single rounded purple box housing inbox header + rows without double borders */
++[data-k3-inbox-box="header"] {
++  border-style: solid;
++  border-color: var(--k3-inbox-border);
++  border-width: 1px 1px 0 1px;
++  border-radius: 10px 10px 0 0;
++  background: var(--k3-inbox-surface);
++  box-shadow: none;
++  margin-top: 2px;
++  overflow: hidden;
++}
++
++[data-k3-inbox-box="header"][data-k3-inbox-closed="true"] {
++  border-width: 1px;
++  border-radius: 10px;
++  margin-bottom: 10px;
++}
++
++[data-k3-inbox-part="header-button"] {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 6px;
++  width: 100%;
++  min-height: 42px;
++  padding: 6px 10px;
++  border: 0;
++  background: transparent;
++  box-shadow: none;
++  color: var(--k3-inbox-title);
++  text-align: left;
++  cursor: pointer;
++}
++
++[data-k3-inbox-part="header-button"]:hover {
++  background: var(--k3-inbox-header-hover);
++}
++
++[data-k3-inbox-part="header-button"]:focus-visible {
++  outline: none;
++  box-shadow: inset 0 0 0 2px var(--k3-inbox-focus-ring);
++  border-radius: 9px;
++}
++
++[data-k3-inbox-part="header-title"] {
++  font-size: 13px;
++}
++
++[data-k3-inbox-part="header-total"],
++[data-k3-inbox-part="header-report"] {
++  color: var(--k3-inbox-accent);
++}
++
++[data-k3-inbox-part="header-decision"] {
++  color: var(--k3-inbox-accent-soft);
++}
++
++/* Keep Active thread groups and their outline members inside the same unbroken purple box */
++[data-k3-sidebar-inbox-list="true"] > li:has(> button[data-sidebar-row^="group:active:"]),
++[data-k3-sidebar-inbox-list="true"]
++  > li[data-sidebar-section="active"]:not([data-k3-inbox-row="true"]) {
++  border-style: solid !important;
++  border-color: var(--k3-inbox-border) !important;
++  border-width: 0 1px !important;
++  border-radius: 0 !important;
++  background: var(--k3-inbox-surface) !important;
++  box-shadow: none !important;
++  margin: -1px 0 0 0 !important;
++  padding-left: 4px !important;
++  padding-right: 4px !important;
++}
++
++[data-k3-sidebar-inbox-list="true"]
++  > li:has(> button[data-sidebar-row^="group:active:"]):not(
++    :has(~ li[data-sidebar-section="active"])
++  ):not(:has(~ li:has(> button[data-sidebar-row^="group:active:"]))),
++[data-k3-sidebar-inbox-list="true"]
++  > li[data-sidebar-section="active"]:not([data-k3-inbox-row="true"]):not(
++    :has(~ li[data-sidebar-section="active"])
++  ):not(:has(~ li:has(> button[data-sidebar-row^="group:active:"]))) {
++  border-bottom-width: 1px !important;
++  border-radius: 0 0 10px 10px !important;
++  margin-bottom: 10px !important;
++  padding-bottom: 4px !important;
++  overflow: hidden;
++}
++
++/* Neutralize external K3 theme card borders/shadows on inbox rows to avoid double framing */
++[data-k3-inbox-row="true"],
++[data-k3-inbox-spacer] {
++  border-style: solid !important;
++  border-color: var(--k3-inbox-border) !important;
++  border-width: 0 1px !important;
++  border-radius: 0 !important;
++  background: var(--k3-inbox-surface) !important;
++  padding: 0 !important;
++  margin: -1px 0 0 0 !important;
++}
++
++[data-k3-inbox-row="true"]:not([data-k3-inbox-dragging="true"]),
++[data-k3-inbox-spacer] {
++  box-shadow: none !important;
++}
++
++[data-k3-inbox-row="true"][data-k3-inbox-last="true"],
++[data-k3-inbox-spacer][data-k3-inbox-last="true"] {
++  border-bottom-width: 1px !important;
++  border-radius: 0 0 10px 10px !important;
++  margin-bottom: 10px !important;
++  overflow: hidden;
++}
++
++[data-k3-inbox-part="row-surface"] {
++  position: relative;
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  width: 100%;
++  min-height: 40px;
++  height: 40px;
++  padding: 0 10px 0 12px;
++  border: 0 !important;
++  border-radius: 0 !important;
++  box-shadow: none !important;
++  background: transparent;
++  color: var(--k3-inbox-title);
++  text-align: left;
++  cursor: pointer;
++  user-select: none;
++  outline: none;
++}
++
++[data-k3-inbox-part="row-surface"][data-k3-inbox-band="true"] {
++  background: var(--k3-inbox-band-bg);
++}
++
++[data-k3-inbox-part="row-surface"][data-k3-inbox-band="true"]:hover {
++  background: var(--k3-inbox-band-hover);
++}
++
++[data-k3-inbox-part="row-surface"][data-k3-inbox-band="false"]:hover {
++  background: var(--k3-inbox-row-hover);
++}
++
++[data-k3-inbox-part="row-surface"][data-k3-inbox-band-end="true"]::after {
++  content: "";
++  position: absolute;
++  left: 10px;
++  right: 10px;
++  bottom: 0;
++  height: 1px;
++  background: var(--k3-inbox-divider);
++  pointer-events: none;
++}
++
++/* Selected (active route or multi-select) is visually distinct from keyboard focus */
++[data-k3-inbox-part="row-surface"][data-k3-inbox-selected="true"] {
++  background: var(--k3-inbox-selected-bg) !important;
++  box-shadow: inset 0 0 0 1px var(--k3-inbox-border) !important;
++}
++
++[data-k3-inbox-part="row-surface"][data-k3-inbox-active="true"] {
++  background: var(--k3-inbox-active-bg) !important;
++}
++
++[data-k3-inbox-part="row-surface"][data-k3-inbox-active="true"]::before {
++  content: "";
++  position: absolute;
++  left: 0;
++  top: 5px;
++  bottom: 5px;
++  width: 3px;
++  border-radius: 0 2px 2px 0;
++  background: var(--k3-inbox-dot);
++  pointer-events: none;
++}
++
++[data-k3-inbox-part="row-surface"]:focus-visible {
++  outline: none;
++  box-shadow: inset 0 0 0 2px var(--k3-inbox-focus-ring) !important;
++  z-index: 2;
++}
++
++[data-k3-inbox-part="row-surface"][data-k3-inbox-file-drag="true"] {
++  box-shadow: inset 0 0 0 1.5px var(--k3-inbox-focus-ring) !important;
++}
++
++[data-k3-inbox-part="row-title"] {
++  font-size: 13.5px;
++  color: var(--k3-inbox-title);
++}
++
++[data-k3-inbox-part="row-title"][data-k3-inbox-muted="true"] {
++  color: var(--k3-inbox-viewed-title);
++}
++
++[data-k3-inbox-part="row-status"] {
++  font-size: 11.5px;
++}
++
++[data-k3-inbox-part="row-status"][data-k3-inbox-tone="muted"] {
++  color: var(--k3-inbox-viewed-meta);
++}
++
++[data-k3-inbox-part="row-status"][data-k3-inbox-tone="decision"] {
++  color: var(--k3-inbox-accent-soft);
++}
++
++[data-k3-inbox-part="row-status"][data-k3-inbox-tone="report"] {
++  color: var(--k3-inbox-accent);
++}
++
++[data-k3-inbox-part="unread-dot"] {
++  width: 7px;
++  height: 7px;
++  background: var(--k3-inbox-dot);
++}
++
++[data-k3-inbox-box="empty"] {
++  border-style: solid;
++  border-color: var(--k3-inbox-border);
++  border-width: 0 1px 1px 1px;
++  border-radius: 0 0 10px 10px;
++  background: var(--k3-inbox-surface);
++  color: var(--k3-inbox-viewed-meta);
++  min-height: 40px;
++  margin-top: -1px;
++  margin-bottom: 10px;
++  display: flex;
++  align-items: center;
++  padding: 0 12px;
++  font-size: 12px;
++}
++
++/* Low-specificity shelf accents & ~10px spacing so external K3 theme CSS never double-frames */
++:where([data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-working-header"]) {
++  border: 1px solid var(--k3-working-border);
++  border-radius: 10px;
++  background: var(--k3-working-surface);
++  padding: 0 6px;
++}
++
++:where([data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-working-header"] button) {
++  color: var(--k3-working-accent);
++}
++
++:where(
++  [data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-working-header"]:not(.mt-auto),
++  [data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-snoozed-header"]:not(.mt-auto),
++  [data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-settled-header"]:not(.mt-auto)
++) {
++  margin-top: 10px;
++}
++
++:where([data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-settled-header"]) {
++  border: 1px solid var(--k3-settled-border);
++  border-radius: 10px;
++  background: var(--k3-settled-surface);
++  padding: 0 6px;
++}
++
++:where([data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-settled-header"] button) {
++  color: var(--k3-settled-accent);
++}
+diff --git a/apps/web/src/k3/sidebarInbox/useK3InboxWindow.ts b/apps/web/src/k3/sidebarInbox/useK3InboxWindow.ts
+new file mode 100644
+index 00000000..6dfd3900
+--- /dev/null
++++ b/apps/web/src/k3/sidebarInbox/useK3InboxWindow.ts
+@@ -0,0 +1,147 @@
++import { useEffect, useState } from "react";
++
++import { observeResize } from "~/lib/observeResize";
++
++const K3_INBOX_WINDOW_THRESHOLD = 80;
++const K3_INBOX_ROW_PITCH_PX = 40;
++const K3_INBOX_OVERSCAN = 10;
++
++export interface K3InboxWindowRange {
++  readonly windowed: boolean;
++  readonly startIndex: number;
++  readonly endIndex: number;
++  readonly topSpacerPx: number;
++  readonly bottomSpacerPx: number;
++}
++
++function findScrollContainer(element: HTMLElement | null): HTMLElement | null {
++  let cursor = element?.parentElement ?? null;
++  while (cursor !== null) {
++    const overflowY = getComputedStyle(cursor).overflowY;
++    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
++      return cursor;
++    }
++    cursor = cursor.parentElement;
++  }
++  return null;
++}
++
++function resolveUngroupedStartTopInScroll(anchor: HTMLElement, scroller: HTMLElement): number {
++  const list = anchor.parentElement;
++  const firstUngrouped =
++    list?.querySelector<HTMLElement>(
++      ':scope > li[data-k3-inbox-row="true"], :scope > li[data-k3-inbox-spacer]',
++    ) ?? null;
++  const scrollerTop = scroller.getBoundingClientRect().top;
++  if (firstUngrouped !== null) {
++    const rowTop =
++      list !== null && firstUngrouped.offsetParent === list
++        ? list.getBoundingClientRect().top + firstUngrouped.offsetTop
++        : firstUngrouped.getBoundingClientRect().top;
++    return rowTop - scrollerTop + scroller.scrollTop;
++  }
++  return anchor.getBoundingClientRect().bottom - scrollerTop + scroller.scrollTop;
++}
++
++function computeWindow(
++  anchor: HTMLElement | null,
++  scroller: HTMLElement | null,
++  itemCount: number,
++): { readonly startIndex: number; readonly endIndex: number } {
++  const maxViewport =
++    typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 1200;
++  const rawHeight = scroller?.clientHeight ?? maxViewport;
++  const viewportHeight = Math.min(Math.max(rawHeight, 320), maxViewport);
++  let relativeScrollTop = scroller?.scrollTop ?? 0;
++  if (anchor !== null && scroller !== null) {
++    const startTopInScroll = resolveUngroupedStartTopInScroll(anchor, scroller);
++    relativeScrollTop = Math.max(0, scroller.scrollTop - startTopInScroll);
++  }
++  const firstVisible = Math.min(
++    Math.max(0, itemCount - 1),
++    Math.floor(relativeScrollTop / K3_INBOX_ROW_PITCH_PX),
++  );
++  const visibleCount = Math.ceil(viewportHeight / K3_INBOX_ROW_PITCH_PX);
++  const startIndex = Math.max(0, firstVisible - K3_INBOX_OVERSCAN);
++  const endIndex = Math.min(itemCount, firstVisible + visibleCount + K3_INBOX_OVERSCAN);
++  return { startIndex, endIndex };
++}
++
++/**
++ * Lightweight fixed-40px visible window that activates only when an expanded inbox
++ * holds more than 80 ungrouped items, keeping 1000-thread collapse/expand/select fast
++ * without introducing a heavy custom virtualizer.
++ */
++export function useK3InboxWindow(input: {
++  readonly enabled: boolean;
++  readonly expanded: boolean;
++  readonly ungroupedCount: number;
++  readonly anchorElement: HTMLElement | null;
++}): K3InboxWindowRange {
++  const shouldWindow =
++    input.enabled && input.expanded && input.ungroupedCount > K3_INBOX_WINDOW_THRESHOLD;
++  const [range, setRange] = useState<{ readonly startIndex: number; readonly endIndex: number }>({
++    startIndex: 0,
++    endIndex: 40,
++  });
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to scroll/resize of the sidebar viewport and list only when >80 inbox rows are open
++  useEffect(() => {
++    if (!shouldWindow) return;
++    const scroller = findScrollContainer(input.anchorElement);
++    const list = input.anchorElement?.parentElement ?? null;
++    let frameId: number | null = null;
++    const update = () => {
++      if (frameId !== null) {
++        cancelAnimationFrame(frameId);
++        frameId = null;
++      }
++      const next = computeWindow(input.anchorElement, scroller, input.ungroupedCount);
++      setRange((current) =>
++        current.startIndex === next.startIndex && current.endIndex === next.endIndex
++          ? current
++          : next,
++      );
++    };
++    const schedule = () => {
++      if (frameId === null) {
++        frameId = requestAnimationFrame(update);
++      }
++    };
++    update();
++    if (scroller !== null) {
++      scroller.addEventListener("scroll", schedule, { passive: true });
++    }
++    const resizeTargets: HTMLElement[] = [];
++    if (scroller !== null) resizeTargets.push(scroller);
++    if (list !== null && list !== scroller) resizeTargets.push(list);
++    const stopResize = resizeTargets.length > 0 ? observeResize(resizeTargets, update) : null;
++    return () => {
++      if (frameId !== null) cancelAnimationFrame(frameId);
++      if (scroller !== null) {
++        scroller.removeEventListener("scroll", schedule);
++      }
++      stopResize?.();
++    };
++  }, [shouldWindow, input.anchorElement, input.ungroupedCount]);
++
++  if (!shouldWindow) {
++    return {
++      windowed: false,
++      startIndex: 0,
++      endIndex: input.ungroupedCount,
++      topSpacerPx: 0,
++      bottomSpacerPx: 0,
++    };
++  }
++
++  const clampedStart = Math.min(range.startIndex, input.ungroupedCount);
++  const clampedEnd = Math.min(Math.max(range.endIndex, clampedStart), input.ungroupedCount);
++  return {
++    windowed: true,
++    startIndex: clampedStart,
++    endIndex: clampedEnd,
++    topSpacerPx: clampedStart * K3_INBOX_ROW_PITCH_PX,
++    bottomSpacerPx: Math.max(0, input.ungroupedCount - clampedEnd) * K3_INBOX_ROW_PITCH_PX,
++  };
++}
+diff --git a/apps/web/src/k3/sidebarInbox/useK3SidebarInbox.ts b/apps/web/src/k3/sidebarInbox/useK3SidebarInbox.ts
+new file mode 100644
+index 00000000..c41f60b8
+--- /dev/null
++++ b/apps/web/src/k3/sidebarInbox/useK3SidebarInbox.ts
+@@ -0,0 +1,252 @@
++import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
++import * as Schema from "effect/Schema";
++import { useEffect, useState } from "react";
++
++import { resolveThreadLastVisitedAt } from "../../components/Sidebar.logic";
++import { useLocalStorage } from "../../hooks/useLocalStorage";
++import { useUiStateStore } from "../../uiStateStore";
++import { K3_SIDEBAR_INBOX_EXPANDED_KEY, useK3SidebarInboxEnabled } from "./config";
++import {
++  buildK3SidebarInboxModel,
++  isCandidateUnreadCompletion,
++  isInboxPendingAttention,
++  type K3InboxReadHold,
++  type K3InboxSessionView,
++  type K3SidebarInboxModel,
++} from "./model";
++
++export interface UseK3SidebarInboxInput<TThread extends EnvironmentThreadShell> {
++  /** True only for the unified Active list (false in boring folder mode). */
++  readonly active: boolean;
++  readonly activeThreads: readonly TThread[];
++  readonly allThreads: readonly EnvironmentThreadShell[];
++  readonly routeRowThreadKey: string | null;
++  readonly snoozeNow: string;
++}
++
++export interface UseK3SidebarInboxResult<TThread extends EnvironmentThreadShell> {
++  readonly enabled: boolean;
++  readonly expanded: boolean;
++  readonly toggleExpanded: () => void;
++  readonly model: K3SidebarInboxModel<TThread> | null;
++  readonly visibleActiveThreads: readonly TThread[];
++  readonly notifyMarkThreadUnread: (threadKey: string) => void;
++}
++
++const EMPTY_SESSION_VIEWS: ReadonlyMap<string, K3InboxSessionView> = new Map();
++// Brief dwell before promoting a revisited already-viewed thread so rapid keyboard
++// Next/Previous traversal never reshuffles the list mid-step or traps between two rows.
++const K3_INBOX_REVISIT_DWELL_MS = 1500;
++
++function threadKeyOf(thread: Pick<EnvironmentThreadShell, "environmentId" | "id">): string {
++  return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
++}
++
++export function useK3SidebarInbox<TThread extends EnvironmentThreadShell>(
++  input: UseK3SidebarInboxInput<TThread>,
++): UseK3SidebarInboxResult<TThread> {
++  const featureEnabled = useK3SidebarInboxEnabled();
++  const enabled = featureEnabled && input.active;
++  const [expanded, setExpanded] = useLocalStorage(
++    K3_SIDEBAR_INBOX_EXPANDED_KEY,
++    true,
++    Schema.Boolean,
++  );
++  const localLastVisitedAtByKey = useUiStateStore((state) => state.threadLastVisitedAtById);
++  const [readHold, setReadHold] = useState<K3InboxReadHold | null>(null);
++  const [sessionViewedAtByKey, setSessionViewedAtByKey] =
++    useState<ReadonlyMap<string, K3InboxSessionView>>(EMPTY_SESSION_VIEWS);
++  // Start unobserved so direct deep-links and late-arriving shells still trigger readHold & session view.
++  const [observedRouteKey, setObservedRouteKey] = useState<string | null>(null);
++
++  // Release stale pre-open mark-unread suppression once local or server visit sync has advanced baseVisitedAt,
++  // so a subsequent mark-unread from the chat header or another device is never misclassified as stale.
++  let syncedSessionViews = sessionViewedAtByKey;
++  let syncedReadHold = readHold;
++  if (enabled && (sessionViewedAtByKey.size > 0 || readHold !== null)) {
++    let viewsMutated: Map<string, K3InboxSessionView> | null = null;
++    for (const [key, entry] of sessionViewedAtByKey) {
++      if (entry.baseVisitedAtWhenOpened === null) continue;
++      const candidate = input.allThreads.find((t) => threadKeyOf(t) === key);
++      if (!candidate) continue;
++      const currentBase =
++        resolveThreadLastVisitedAt(candidate.lastVisitedAt, localLastVisitedAtByKey[key]) ?? null;
++      if (currentBase !== entry.baseVisitedAtWhenOpened) {
++        if (viewsMutated === null) viewsMutated = new Map(sessionViewedAtByKey);
++        viewsMutated.set(key, { viewedAtIso: entry.viewedAtIso, baseVisitedAtWhenOpened: null });
++      }
++    }
++    if (viewsMutated !== null) {
++      syncedSessionViews = viewsMutated;
++      setSessionViewedAtByKey(viewsMutated);
++    }
++    if (readHold !== null && readHold.baseVisitedAtWhenOpened !== null) {
++      const heldThread = input.allThreads.find((t) => threadKeyOf(t) === readHold.threadKey);
++      if (heldThread) {
++        const currentBase =
++          resolveThreadLastVisitedAt(
++            heldThread.lastVisitedAt,
++            localLastVisitedAtByKey[readHold.threadKey],
++          ) ?? null;
++        if (currentBase !== readHold.baseVisitedAtWhenOpened) {
++          syncedReadHold = { ...readHold, baseVisitedAtWhenOpened: null };
++          setReadHold(syncedReadHold);
++        }
++      }
++    }
++  }
++
++  // Track active route transitions (including direct deep-links and late-arriving shells):
++  // - Opening an unread completion clears dot/count immediately while holding row position until leaving.
++  // - Revisiting an already-viewed Active thread updates session viewed timestamp & ordering (quiet shells drop `opens`).
++  if (enabled && input.routeRowThreadKey !== observedRouteKey) {
++    const nextRouteKey = input.routeRowThreadKey;
++    if (nextRouteKey === null) {
++      setObservedRouteKey(null);
++      if (syncedReadHold !== null) {
++        syncedReadHold = null;
++        setReadHold(null);
++      }
++    } else {
++      const nextThread = input.activeThreads.find(
++        (candidate) => threadKeyOf(candidate) === nextRouteKey,
++      );
++      if (nextThread !== undefined) {
++        setObservedRouteKey(nextRouteKey);
++        const existingSessionView = syncedSessionViews.get(nextRouteKey);
++        const baseVisitedAtWhenOpened =
++          resolveThreadLastVisitedAt(
++            nextThread.lastVisitedAt,
++            localLastVisitedAtByKey[nextRouteKey],
++          ) ?? null;
++        // oxlint-disable-next-line react/purity -- Captures the exact visit timestamp when opening an Active thread.
++        const viewedAtIso = new Date().toISOString();
++
++        if (
++          nextThread.latestRun?.completedAt != null &&
++          isCandidateUnreadCompletion(
++            nextThread,
++            localLastVisitedAtByKey[nextRouteKey],
++            existingSessionView,
++            input.snoozeNow,
++          )
++        ) {
++          const nextHold: K3InboxReadHold = {
++            threadKey: nextRouteKey,
++            completedAt: nextThread.latestRun.completedAt,
++            viewedAtIso,
++            baseVisitedAtWhenOpened,
++          };
++          syncedReadHold = nextHold;
++          setReadHold(nextHold);
++          const nextViews = new Map(syncedSessionViews);
++          nextViews.set(nextRouteKey, { viewedAtIso, baseVisitedAtWhenOpened });
++          syncedSessionViews = nextViews;
++          setSessionViewedAtByKey(nextViews);
++        } else if (syncedReadHold !== null) {
++          syncedReadHold = null;
++          setReadHold(null);
++        }
++      } else if (input.allThreads.some((candidate) => threadKeyOf(candidate) === nextRouteKey)) {
++        // Loaded thread is outside Active (e.g., Working / Pinned / Settled): observe and release any readHold.
++        setObservedRouteKey(nextRouteKey);
++        if (syncedReadHold !== null) {
++          syncedReadHold = null;
++          setReadHold(null);
++        }
++      }
++      // If the thread is not yet present in allThreads (late-arriving shell on reload/deep-link),
++      // keep observedRouteKey pending so arrival triggers readHold & session view cleanly.
++    }
++  } else if (
++    syncedReadHold !== null &&
++    (!enabled ||
++      syncedReadHold.threadKey !== input.routeRowThreadKey ||
++      !input.activeThreads.some(
++        (candidate) => threadKeyOf(candidate) === syncedReadHold!.threadKey,
++      ))
++  ) {
++    syncedReadHold = null;
++    setReadHold(null);
++  }
++
++  // Compensate for quiet shells dropping `opens` updates: once the user dwells on an
++  // already-viewed Active thread, refresh its session viewed timestamp and recency order.
++  const routeKey = input.routeRowThreadKey;
++  const routeActiveThread =
++    enabled && routeKey !== null
++      ? (input.activeThreads.find((candidate) => threadKeyOf(candidate) === routeKey) ?? null)
++      : null;
++  const shouldScheduleRevisit =
++    routeActiveThread !== null &&
++    routeKey !== null &&
++    syncedReadHold?.threadKey !== routeKey &&
++    !isInboxPendingAttention(
++      routeActiveThread,
++      localLastVisitedAtByKey[routeKey],
++      syncedSessionViews.get(routeKey),
++    ) &&
++    !isCandidateUnreadCompletion(
++      routeActiveThread,
++      localLastVisitedAtByKey[routeKey],
++      syncedSessionViews.get(routeKey),
++      input.snoozeNow,
++    );
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- schedules a dwell timer to refresh session viewed recency when revisiting an already-viewed thread
++  useEffect(() => {
++    if (!shouldScheduleRevisit || routeKey === null) return;
++    const timer = window.setTimeout(() => {
++      const viewedAtIso = new Date().toISOString();
++      setSessionViewedAtByKey((current) => {
++        const next = new Map(current);
++        next.set(routeKey, {
++          viewedAtIso,
++          baseVisitedAtWhenOpened: current.get(routeKey)?.baseVisitedAtWhenOpened ?? null,
++        });
++        return next;
++      });
++    }, K3_INBOX_REVISIT_DWELL_MS);
++    return () => window.clearTimeout(timer);
++  }, [shouldScheduleRevisit, routeKey]);
++
++  const activeReadHold =
++    enabled && syncedReadHold !== null && syncedReadHold.threadKey === input.routeRowThreadKey
++      ? syncedReadHold
++      : null;
++
++  const model = enabled
++    ? buildK3SidebarInboxModel({
++        activeThreads: input.activeThreads,
++        allThreads: input.allThreads,
++        localLastVisitedAtByKey,
++        sessionViewedAtByKey: syncedSessionViews,
++        readHold: activeReadHold,
++        routeRowThreadKey: activeReadHold === null ? null : input.routeRowThreadKey,
++        snoozeNow: input.snoozeNow,
++      })
++    : null;
++
++  const visibleActiveThreads =
++    model === null ? input.activeThreads : expanded ? model.orderedThreads : [];
++
++  const notifyMarkThreadUnread = (threadKey: string) => {
++    setReadHold((current) => (current?.threadKey === threadKey ? null : current));
++    setSessionViewedAtByKey((current) => {
++      if (!current.has(threadKey)) return current;
++      const next = new Map(current);
++      next.delete(threadKey);
++      return next;
++    });
++  };
++
++  return {
++    enabled,
++    expanded,
++    toggleExpanded: () => setExpanded((value) => !value),
++    model,
++    visibleActiveThreads,
++    notifyMarkThreadUnread,
++  };
++}

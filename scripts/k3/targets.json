@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "defaultTarget": "v0.1.18",
+  "targets": {
+    "v0.1.16": {
+      "version": "0.1.16",
+      "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "syncMode": "git-commits",
+      "requiredFeatureIds": [
+        "command-spotlight",
+        "project-scope-follow",
+        "command-detail-panel",
+        "sidebar-inbox",
+        "sidebar-inbox-default-collapsed",
+        "skill-content-panel",
+        "sidebar-unified-shelves",
+        "strict-section-collapse",
+        "project-last-thread",
+        "sidebar-scope-header",
+        "sidebar-scoped-empty-state",
+        "sidebar-empty-inbox-align",
+        "spotlight-jk-window-nav",
+        "thread-link-panel"
+      ]
+    },
+    "v0.1.18": {
+      "version": "0.1.18",
+      "commit": "54edf6af83e72fefa86c2977afdd762b9075101c",
+      "syncMode": "compat-patches",
+      "compatManifest": "scripts/k3/compat/v0.1.18/manifest.json",
+      "requiredFeatureIds": [
+        "command-spotlight",
+        "project-scope-follow",
+        "command-detail-panel",
+        "sidebar-inbox",
+        "sidebar-inbox-default-collapsed",
+        "skill-content-panel",
+        "sidebar-unified-shelves",
+        "strict-section-collapse",
+        "project-last-thread",
+        "sidebar-scope-header",
+        "sidebar-scoped-empty-state",
+        "sidebar-empty-inbox-align",
+        "spotlight-jk-window-nav",
+        "thread-link-panel"
+      ],
+      "officialRelease": {
+        "repo": "pingdotgg/t3code",
+        "tag": "v0.1.18",
+        "publishedAt": "2026-12-26T00:39:33Z",
+        "assets": {
+          "T3-Code-0.1.18-arm64.dmg": {
+            "size": 248193216,
+            "sha256": "aef1837580457409aa11b1d5ff4fdc140286e70f0287114512e75e7d8d242adf"
+          },
+          "T3-Code-0.1.18-arm64.zip": {
+            "size": 240357937,
+            "sha256": "6258ec9b50e7e7cff76aabff9ac3cc2213391f757f06f541cd3331b7b860142d"
+          },
+          "T3-Code-0.1.18-x64.dmg": {
+            "size": 244591746,
+            "sha256": "4a06f0a46830f91c418a84604835e0c030ae1dbf0eb5253deaacae0bfe0969c3"
+          },
+          "T3-Code-0.1.18-x64.zip": {
+            "size": 237147025,
+            "sha256": "f0b9b6b3c04c427e926a96774dc5d2118c3beeb91a2f32af238a2c9f92fb5991"
+          },
+          "latest-mac.yml": {
+            "size": 681,
+            "sha256": "c29896fbb2cdf55ae57d6c2285920320a4f6de2a2125f6513210cfd253f0c9f9"
+          }
+        }
+      }
+    }
+  }
+}
