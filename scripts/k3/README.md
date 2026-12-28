@@ -102,6 +102,40 @@
 - `MANIFEST.sha256`: `dist/**`・`sync-report.json`・`combined.patch` の全ファイル SHA-256 マニフェスト
 - `proof.json`: ターゲット・公式起点コミット・ツールコミット・`MANIFEST.sha256` の SHA-256・必須機能一覧・ファイル数の整合性証跡
 
+## 署名維持の Custom Frontend 適用 (`./scripts/k3/k3 frontend`)
+
+公式 T3 Code の `app.asar` や macOS コード署名を一切書き換えず、公式の Custom Frontend 機能（`~/.t3/userdata/desktop-settings.json` の `customFrontend.directory`）だけを使って検証済み K3 14 機能入り Web 画面を安全に適用・状態確認・前値ロールバックできます。
+
+### コマンド一覧
+
+```sh
+# 1. 事前確認（ファイル変更なし: プロセス確認・公式アプリ版一致・厳格バンドル/proof検証・空き容量確認）
+./scripts/k3/k3 frontend --bundle /path/to/verified-bundle --dry-run
+
+# 2. ワンコマンド適用（ユーザー専用永続領域へ版別配置し、desktop-settings.json を原子的に更新）
+./scripts/k3/k3 frontend --bundle /path/to/verified-bundle
+
+# 3. 読取専用の状態確認（T3 起動中・版ズレ・設定ドリフト・配置ファイル破損も安全に検知）
+./scripts/k3/k3 frontend --status
+
+# 4. 前値へロールバック（適用前の customFrontend 値／未設定状態へ原子的に戻し、他キーは保持）
+./scripts/k3/k3 frontend --restore --dry-run
+./scripts/k3/k3 frontend --restore
+```
+
+- **変更する対象**: `~/.t3/userdata/desktop-settings.json` の `customFrontend` キー、およびユーザー専用永続ストア（既定 `~/.local/share/t3code-k3-frontend/`、`0700`/`0600`・版別 `releases/<id>/dist` と `state.json`）のみ。`customFrontend.directory` には公式 `DesktopCustomFrontend` の契約に合わせてシンボリックリンクではない正規パス（`realpath`）を書き込みます。
+- **一切触れない対象**: インストール済み `T3 Code (Beta).app` の `app.asar`・macOS コード署名・公式自動更新・実 DB（`~/.t3` の他データ）・`K3 Code.app` およびその設定・常駐監視。
+- **主な安全ゲート（fail-closed）**: T3 Desktop 起動中の適用／戻し拒否、公式 `app.asar` / `Info.plist` と `targets.json` の厳密一致、`strict: true` / `overallStatus: "passed"` / 必須 14 機能網羅 / `proof.json`・`MANIFEST.sha256`・`dist/index.html` の検証、シンボリックリンク・パストラバーサル・ユーザー専用（`0700`）以外のストアの拒否、外部変更検知（`external_modification`）、同時編集（TOCTOU）検知、`state.json` 書込失敗時の `desktop-settings.json` 自動ロールバック検証。
+
+### 次版公式 T3 Code 向けの短い運用手順
+
+1. **クラウド同期 (`k3 sync`)**: 次版公式タグ・コミットに対して `targets.json`／互換パッチを整備し、クラウド上で `./scripts/k3/k3 sync --base vX.Y.Z` を実行して `strict` 合格の配布バンドル（展開済みディレクトリ、または `cloud-inbox` 分割アーカイブ `SHA256SUMS` + `*.tar.gz.part-*`）を生成する。
+2. **配布物検証 (`--dry-run`)**: T3 Code を終了した状態で `./scripts/k3/k3 frontend --bundle <配布ディレクトリ> --dry-run` を実行し、インストール済み公式アプリ版との一致・14 機能証跡・整合性ゲートがすべて通ることを確認する。
+3. **CLI 適用・状態確認・戻し**:
+   - 適用: `./scripts/k3/k3 frontend --bundle <配布ディレクトリ>`（適用後に T3 Code を起動して確認）
+   - 状態確認: `./scripts/k3/k3 frontend --status`
+   - 戻し: T3 Code を終了して `./scripts/k3/k3 frontend --restore`（公式アプリがさらに新バージョンへ更新された後でも戻せます）
+
 ## ワンコマンド復旧 (`./scripts/k3/k3 recover`)
 
 `k3 recover` は検証済みバンドル（展開済みディレクトリ、または `cloud-inbox` の `SHA256SUMS` + 分割 `tar.gz.part-*`）に対して、プリフライト・改ざん検証・初回バックアップ保護・原子的適用・適用後検証・自動ロールバック・K3 Code 連携を一貫実行します。

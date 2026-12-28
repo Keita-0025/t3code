@@ -8,6 +8,7 @@ usage() {
 Usage: ./scripts/k3/k3 <subcommand> [options]
 
 Subcommands:
+  frontend [options]        公式 Custom Frontend (customFrontend.directory) のみで検証済み K3 Web を適用・確認・戻し（署名無変更）
   recover [options]         検証済み成果物バンドルを安全にプリフライト・適用・ロールバック・復旧（K3 Code 確認含む）
   sync [options]            公式T3起点に対してK3機能を分離ワークツリーで同期・検証・成果物化（手動実行）
   features [options]        管理対象のK3機能一覧（専用ブランチ・固定SHA・依存関係）を表示
@@ -26,6 +27,9 @@ SUBCOMMAND="$1"
 shift
 
 case "$SUBCOMMAND" in
+  frontend)
+    exec node "${SCRIPT_DIR}/frontend.mjs" "$@"
+    ;;
   recover)
     exec node "${SCRIPT_DIR}/recover.mjs" "$@"
     ;;
