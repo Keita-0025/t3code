@@ -537,7 +537,11 @@ describe("K3 manual sync tool (scripts/k3/sync.mjs)", () => {
       assert.equal(strictDefaultRun.exitCode, 1);
       assert.equal(strictDefaultRun.reflected, false);
       assert.equal(strictDefaultRun.strict, true);
-      assert.equal(NodeFS.existsSync(outDir), false, "Default strict failure must not touch outDir");
+      assert.equal(
+        NodeFS.existsSync(outDir),
+        false,
+        "Default strict failure must not touch outDir",
+      );
 
       // Run 1 against v0.1.17 with explicit strict: false (--allow-partial):
       // feat-timeline conflicts -> quarantined, feat-detail -> dependency_held, feat-follow -> passes!
@@ -1145,7 +1149,12 @@ describe("K3 manual sync tool (scripts/k3/sync.mjs)", () => {
           runGit(wt, ["clean", "-fd"]);
           for (const f of ordered) {
             if (f.id === omittedId) continue;
-            const applied = applyFeatureToWorktree(DEFAULT_REPO_ROOT, wt, f, inspectedMap.get(f.id));
+            const applied = applyFeatureToWorktree(
+              DEFAULT_REPO_ROOT,
+              wt,
+              f,
+              inspectedMap.get(f.id),
+            );
             assert.equal(applied.ok, true, `Failed applying ${f.id} when omitting ${omittedId}`);
             commitAll(wt, `apply ${f.id}`);
           }
@@ -1286,9 +1295,7 @@ describe("K3 manual sync tool (scripts/k3/sync.mjs)", () => {
       assert.equal(tamperRes.exitCode, 1);
       assert.equal(tamperRes.reflected, false);
       assert.equal(NodeFS.existsSync(tamperOutDir), false);
-      const victimRes = tamperRes.featureResults.find(
-        (r) => r.id === "sidebar-empty-inbox-align",
-      );
+      const victimRes = tamperRes.featureResults.find((r) => r.id === "sidebar-empty-inbox-align");
       assert.equal(victimRes.status, "failed");
       assert.match(victimRes.reason, /SHA-256/);
     } finally {
@@ -1406,10 +1413,7 @@ describe("K3 manual sync tool (scripts/k3/sync.mjs)", () => {
       ),
       false,
     );
-    assert.equal(
-      isFormatOnlyEquivalent("apps/web/package.json", '{ "a": 1 }', '{"a":1}'),
-      false,
-    );
+    assert.equal(isFormatOnlyEquivalent("apps/web/package.json", '{ "a": 1 }', '{"a":1}'), false);
 
     // 4. Genuine import formatting whitespace & trailing-comma differences in .ts/.tsx STILL match
     assert.equal(

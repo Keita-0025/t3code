@@ -307,10 +307,14 @@ export function readAppInfoPlist(appPath) {
   const rawBuf = NodeFS.readFileSync(plistPath);
   let xmlContent;
   if (rawBuf.length >= 8 && rawBuf.subarray(0, 8).toString("ascii") === "bplist00") {
-    const converted = NodeChildProcess.spawnSync("plutil", ["-convert", "xml1", "-o", "-", plistPath], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const converted = NodeChildProcess.spawnSync(
+      "plutil",
+      ["-convert", "xml1", "-o", "-", plistPath],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     if (converted.status !== 0) {
       throw new Error(
         `Failed to parse binary Info.plist at "${plistPath}": ${(converted.stderr || "").trim() || "plutil unavailable"}`,
@@ -339,7 +343,9 @@ export function loadTargetsRegistry(targetsPath = DEFAULT_TARGETS_PATH) {
     );
   }
   if (!isPlainObject(parsed) || parsed.schemaVersion !== 1 || !isPlainObject(parsed.targets)) {
-    throw new Error(`Invalid targets registry "${resolvedPath}": expected schemaVersion=1 and targets map`);
+    throw new Error(
+      `Invalid targets registry "${resolvedPath}": expected schemaVersion=1 and targets map`,
+    );
   }
   const entries = Object.entries(parsed.targets);
   if (entries.length === 0) {
@@ -375,7 +381,8 @@ export function loadTargetsRegistry(targetsPath = DEFAULT_TARGETS_PATH) {
 }
 
 export function resolveTargetEntry(registry, { targetRef, t3codeCommitHash, version }) {
-  const actualCommit = typeof t3codeCommitHash === "string" ? t3codeCommitHash.trim().toLowerCase() : "";
+  const actualCommit =
+    typeof t3codeCommitHash === "string" ? t3codeCommitHash.trim().toLowerCase() : "";
   const actualVersion = typeof version === "string" ? version.trim() : "";
 
   if (!COMMIT_HASH_PATTERN.test(actualCommit)) {
@@ -568,11 +575,11 @@ export function verifyTarEntriesSafe(tarPath, deps = {}) {
 
   const listRes = runTar(["-tzf", tarPath]);
   if (!listRes.ok) {
-    throw new Error(`Failed to inspect tar archive "${tarPath}": ${listRes.stderr || `exit ${listRes.status}`}`);
+    throw new Error(
+      `Failed to inspect tar archive "${tarPath}": ${listRes.stderr || `exit ${listRes.status}`}`,
+    );
   }
-  const rawNames = listRes.stdout
-    .split("\n")
-    .filter((line) => line.length > 0);
+  const rawNames = listRes.stdout.split("\n").filter((line) => line.length > 0);
   if (rawNames.length === 0) {
     throw new Error(`Tar archive "${tarPath}" is empty`);
   }
@@ -586,9 +593,7 @@ export function verifyTarEntriesSafe(tarPath, deps = {}) {
       `Failed to inspect tar archive metadata "${tarPath}": ${verboseRes.stderr || `exit ${verboseRes.status}`}`,
     );
   }
-  const verboseLines = verboseRes.stdout
-    .split("\n")
-    .filter((line) => line.length > 0);
+  const verboseLines = verboseRes.stdout.split("\n").filter((line) => line.length > 0);
 
   if (verboseLines.length !== rawNames.length) {
     throw new Error(
@@ -599,7 +604,9 @@ export function verifyTarEntriesSafe(tarPath, deps = {}) {
   for (let i = 0; i < verboseLines.length; i++) {
     const line = verboseLines[i];
     if (/[\r\n\0]/.test(line)) {
-      throw new Error(`Tar archive metadata contains forbidden control character on entry #${i + 1}`);
+      throw new Error(
+        `Tar archive metadata contains forbidden control character on entry #${i + 1}`,
+      );
     }
     const typeChar = line[0];
     if (typeChar !== "-" && typeChar !== "d") {
@@ -758,7 +765,9 @@ export function prepareBundleSource({
   }
   const bundleStat = NodeFS.statSync(resolvedBundle);
   if (!bundleStat.isDirectory()) {
-    throw new Error(`Bundle path must be a directory (unpacked bundle or cloud-inbox handoff dir): ${resolvedBundle}`);
+    throw new Error(
+      `Bundle path must be a directory (unpacked bundle or cloud-inbox handoff dir): ${resolvedBundle}`,
+    );
   }
 
   // Case 1: Unpacked bundle directory (dist/ present, or incomplete unpacked dir without SHA256SUMS)
@@ -766,7 +775,8 @@ export function prepareBundleSource({
   const hasReport = NodeFS.existsSync(NodePath.join(resolvedBundle, "sync-report.json"));
   const hasManifest = NodeFS.existsSync(NodePath.join(resolvedBundle, "MANIFEST.sha256"));
   const sha256SumsPath = NodePath.join(resolvedBundle, "SHA256SUMS");
-  const hasSha256Sums = NodeFS.existsSync(sha256SumsPath) && NodeFS.statSync(sha256SumsPath).isFile();
+  const hasSha256Sums =
+    NodeFS.existsSync(sha256SumsPath) && NodeFS.statSync(sha256SumsPath).isFile();
 
   if (hasDist || ((hasReport || hasManifest) && !hasSha256Sums)) {
     return {
@@ -929,10 +939,14 @@ export function prepareBundleSource({
 
     const extractDir = NodePath.join(tempDir, "extracted");
     NodeFS.mkdirSync(extractDir, { recursive: true });
-    const extractRes = NodeChildProcess.spawnSync("tar", ["-xzf", archivePathToExtract, "-C", extractDir], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const extractRes = NodeChildProcess.spawnSync(
+      "tar",
+      ["-xzf", archivePathToExtract, "-C", extractDir],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     if (extractRes.status !== 0) {
       throw new Error(
         `Failed to extract verified archive "${combinedArchiveName}": ${(extractRes.stderr || "").trim() || `exit ${extractRes.status}`}`,
@@ -1163,11 +1177,12 @@ export function verifyBundleIntegrity({
     const heldIds = Array.isArray(syncReport.heldFeatures)
       ? syncReport.heldFeatures.map((f) => (isPlainObject(f) ? f.id : String(f))).join(", ")
       : "invalid";
-    throw new Error(
-      `Strict bundle gate failed: sync-report.json has heldFeatures (${heldIds})`,
-    );
+    throw new Error(`Strict bundle gate failed: sync-report.json has heldFeatures (${heldIds})`);
   }
-  if (!Array.isArray(syncReport.unverifiableFeatures) || syncReport.unverifiableFeatures.length > 0) {
+  if (
+    !Array.isArray(syncReport.unverifiableFeatures) ||
+    syncReport.unverifiableFeatures.length > 0
+  ) {
     const unvIds = Array.isArray(syncReport.unverifiableFeatures)
       ? syncReport.unverifiableFeatures.map((f) => (isPlainObject(f) ? f.id : String(f))).join(", ")
       : "invalid";
@@ -1175,7 +1190,10 @@ export function verifyBundleIntegrity({
       `Strict bundle gate failed: sync-report.json has unverifiableFeatures (${unvIds})`,
     );
   }
-  if (!isPlainObject(syncReport.upstreamBase) || typeof syncReport.upstreamBase.commit !== "string") {
+  if (
+    !isPlainObject(syncReport.upstreamBase) ||
+    typeof syncReport.upstreamBase.commit !== "string"
+  ) {
     throw new Error("Invalid sync-report.json: missing upstreamBase.commit");
   }
   if (!commitsMatch(syncReport.upstreamBase.commit, appCommit)) {
@@ -1228,7 +1246,10 @@ export function verifyBundleIntegrity({
     ) {
       throw new Error(`Invalid proof.json schemaVersion: ${String(proof.schemaVersion)}`);
     }
-    if (typeof proof.upstreamCommit !== "string" || !commitsMatch(proof.upstreamCommit, appCommit)) {
+    if (
+      typeof proof.upstreamCommit !== "string" ||
+      !commitsMatch(proof.upstreamCommit, appCommit)
+    ) {
       throw new Error(
         `proof.json upstreamCommit (${proof.upstreamCommit || "missing"}) does not match installed app.asar (${appCommit})`,
       );
@@ -1281,7 +1302,9 @@ export function verifyBundleIntegrity({
       const combinedPatchPath = NodePath.join(bundleDir, "combined.patch");
       if (NodeFS.existsSync(combinedPatchPath)) {
         if (!NodeFS.statSync(combinedPatchPath).isFile()) {
-          throw new Error(`Invalid combined.patch in bundle: not a regular file (${combinedPatchPath})`);
+          throw new Error(
+            `Invalid combined.patch in bundle: not a regular file (${combinedPatchPath})`,
+          );
         }
         const actualCombinedPatchSha = sha256FileSync(combinedPatchPath);
         if (
@@ -1336,7 +1359,9 @@ export function defaultListProcesses() {
     stdio: ["ignore", "pipe", "pipe"],
   });
   if (res.status !== 0) {
-    throw new Error(`Failed to inspect running processes via ps: ${(res.stderr || "").trim() || `exit ${res.status}`}`);
+    throw new Error(
+      `Failed to inspect running processes via ps: ${(res.stderr || "").trim() || `exit ${res.status}`}`,
+    );
   }
   const allProcs = [];
   const ppidByPid = new Map();
@@ -1463,9 +1488,11 @@ export function checkDiskSpace({ paths, requiredBytes, deps = {} }) {
 }
 
 export function defaultInspectSignature(appPath, _asarPath) {
-  if (process.platform !== "darwin") {
+  const osType = NodeOS.type();
+  const platform = osType === "Darwin" ? "darwin" : osType.toLowerCase();
+  if (platform !== "darwin") {
     return {
-      platform: process.platform,
+      platform,
       checked: false,
       status: "unsupported_platform",
       valid: null,
@@ -1521,7 +1548,9 @@ export function defaultInspectSignature(appPath, _asarPath) {
     identifier,
     teamIdentifier,
     authorities,
-    details: (verifyRes.stderr || verifyRes.stdout || "").trim() || (valid ? "valid on disk" : "verification failed"),
+    details:
+      (verifyRes.stderr || verifyRes.stdout || "").trim() ||
+      (valid ? "valid on disk" : "verification failed"),
   };
 }
 
@@ -1653,7 +1682,13 @@ export function verifyAsarMatchesManifest({ asarPath, clientPrefix, distManifest
               `ASAR file "${virtualPath}" extends beyond archive size (${absOffset + entry.size} > ${archiveSize})`,
             );
           }
-          actualSha = sha256FdSliceSync(fd, absOffset, entry.size, chunkBuf, `ASAR file "${virtualPath}"`);
+          actualSha = sha256FdSliceSync(
+            fd,
+            absOffset,
+            entry.size,
+            chunkBuf,
+            `ASAR file "${virtualPath}"`,
+          );
         }
         if (actualSha !== expectedSha) {
           mismatchedFiles.push({ path: relPath, expectedSha, actualSha });
@@ -1704,10 +1739,14 @@ function listMatchingFilesSafe(dirPath, predicate) {
 }
 
 function defaultGetGitRemoteOrigin(checkoutPath) {
-  const res = NodeChildProcess.spawnSync("git", ["-C", checkoutPath, "remote", "get-url", "origin"], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const res = NodeChildProcess.spawnSync(
+    "git",
+    ["-C", checkoutPath, "remote", "get-url", "origin"],
+    {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
   if (res.status !== 0) {
     return {
       ok: false,
@@ -1722,7 +1761,10 @@ function defaultGetGitRemoteOrigin(checkoutPath) {
   };
 }
 
-export function validateK3CodeCheckout(checkoutPath, { allowUnverifiedCheckout = false, deps = {} } = {}) {
+export function validateK3CodeCheckout(
+  checkoutPath,
+  { allowUnverifiedCheckout = false, deps = {} } = {},
+) {
   const resolved = NodePath.resolve(checkoutPath);
   if (!NodeFS.existsSync(resolved) || !NodeFS.statSync(resolved).isDirectory()) {
     return {
@@ -1733,7 +1775,9 @@ export function validateK3CodeCheckout(checkoutPath, { allowUnverifiedCheckout =
   }
 
   const realCheckout = NodeFS.realpathSync(resolved);
-  const realPrefix = realCheckout.endsWith(NodePath.sep) ? realCheckout : `${realCheckout}${NodePath.sep}`;
+  const realPrefix = realCheckout.endsWith(NodePath.sep)
+    ? realCheckout
+    : `${realCheckout}${NodePath.sep}`;
 
   const gitMarkerPath = NodePath.join(realCheckout, ".git");
   if (!NodeFS.existsSync(gitMarkerPath)) {
@@ -1803,13 +1847,15 @@ export function validateK3CodeCheckout(checkoutPath, { allowUnverifiedCheckout =
     checkoutPath: realCheckout,
     installScriptPath: realInstallScript,
     remoteUrl: remoteRes.remoteUrl ?? null,
-    verifiedRemote: Boolean(remoteRes.remoteUrl && TRUSTED_K3_CODE_REMOTE_PATTERN.test(remoteRes.remoteUrl)),
+    verifiedRemote: Boolean(
+      remoteRes.remoteUrl && TRUSTED_K3_CODE_REMOTE_PATTERN.test(remoteRes.remoteUrl),
+    ),
   };
 }
 
 export function inspectK3Code({
   k3AppPath = DEFAULT_K3_APP_PATH,
-  k3CodeCheckout = undefined,
+  k3CodeCheckout,
   k3CodeReinstall = false,
   allowUnverifiedCheckout = false,
   skipK3Code = false,
@@ -1864,7 +1910,12 @@ export function inspectK3Code({
       const execName = plistInfo.parsed.CFBundleExecutable;
       if (!execName) {
         healthIssues.push("Contents/Info.plist missing CFBundleExecutable");
-      } else if (execName.includes("/") || execName.includes("\\") || execName === "." || execName === "..") {
+      } else if (
+        execName.includes("/") ||
+        execName.includes("\\") ||
+        execName === "." ||
+        execName === ".."
+      ) {
         healthIssues.push(`Invalid CFBundleExecutable "${execName}"`);
       } else {
         executablePath = NodePath.join(resolvedK3App, "Contents", "MacOS", execName);
@@ -1887,8 +1938,13 @@ export function inspectK3Code({
   // 2. Inspect theme & config state (read-only)
   const configPaths = [
     ...listMatchingFilesSafe(NodePath.join(homeDir, ".config", "k3-code"), () => true),
-    ...listMatchingFilesSafe(NodePath.join(homeDir, ".local", "state", "keta", "k3-code"), () => true),
-    ...listMatchingFilesSafe(NodePath.join(homeDir, "Library", "Preferences"), (name) => /k3/i.test(name)),
+    ...listMatchingFilesSafe(
+      NodePath.join(homeDir, ".local", "state", "keta", "k3-code"),
+      () => true,
+    ),
+    ...listMatchingFilesSafe(NodePath.join(homeDir, "Library", "Preferences"), (name) =>
+      /k3/i.test(name),
+    ),
   ];
   let detectedTheme = null;
   for (const cfgPath of configPaths) {
@@ -1897,7 +1953,12 @@ export function inspectK3Code({
       const stat = NodeFS.statSync(cfgPath);
       if (!stat.isFile() || stat.size > 64 * 1024) continue;
       const parsedCfg = JSON.parse(NodeFS.readFileSync(cfgPath, "utf8"));
-      if (isPlainObject(parsedCfg) && typeof parsedCfg.theme === "string" && parsedCfg.theme.trim().length > 0 && parsedCfg.theme.length <= 100) {
+      if (
+        isPlainObject(parsedCfg) &&
+        typeof parsedCfg.theme === "string" &&
+        parsedCfg.theme.trim().length > 0 &&
+        parsedCfg.theme.length <= 100
+      ) {
         detectedTheme = parsedCfg.theme.trim();
         break;
       }
@@ -1983,7 +2044,8 @@ export function inspectK3Code({
     ok = false;
     failedGate = "k3_code_checkout_required";
     action = "needs_k3_checkout";
-    reason = "--k3-code-reinstall requires --k3-code-checkout <path> pointing to a trusted Keita-0025/k3-code checkout.";
+    reason =
+      "--k3-code-reinstall requires --k3-code-checkout <path> pointing to a trusted Keita-0025/k3-code checkout.";
   } else {
     action = "needs_k3_checkout";
     reason = `K3 Code is missing or unhealthy at "${resolvedK3App}" and no --k3-code-checkout was provided (T3 Web recovery is unaffected).`;
@@ -2193,7 +2255,6 @@ export function runRecoverCommand(rawOptions = {}, _deps = {}) {
     : NodePath.resolve(options.appPath || DEFAULT_APP_PATH);
   const resolvedBackupDir = resolveBackupDir(asarPath, options.backupDir);
 
-  // ---------------- RESTORE MODE ----------------
   if (options.restore) {
     const signatureBefore = inspectSignature(effectiveAppPath, asarPath);
     const signatureImpact = buildSignatureImpactReport(signatureBefore, { mode: "restore" });
@@ -2218,10 +2279,7 @@ export function runRecoverCommand(rawOptions = {}, _deps = {}) {
 
       let procCheck;
       try {
-        procCheck = inspectRunningProcesses(
-          { appPath: effectiveAppPath, asarPath },
-          _deps,
-        );
+        procCheck = inspectRunningProcesses({ appPath: effectiveAppPath, asarPath }, _deps);
       } catch (procErr) {
         return {
           ok: false,
@@ -2257,9 +2315,7 @@ export function runRecoverCommand(rawOptions = {}, _deps = {}) {
       let writable = true;
       try {
         const asarDir = NodePath.dirname(asarPath);
-        const dirToCheck = NodeFS.existsSync(asarDir)
-          ? asarDir
-          : findNearestExistingDir(asarDir);
+        const dirToCheck = NodeFS.existsSync(asarDir) ? asarDir : findNearestExistingDir(asarDir);
         NodeFS.accessSync(dirToCheck, NodeFS.constants.W_OK);
       } catch {
         writable = false;
@@ -2475,7 +2531,6 @@ export function runRecoverCommand(rawOptions = {}, _deps = {}) {
     }
   }
 
-  // ---------------- APPLY / DRY-RUN / PREFLIGHT MODE ----------------
   const mode = options.preflightOnly ? "preflight" : options.dryRun ? "dry-run" : "apply";
   const signatureBefore = inspectSignature(effectiveAppPath, asarPath);
   const signatureImpact = buildSignatureImpactReport(signatureBefore, { mode });
@@ -2711,10 +2766,7 @@ export function runRecoverCommand(rawOptions = {}, _deps = {}) {
     // Gate 3: Running Process Guard (T3 Code app)
     let procCheck;
     try {
-      procCheck = inspectRunningProcesses(
-        { appPath: effectiveAppPath, asarPath },
-        _deps,
-      );
+      procCheck = inspectRunningProcesses({ appPath: effectiveAppPath, asarPath }, _deps);
     } catch (procErr) {
       return {
         ok: false,
@@ -3142,7 +3194,6 @@ export function runRecoverCommand(rawOptions = {}, _deps = {}) {
       };
     }
 
-    // ---------------- ATOMIC BACKUP + APPLY + POST-VERIFY + AUTO-ROLLBACK ----------------
     let preApplyAsarSha256;
     let origAsarMode;
     try {
@@ -3274,10 +3325,7 @@ export function runRecoverCommand(rawOptions = {}, _deps = {}) {
     // Re-check running T3 Code processes immediately before mutating app.asar (shrink TOCTOU window)
     let prePatchProcCheck;
     try {
-      prePatchProcCheck = inspectRunningProcesses(
-        { appPath: effectiveAppPath, asarPath },
-        _deps,
-      );
+      prePatchProcCheck = inspectRunningProcesses({ appPath: effectiveAppPath, asarPath }, _deps);
     } catch (procErr) {
       try {
         NodeFS.rmSync(preApplySnapshotPath, { force: true });

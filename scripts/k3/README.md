@@ -5,10 +5,10 @@
 
 ## 対応ターゲット (`scripts/k3/targets.json`)
 
-| ターゲット | 公式コミット SHA                           | 同期方式 (`syncMode`) | マニフェスト                               | 必須機能数 |
-| ---------- | ------------------------------------------ | --------------------- | ------------------------------------------ | ---------- |
-| `v0.1.18`  | `54edf6af83e72fefa86c2977afdd762b9075101c` | `compat-patches`      | `scripts/k3/compat/v0.1.18/manifest.json`  | 14 機能    |
-| `v0.1.16`  | `64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff` | `git-commits`         | `scripts/k3/features.json`                 | 14 機能    |
+| ターゲット | 公式コミット SHA                           | 同期方式 (`syncMode`) | マニフェスト                              | 必須機能数 |
+| ---------- | ------------------------------------------ | --------------------- | ----------------------------------------- | ---------- |
+| `v0.1.18`  | `54edf6af83e72fefa86c2977afdd762b9075101c` | `compat-patches`      | `scripts/k3/compat/v0.1.18/manifest.json` | 14 機能    |
+| `v0.1.16`  | `64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff` | `git-commits`         | `scripts/k3/features.json`                | 14 機能    |
 
 - `./scripts/k3/k3 sync --base v0.1.18` のように公式起点を指定すると、`targets.json` に一致するターゲットの同期方式が自動選択されます（`v0.1.18` では各パッチの SHA-256 と許可ファイル境界を検証する `compat-patches` モードを使用）。
 - `--manifest <path>` を明示指定した場合は自動切替を抑制し、指定したマニフェストを直接使用します。
@@ -17,22 +17,22 @@
 
 各機能は固定参照（コミット SHA または SHA-256 固定互換パッチ）・許可差分範囲 (`allowedPaths`)・動作テスト (`tests`)・修正先 (`fixHint`) をマニフェストで固定管理します。
 
-| #   | 機能 ID                           | 内容                                                     | 参照 (`v0.1.16` / `v0.1.18`)                                       | 依存機能                                                                      |
-| --- | --------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| 1   | `command-spotlight`               | コマンド検索 (Command Spotlight)                         | `k3/command-spotlight` / `command-spotlight.patch`                 | なし                                                                          |
-| 2   | `project-scope-follow`            | スコープ追従 (Project Scope Follow)                      | `k3/project-scope-follow` / `project-scope-follow.patch`           | なし                                                                          |
-| 3   | `command-detail-panel`            | 右詳細パネル (Command Detail Panel)                      | `k3/command-detail-panel` / `command-detail-panel.patch`           | `command-spotlight`                                                           |
-| 4   | `sidebar-inbox`                   | サイドバー受信箱 (Sidebar Inbox)                         | `k3/sidebar-inbox` / `sidebar-inbox.patch`                         | なし                                                                          |
-| 5   | `sidebar-inbox-default-collapsed` | 受信箱の初期折りたたみ (Default Collapsed)               | `k3/sidebar-inbox-default-collapsed` / `sidebar-inbox-default-collapsed.patch` | `sidebar-inbox`                                                               |
-| 6   | `skill-content-panel`             | スキル SKILL.md 右パネル表示と j/k 移動                  | `k3/skill-content-panel-sync` / `skill-content-panel.patch`        | `command-spotlight`, `command-detail-panel`                                   |
-| 7   | `sidebar-unified-shelves`         | Inbox / Working / Settled 統合シェルフ                   | `k3/v0.1.16` (#10) / `sidebar-unified-shelves.patch`               | `sidebar-inbox`, `sidebar-inbox-default-collapsed`                            |
-| 8   | `strict-section-collapse`         | 折りたたみセクションの厳格非表示                         | `k3/strict-section-collapse` (#8) / `strict-section-collapse.patch` | `sidebar-inbox`, `sidebar-inbox-default-collapsed`, `sidebar-unified-shelves` |
-| 9   | `project-last-thread`             | 単一プロジェクト切替の前回チャット復帰                   | `k3/project-last-thread` (#6) / `project-last-thread.patch`        | なし                                                                          |
-| 10  | `sidebar-scope-header`            | サイドバープロジェクトスコープヘッダーと枠線クリップ修正 | `k3/v0.1.16` (#11) / `sidebar-scope-header.patch`                  | `sidebar-inbox`, `sidebar-inbox-default-collapsed`, `sidebar-unified-shelves` |
-| 11  | `sidebar-scoped-empty-state`      | 受信箱シェルフ有効時の冗長な空状態非表示                 | `k3/v0.1.16` (#12) / `sidebar-scoped-empty-state.patch`            | `sidebar-inbox`, `sidebar-inbox-default-collapsed`, `sidebar-unified-shelves`, `sidebar-scope-header` |
-| 12  | `sidebar-empty-inbox-align`       | 空の受信箱ラベルとシェルフ見出しの左揃え                 | `k3/v0.1.16` (#13) / `sidebar-empty-inbox-align.patch`             | `sidebar-inbox`, `sidebar-inbox-default-collapsed`, `sidebar-unified-shelves`, `sidebar-scope-header` |
-| 13  | `spotlight-jk-window-nav`         | スポットライト j/k ウィンドウレベル移動継続              | `k3/v0.1.16` (#9) / `spotlight-jk-window-nav.patch`                | `command-spotlight`, `command-detail-panel`, `skill-content-panel`            |
-| 14  | `thread-link-panel`               | 子セッションリンクの右パネルタブ展開                     | `k3/thread-link-panel` (#14) / `thread-link-panel.patch`           | なし                                                                          |
+| #   | 機能 ID                           | 内容                                                     | 参照 (`v0.1.16` / `v0.1.18`)                                                   | 依存機能                                                                                              |
+| --- | --------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| 1   | `command-spotlight`               | コマンド検索 (Command Spotlight)                         | `k3/command-spotlight` / `command-spotlight.patch`                             | なし                                                                                                  |
+| 2   | `project-scope-follow`            | スコープ追従 (Project Scope Follow)                      | `k3/project-scope-follow` / `project-scope-follow.patch`                       | なし                                                                                                  |
+| 3   | `command-detail-panel`            | 右詳細パネル (Command Detail Panel)                      | `k3/command-detail-panel` / `command-detail-panel.patch`                       | `command-spotlight`                                                                                   |
+| 4   | `sidebar-inbox`                   | サイドバー受信箱 (Sidebar Inbox)                         | `k3/sidebar-inbox` / `sidebar-inbox.patch`                                     | なし                                                                                                  |
+| 5   | `sidebar-inbox-default-collapsed` | 受信箱の初期折りたたみ (Default Collapsed)               | `k3/sidebar-inbox-default-collapsed` / `sidebar-inbox-default-collapsed.patch` | `sidebar-inbox`                                                                                       |
+| 6   | `skill-content-panel`             | スキル SKILL.md 右パネル表示と j/k 移動                  | `k3/skill-content-panel-sync` / `skill-content-panel.patch`                    | `command-spotlight`, `command-detail-panel`                                                           |
+| 7   | `sidebar-unified-shelves`         | Inbox / Working / Settled 統合シェルフ                   | `k3/v0.1.16` (#10) / `sidebar-unified-shelves.patch`                           | `sidebar-inbox`, `sidebar-inbox-default-collapsed`                                                    |
+| 8   | `strict-section-collapse`         | 折りたたみセクションの厳格非表示                         | `k3/strict-section-collapse` (#8) / `strict-section-collapse.patch`            | `sidebar-inbox`, `sidebar-inbox-default-collapsed`, `sidebar-unified-shelves`                         |
+| 9   | `project-last-thread`             | 単一プロジェクト切替の前回チャット復帰                   | `k3/project-last-thread` (#6) / `project-last-thread.patch`                    | なし                                                                                                  |
+| 10  | `sidebar-scope-header`            | サイドバープロジェクトスコープヘッダーと枠線クリップ修正 | `k3/v0.1.16` (#11) / `sidebar-scope-header.patch`                              | `sidebar-inbox`, `sidebar-inbox-default-collapsed`, `sidebar-unified-shelves`                         |
+| 11  | `sidebar-scoped-empty-state`      | 受信箱シェルフ有効時の冗長な空状態非表示                 | `k3/v0.1.16` (#12) / `sidebar-scoped-empty-state.patch`                        | `sidebar-inbox`, `sidebar-inbox-default-collapsed`, `sidebar-unified-shelves`, `sidebar-scope-header` |
+| 12  | `sidebar-empty-inbox-align`       | 空の受信箱ラベルとシェルフ見出しの左揃え                 | `k3/v0.1.16` (#13) / `sidebar-empty-inbox-align.patch`                         | `sidebar-inbox`, `sidebar-inbox-default-collapsed`, `sidebar-unified-shelves`, `sidebar-scope-header` |
+| 13  | `spotlight-jk-window-nav`         | スポットライト j/k ウィンドウレベル移動継続              | `k3/v0.1.16` (#9) / `spotlight-jk-window-nav.patch`                            | `command-spotlight`, `command-detail-panel`, `skill-content-panel`                                    |
+| 14  | `thread-link-panel`               | 子セッションリンクの右パネルタブ展開                     | `k3/thread-link-panel` (#14) / `thread-link-panel.patch`                       | なし                                                                                                  |
 
 - 既存ブランチや公式履歴の書き換えは一切行いません。検証はすべて OS 一時領域の分離ワークツリー (`git worktree add --detach`) で行い、終了時に自動削除します。
 - `packages/client-runtime/**` を変更する機能（`strict-section-collapse` 等）が含まれる場合、組合せ検証の `effect-tsgo vp check` に `packages/client-runtime` も自動で含めます。

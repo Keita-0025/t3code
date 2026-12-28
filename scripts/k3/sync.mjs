@@ -3036,18 +3036,25 @@ export function runK3Sync(options = {}) {
 
     const distSrcDir = NodePath.join(worktreeDir, "apps", "web", "dist");
     const includedIds = composedFeatures.map((f) => f.id);
-    const artifact = publishArtifactAtomically(outDir, repoRoot, distSrcDir, report, combinedPatch, {
-      proofMetadata: {
-        target: targetKey,
-        toolCommit: tryGetRepoHead(repoRoot),
-        requiredFeatureIds:
-          matchedTarget &&
-          matchedTarget.entry.requiredFeatureIds.every((id) => composedIds.has(id))
-            ? matchedTarget.entry.requiredFeatureIds
-            : includedIds,
-        syncMode,
+    const artifact = publishArtifactAtomically(
+      outDir,
+      repoRoot,
+      distSrcDir,
+      report,
+      combinedPatch,
+      {
+        proofMetadata: {
+          target: targetKey,
+          toolCommit: tryGetRepoHead(repoRoot),
+          requiredFeatureIds:
+            matchedTarget &&
+            matchedTarget.entry.requiredFeatureIds.every((id) => composedIds.has(id))
+              ? matchedTarget.entry.requiredFeatureIds
+              : includedIds,
+          syncMode,
+        },
       },
-    });
+    );
 
     return {
       dryRun: false,
