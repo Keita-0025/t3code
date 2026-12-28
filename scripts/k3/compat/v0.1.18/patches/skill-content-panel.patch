@@ -1,0 +1,623 @@
+diff --git a/apps/web/src/components/ComposerPromptEditorTiptap.tsx b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+index e8d4bd30..8907165c 100644
+--- a/apps/web/src/components/ComposerPromptEditorTiptap.tsx
++++ b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+@@ -571,6 +571,7 @@ function ComposerSkillNodeView({ node }: NodeViewProps) {
+             ? () => actions.openMention(skill.path)
+             : undefined
+         }
++        openOnActivate
+       />
+     </NodeViewWrapper>
+   );
+diff --git a/apps/web/src/components/chat/SkillInlineText.tsx b/apps/web/src/components/chat/SkillInlineText.tsx
+index 6b75b818..b8ab0f44 100644
+--- a/apps/web/src/components/chat/SkillInlineText.tsx
++++ b/apps/web/src/components/chat/SkillInlineText.tsx
+@@ -12,6 +12,7 @@ import { matchInlineSkills } from "@t3tools/shared/inlineSkills";
+ 
+ import { useRightPanelStore } from "~/rightPanelStore";
+ import { SKILL_CHIP_ICON_SVG } from "../composerInlineChip";
++import { ContextChip, ContextChipLabel } from "../ContextChip";
+ import { ContextChipPopover } from "../contextChipParts";
+ import { Button } from "../ui/button";
+ import { PopoverClose } from "../ui/popover";
+@@ -35,6 +36,7 @@ function SkillInlineText(props: {
+           description={skillPopoverDescription(skill)}
+           copyMarkdown={rawText}
+           onViewInstructions={skillInstructionsOpener(props.threadRef, skill)}
++          openOnActivate
+         />
+       ),
+     });
+@@ -130,8 +132,23 @@ export function SkillChipPopover(props: {
+   description: string | null | undefined;
+   copyMarkdown?: string | undefined;
+   onViewInstructions: (() => void) | undefined;
++  openOnActivate?: boolean | undefined;
+ }) {
+   const gt = useGT();
++  if (props.openOnActivate !== false && props.onViewInstructions) {
++    return (
++      <ContextChip
++        kind="skill"
++        render={<button type="button" />}
++        aria-label={gt`Skill ${{ label: props.label }}`}
++        data-markdown-copy={props.copyMarkdown}
++        onClick={props.onViewInstructions}
++      >
++        <SkillChipIcon />
++        <ContextChipLabel>{props.label}</ContextChipLabel>
++      </ContextChip>
++    );
++  }
+   return (
+     <ContextChipPopover
+       kind="skill"
+diff --git a/apps/web/src/components/chat/TimelineWorkEntryRow.tsx b/apps/web/src/components/chat/TimelineWorkEntryRow.tsx
+index 9a26d254..15f7a3be 100644
+--- a/apps/web/src/components/chat/TimelineWorkEntryRow.tsx
++++ b/apps/web/src/components/chat/TimelineWorkEntryRow.tsx
+@@ -683,7 +683,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
+     item !== undefined &&
+     (turnItemNeedsDetailFetch(item) ||
+       (fileRead && item.type === "dynamic_tool" && item.output != null));
+-  const canExpandProjectedItem = labelOnly
++  const canExpandProjectedItem = openK3Detail
++    ? true
++    : labelOnly
+     ? expanded || labelCutOff
+     : plainOutput !== undefined
+       ? Boolean(plainOutput || viewedImage || workEntry.questionAnswer || showsPlainToolOutput)
+diff --git a/apps/web/src/components/chat/UserMessageContextChips.tsx b/apps/web/src/components/chat/UserMessageContextChips.tsx
+index 465d0c40..d8162d78 100644
+--- a/apps/web/src/components/chat/UserMessageContextChips.tsx
++++ b/apps/web/src/components/chat/UserMessageContextChips.tsx
+@@ -195,6 +195,7 @@ function UserMessageSkillChip(props: {
+       description={skill ? skillPopoverDescription(skill) : null}
+       copyMarkdown={props.copyMarkdown}
+       onViewInstructions={skillInstructionsOpener(threadRef, skill)}
++      openOnActivate
+     />
+   );
+ }
+diff --git a/apps/web/src/k3/commandDetail/__tests__/K3CommandDetail.browser.test.tsx b/apps/web/src/k3/commandDetail/__tests__/K3CommandDetail.browser.test.tsx
+index 7b6278ff..6383a842 100644
+--- a/apps/web/src/k3/commandDetail/__tests__/K3CommandDetail.browser.test.tsx
++++ b/apps/web/src/k3/commandDetail/__tests__/K3CommandDetail.browser.test.tsx
+@@ -4,6 +4,7 @@ import * as Atom from "effect/reactivity/Atom";
+ import type { ReactNode } from "react";
+ import { describe, expect, it, vi } from "vite-plus/test";
+ import type { MessagesTimelineRow } from "../../../components/chat/MessagesTimeline.logic";
++import { SkillChipPopover } from "../../../components/chat/SkillInlineText";
+ import { SimpleWorkEntryRow } from "../../../components/chat/TimelineWorkEntryRow";
+ import {
+   TimelineRowCtx,
+@@ -263,6 +264,54 @@ describe("K3 command detail panel", () => {
+     await expect.element(direct).toHaveAttribute("href", "https://docs.example.com/direct");
+   });
+ 
++  it("opens a standard skill work row as the SKILL.md file", async () => {
++    using _reset = resetRightPanelStore();
++    const row = skillItem("skill-row", "known");
++    using _thread = seedThread([row]);
++    const onToggleWorkEntry = vi.fn();
++
++    await using screen = await render(
++      <AppAtomRegistryProvider>
++        <TimelineRowCtx value={makeCtx({ onToggleWorkEntry })}>
++          <SimpleWorkEntryRow
++            workEntry={workEntryOf(row)}
++            workspaceRoot="/repo"
++            groupAnchorKey="g"
++          />
++        </TimelineRowCtx>
++      </AppAtomRegistryProvider>,
++    );
++    screen.container.querySelector<HTMLElement>('[data-work-entry-id="skill-row"]')!.click();
++
++    const state = selectThreadRightPanelState(
++      useRightPanelStore.getState().byThreadKey,
++      THREAD_REF,
++    );
++    expect(
++      state.surfaces.some(
++        (surface) =>
++          surface.kind === "file" && surface.relativePath === "/repo/.agents/skills/known/SKILL.md",
++      ),
++    ).toBe(true);
++    expect(onToggleWorkEntry).not.toHaveBeenCalled();
++  });
++
++  it("opens skill instructions directly on chip activation without a popover", async () => {
++    const onViewInstructions = vi.fn();
++
++    await using screen = await render(
++      <SkillChipPopover
++        label="known"
++        description="Known skill description"
++        onViewInstructions={onViewInstructions}
++      />,
++    );
++    await screen.getByRole("button", { name: "Skill known" }).click();
++
++    expect(onViewInstructions).toHaveBeenCalledTimes(1);
++    expect(screen.container.textContent).not.toContain("View instructions");
++  });
++
+   it("still opens a resolvable skill as a file", async () => {
+     using _reset = resetRightPanelStore();
+     const skill = skillItem("skill-known", "known");
+@@ -377,4 +426,62 @@ describe("K3 command detail panel", () => {
+     });
+     expect(migrated.byThreadKey[scopedThreadKey(THREAD_REF)]?.surfaces).toEqual([surface]);
+   });
++
++  it("navigates spotlight rows with j/k, syncs the right panel and highlight, and blurs on Escape", async () => {
++    using _reset = resetRightPanelStore();
++    const first = commandItem("cmd-nav-1", "aws sts get-caller-identity", "out-1", 0);
++    const second = skillItem("skill-nav-2", "known");
++    const third = commandItem("cmd-nav-3", "aws logs describe-log-groups", "out-3", 0);
++    using _thread = seedThread([first, second, third]);
++
++    await using screen = await render(spotlightTree(makeCtx(), entriesOf([first, second, third])));
++    await screen.getByRole("button", { name: "コマンド・スキル (3)" }).click();
++
++    const row1 = screen.container.querySelector<HTMLElement>(
++      '[data-k3-spotlight-item="cmd-nav-1"] [data-k3-spotlight-row-trigger]',
++    )!;
++    const row2 = screen.container.querySelector<HTMLElement>(
++      '[data-k3-spotlight-item="skill-nav-2"] [data-k3-spotlight-row-trigger]',
++    )!;
++    const row3 = screen.container.querySelector<HTMLElement>(
++      '[data-k3-spotlight-item="cmd-nav-3"] [data-k3-spotlight-row-trigger]',
++    )!;
++
++    const press = (target: HTMLElement, key: string) => {
++      target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
++    };
++
++    row1.click();
++    expect(document.activeElement).toBe(row1);
++    await expect.element(screen.getByText("out-1")).toBeInTheDocument();
++    expect(row1.getAttribute("data-k3-spotlight-active")).toBe("true");
++    expect(row2.getAttribute("data-k3-spotlight-active")).toBeNull();
++
++    press(row1, "j");
++    expect(document.activeElement).toBe(row2);
++    const afterSecond = selectActiveRightPanelSurface(
++      useRightPanelStore.getState().byThreadKey,
++      THREAD_REF,
++    );
++    expect(afterSecond).toMatchObject({
++      kind: "file",
++      relativePath: "/repo/.agents/skills/known/SKILL.md",
++      tabMode: "preview",
++    });
++    await expect.element(row2).toHaveAttribute("data-k3-spotlight-active", "true");
++
++    press(row2, "j");
++    expect(document.activeElement).toBe(row3);
++    await expect.element(screen.getByText("out-3")).toBeInTheDocument();
++    await expect.element(row3).toHaveAttribute("data-k3-spotlight-active", "true");
++
++    press(row3, "k");
++    expect(document.activeElement).toBe(row2);
++    press(row2, "k");
++    expect(document.activeElement).toBe(row1);
++    await expect.element(screen.getByText("out-1")).toBeInTheDocument();
++
++    press(row1, "Escape");
++    expect(document.activeElement).not.toBe(row1);
++  });
+ });
+diff --git a/apps/web/src/k3/commandDetail/__tests__/openCommandDetail.test.ts b/apps/web/src/k3/commandDetail/__tests__/openCommandDetail.test.ts
+index 7c032d85..746174b7 100644
+--- a/apps/web/src/k3/commandDetail/__tests__/openCommandDetail.test.ts
++++ b/apps/web/src/k3/commandDetail/__tests__/openCommandDetail.test.ts
+@@ -10,7 +10,11 @@ import {
+   workEntryOf,
+ } from "./fixtures";
+ 
+-const ctx = { threadRef: THREAD_REF, turnItemSource: undefined, skills: [] };
++const ctx = {
++  threadRef: THREAD_REF,
++  turnItemSource: undefined,
++  skills: [{ name: "known", path: "/skills/known/SKILL.md", enabled: true }],
++};
+ const opens = (row: Parameters<typeof workEntryOf>[0]) =>
+   k3CommandDetailOpener(workEntryOf(row), ctx) !== null;
+ 
+@@ -29,8 +33,18 @@ describe("k3CommandDetailOpener", () => {
+     ).toBe(true);
+   });
+ 
+-  it("leaves skills, direct URLs, reads and edits to the row's own expansion", () => {
+-    expect(opens(skillItem("s", "anything"))).toBe(false);
++  it("opens skill files and skill details, and leaves URLs, reads and edits inline", () => {
++    expect(opens(skillItem("s", "known"))).toBe(true);
++    expect(opens(skillItem("s-missing", "anything"))).toBe(true);
++    expect(
++      opens(
++        projectedItem("skill-read", {
++          type: "dynamic_tool",
++          toolName: "Read",
++          input: { path: "/Users/keita/.claude/skills/keta-macos-safe-disk-cleanup/SKILL.md" },
++        }),
++      ),
++    ).toBe(true);
+     expect(opens(fetchItem("f", "https://docs.example.com/direct"))).toBe(false);
+     expect(
+       opens(
+diff --git a/apps/web/src/k3/commandDetail/openCommandDetail.ts b/apps/web/src/k3/commandDetail/openCommandDetail.ts
+index 890e87ce..ba518304 100644
+--- a/apps/web/src/k3/commandDetail/openCommandDetail.ts
++++ b/apps/web/src/k3/commandDetail/openCommandDetail.ts
+@@ -9,8 +9,12 @@ export function k3CommandDetailOpener(
+   ctx: K3SelectionContext,
+ ): (() => void) | null {
+   const item = adaptWorkLogEntryToSpotlightItem(entry);
+-  if (item === null || item.category === "skill") return null;
++  if (item === null) return null;
+   const action = classifyK3Selection(item, ctx);
++  if (action.kind === "open-file" && ctx.threadRef) {
++    const threadRef = ctx.threadRef;
++    return () => useRightPanelStore.getState().openFile(threadRef, action.path);
++  }
+   if (action.kind !== "detail-panel") return null;
+   return () => useRightPanelStore.getState().openK3CommandDetail(action.ref, action.surface);
+ }
+diff --git a/apps/web/src/k3/commandSpotlight/K3TurnSpotlightHost.tsx b/apps/web/src/k3/commandSpotlight/K3TurnSpotlightHost.tsx
+index ae5436af..ce72e3a7 100644
+--- a/apps/web/src/k3/commandSpotlight/K3TurnSpotlightHost.tsx
++++ b/apps/web/src/k3/commandSpotlight/K3TurnSpotlightHost.tsx
+@@ -8,9 +8,21 @@ import {
+   PanelRightOpenIcon,
+   TerminalIcon,
+ } from "lucide-react";
+-import { use, useEffect, useEffectEvent, useState, type ReactNode } from "react";
++import {
++  use,
++  useEffect,
++  useEffectEvent,
++  useState,
++  type KeyboardEvent,
++  type MouseEvent,
++  type ReactNode,
++} from "react";
+ import { TimelineRowCtx } from "../../components/chat/timelineRowContext";
+-import { useRightPanelStore } from "../../rightPanelStore";
++import {
++  selectActiveRightPanelSurface,
++  useRightPanelStore,
++  type RightPanelSurface,
++} from "../../rightPanelStore";
+ import { threadEnvironment } from "../../state/threads";
+ import { useAtomCommand } from "../../state/use-atom-command";
+ import {
+@@ -20,24 +32,53 @@ import {
+   K3UrlDetail,
+   type K3InspectorProps,
+ } from "../commandDetail/K3SpotlightDetailBody";
+-import { classifyK3Selection, k3UrlLinks } from "../commandDetail/selection";
++import {
++  classifyK3Selection,
++  k3UrlLinks,
++  type K3SelectionAction,
++  type K3SelectionContext,
++} from "../commandDetail/selection";
+ import { adaptTurnFoldRow, type K3SpotlightItem, type MessagesTimelineRow } from "./adapter";
+ import { K3CommandSpotlightCtx } from "./K3CommandSpotlightProvider";
+ import { normalizeSingleLine } from "./liveLabel";
++import {
++  isSpotlightActionActive,
++  resolveSpotlightNavKey,
++  stepSpotlightIndex,
++} from "./navigation";
+ 
+ const EMPTY_ITEMS: ReadonlyArray<K3SpotlightItem> = [];
+ 
++function openSpotlightSelection(
++  action: K3SelectionAction,
++  ctx: K3SelectionContext,
++  options: { readonly fromKeyboard: boolean; readonly onToggle?: () => void },
++): void {
++  if (action.kind === "open-file" && ctx.threadRef) {
++    useRightPanelStore
++      .getState()
++      .openFile(ctx.threadRef, action.path, undefined, options.fromKeyboard ? "preview" : "kept");
++  } else if (action.kind === "detail-panel") {
++    useRightPanelStore.getState().openK3CommandDetail(action.ref, action.surface);
++  } else if (!options.fromKeyboard) {
++    options.onToggle?.();
++  }
++}
++
+ function K3SpotlightRowItem({
+   item,
+   expanded,
++  activeSurface,
+   onToggle,
+ }: {
+   readonly item: K3SpotlightItem;
+   readonly expanded: boolean;
++  readonly activeSurface: RightPanelSurface | null;
+   readonly onToggle: () => void;
+ }) {
+   const ctx = use(TimelineRowCtx);
+   const action = classifyK3Selection(item, ctx);
++  const isActive = isSpotlightActionActive(action, activeSurface);
+   const summaryLine = normalizeSingleLine(item.summary);
+ 
+   if (action.kind === "external-link") {
+@@ -48,6 +89,7 @@ function K3SpotlightRowItem({
+           href={directLink.url}
+           target="_blank"
+           rel="noopener noreferrer"
++          data-k3-spotlight-row-trigger=""
+           className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-xs text-foreground/90 transition-colors hover:bg-muted/50 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+         >
+           <K3BadgeChip badge={item.badge} />
+@@ -61,14 +103,9 @@ function K3SpotlightRowItem({
+   }
+ 
+   const opensElsewhere = action.kind === "open-file" || action.kind === "detail-panel";
+-  const handleClick = () => {
+-    if (action.kind === "open-file" && ctx.threadRef) {
+-      useRightPanelStore.getState().openFile(ctx.threadRef, action.path);
+-    } else if (action.kind === "detail-panel") {
+-      useRightPanelStore.getState().openK3CommandDetail(action.ref, action.surface);
+-    } else {
+-      onToggle();
+-    }
++  const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
++    event.currentTarget.focus({ preventScroll: true });
++    openSpotlightSelection(action, ctx, { fromKeyboard: false, onToggle });
+   };
+   const inspector: K3InspectorProps = {
+     environmentId: ctx.activeThreadEnvironmentId,
+@@ -83,9 +120,16 @@ function K3SpotlightRowItem({
+     <li data-k3-spotlight-item={item.id} data-k3-spotlight-category={item.category}>
+       <button
+         type="button"
++        data-k3-spotlight-row-trigger=""
++        data-k3-spotlight-active={isActive ? "true" : undefined}
++        aria-current={isActive ? "true" : undefined}
+         aria-expanded={opensElsewhere ? undefined : expanded}
+         onClick={handleClick}
+-        className="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs text-foreground/90 transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
++        className={`flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 ${
++          isActive
++            ? "bg-accent/70 text-foreground ring-1 ring-inset ring-ring/50"
++            : "text-foreground/90 hover:bg-muted/50"
++        }`}
+       >
+         <K3BadgeChip badge={item.badge} />
+         <code className="min-w-0 flex-1 truncate font-mono text-2xs">{summaryLine}</code>
+@@ -151,6 +195,46 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
+   const expanded = spotlight.expandedTurnKeys.has(turnKey);
+   const wasDeferredLoaded = spotlight.loadedDeferredTurnKeys.has(turnKey);
+   const anchorsKey = foldInfo.deferredWorkItemIds.join("\n");
++  const activeSurface = useRightPanelStore((state) =>
++    expanded ? selectActiveRightPanelSurface(state.byThreadKey, ctx.threadRef) : null,
++  );
++
++  const handleListKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
++    const intent = resolveSpotlightNavKey({
++      key: event.key,
++      metaKey: event.metaKey,
++      ctrlKey: event.ctrlKey,
++      altKey: event.altKey,
++      isComposing: event.nativeEvent.isComposing,
++    });
++    if (intent === null) return;
++    const trigger =
++      event.target instanceof HTMLElement
++        ? event.target.closest<HTMLElement>("[data-k3-spotlight-row-trigger]")
++        : null;
++    if (!trigger || !event.currentTarget.contains(trigger)) return;
++
++    event.preventDefault();
++    event.stopPropagation();
++
++    if (intent === "blur") {
++      trigger.blur();
++      return;
++    }
++
++    const triggers = Array.from(
++      event.currentTarget.querySelectorAll<HTMLElement>("[data-k3-spotlight-row-trigger]"),
++    );
++    const nextIndex = stepSpotlightIndex(triggers.indexOf(trigger), intent, items.length);
++    if (nextIndex === null) return;
++    const nextTrigger = triggers[nextIndex];
++    nextTrigger?.focus({ preventScroll: true });
++    nextTrigger?.scrollIntoView({ block: "nearest" });
++    const nextItem = items[nextIndex];
++    if (nextItem) {
++      openSpotlightSelection(classifyK3Selection(nextItem, ctx), ctx, { fromKeyboard: true });
++    }
++  };
+ 
+   const [failed, setFailed] = useState(false);
+ 
+@@ -301,12 +385,13 @@ export function K3TurnSpotlightHost({ row, children }: K3TurnSpotlightHostProps)
+             ) : null}
+ 
+             {items.length > 0 ? (
+-              <ul className="space-y-0.5">
++              <ul className="space-y-0.5" onKeyDown={handleListKeyDown}>
+                 {items.map((item) => (
+                   <K3SpotlightRowItem
+                     key={item.id}
+                     item={item}
+                     expanded={spotlight.expandedItemIds.has(item.id)}
++                    activeSurface={activeSurface}
+                     onToggle={() => {
+                       ctx.onToggleWorkEntry(row.id);
+                       spotlight.toggleItem(item.id);
+diff --git a/apps/web/src/k3/commandSpotlight/__tests__/navigation.test.ts b/apps/web/src/k3/commandSpotlight/__tests__/navigation.test.ts
+new file mode 100644
+index 00000000..5a29172d
+--- /dev/null
++++ b/apps/web/src/k3/commandSpotlight/__tests__/navigation.test.ts
+@@ -0,0 +1,92 @@
++import { describe, expect, it } from "vite-plus/test";
++import type { RightPanelSurface } from "../../../rightPanelStore";
++import {
++  K3_COMMAND_DETAIL_SURFACE_ID,
++  type K3CommandDetailSurface,
++} from "../../commandDetail/surface";
++import {
++  isSpotlightActionActive,
++  resolveSpotlightNavKey,
++  stepSpotlightIndex,
++} from "../navigation";
++
++const PLAIN = { metaKey: false, ctrlKey: false, altKey: false };
++
++describe("resolveSpotlightNavKey", () => {
++  it("maps plain j/k, arrow keys, and Escape", () => {
++    expect(resolveSpotlightNavKey({ ...PLAIN, key: "j" })).toBe("next");
++    expect(resolveSpotlightNavKey({ ...PLAIN, key: "J" })).toBe("next");
++    expect(resolveSpotlightNavKey({ ...PLAIN, key: "ArrowDown" })).toBe("next");
++    expect(resolveSpotlightNavKey({ ...PLAIN, key: "k" })).toBe("prev");
++    expect(resolveSpotlightNavKey({ ...PLAIN, key: "K" })).toBe("prev");
++    expect(resolveSpotlightNavKey({ ...PLAIN, key: "ArrowUp" })).toBe("prev");
++    expect(resolveSpotlightNavKey({ ...PLAIN, key: "Escape" })).toBe("blur");
++  });
++
++  it("ignores modified, composing, or unrelated keys", () => {
++    expect(resolveSpotlightNavKey({ ...PLAIN, metaKey: true, key: "j" })).toBeNull();
++    expect(resolveSpotlightNavKey({ ...PLAIN, ctrlKey: true, key: "k" })).toBeNull();
++    expect(resolveSpotlightNavKey({ ...PLAIN, altKey: true, key: "ArrowDown" })).toBeNull();
++    expect(resolveSpotlightNavKey({ ...PLAIN, isComposing: true, key: "j" })).toBeNull();
++    expect(resolveSpotlightNavKey({ ...PLAIN, key: "Enter" })).toBeNull();
++  });
++});
++
++describe("stepSpotlightIndex", () => {
++  it("moves within bounds and stops at edges", () => {
++    expect(stepSpotlightIndex(0, "next", 3)).toBe(1);
++    expect(stepSpotlightIndex(1, "next", 3)).toBe(2);
++    expect(stepSpotlightIndex(2, "next", 3)).toBeNull();
++    expect(stepSpotlightIndex(2, "prev", 3)).toBe(1);
++    expect(stepSpotlightIndex(0, "prev", 3)).toBeNull();
++    expect(stepSpotlightIndex(0, "next", 0)).toBeNull();
++  });
++});
++
++describe("isSpotlightActionActive", () => {
++  it("matches command detail and file surfaces", () => {
++    const detailSurface: K3CommandDetailSurface = {
++      id: K3_COMMAND_DETAIL_SURFACE_ID,
++      kind: "k3-command-detail",
++      environmentId: "env-1",
++      threadId: "thread-1",
++      itemId: "cmd-1",
++    };
++    const fileSurface: RightPanelSurface = {
++      id: "file:/skills/known/SKILL.md",
++      kind: "file",
++      relativePath: "/skills/known/SKILL.md",
++      revealLine: null,
++      revealRequestId: 0,
++    };
++
++    expect(
++      isSpotlightActionActive(
++        {
++          kind: "detail-panel",
++          ref: { environmentId: "env-1" as never, threadId: "thread-1" as never },
++          surface: detailSurface,
++        },
++        detailSurface,
++      ),
++    ).toBe(true);
++    expect(
++      isSpotlightActionActive(
++        {
++          kind: "detail-panel",
++          ref: { environmentId: "env-1" as never, threadId: "thread-1" as never },
++          surface: { ...detailSurface, itemId: "cmd-2" },
++        },
++        detailSurface,
++      ),
++    ).toBe(false);
++    expect(
++      isSpotlightActionActive({ kind: "open-file", path: "/skills/known/SKILL.md" }, fileSurface),
++    ).toBe(true);
++    expect(
++      isSpotlightActionActive({ kind: "open-file", path: "/skills/other/SKILL.md" }, fileSurface),
++    ).toBe(false);
++    expect(isSpotlightActionActive({ kind: "external-link" }, detailSurface)).toBe(false);
++    expect(isSpotlightActionActive({ kind: "inline" }, null)).toBe(false);
++  });
++});
+diff --git a/apps/web/src/k3/commandSpotlight/navigation.ts b/apps/web/src/k3/commandSpotlight/navigation.ts
+new file mode 100644
+index 00000000..34cdac51
+--- /dev/null
++++ b/apps/web/src/k3/commandSpotlight/navigation.ts
+@@ -0,0 +1,61 @@
++import type { RightPanelSurface } from "../../rightPanelStore";
++import type { K3SelectionAction } from "../commandDetail/selection";
++
++export type SpotlightNavIntent = "next" | "prev" | "blur";
++
++export interface SpotlightNavKeyEventLike {
++  readonly key: string;
++  readonly metaKey: boolean;
++  readonly ctrlKey: boolean;
++  readonly altKey: boolean;
++  readonly isComposing?: boolean | undefined;
++}
++
++export function resolveSpotlightNavKey(
++  event: SpotlightNavKeyEventLike,
++): SpotlightNavIntent | null {
++  if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) {
++    return null;
++  }
++  if (event.key === "j" || event.key === "J" || event.key === "ArrowDown") {
++    return "next";
++  }
++  if (event.key === "k" || event.key === "K" || event.key === "ArrowUp") {
++    return "prev";
++  }
++  if (event.key === "Escape") {
++    return "blur";
++  }
++  return null;
++}
++
++export function stepSpotlightIndex(
++  currentIndex: number,
++  direction: "next" | "prev",
++  length: number,
++): number | null {
++  if (length <= 0 || currentIndex < 0 || currentIndex >= length) {
++    return null;
++  }
++  if (direction === "next") {
++    return currentIndex + 1 < length ? currentIndex + 1 : null;
++  }
++  return currentIndex - 1 >= 0 ? currentIndex - 1 : null;
++}
++
++export function isSpotlightActionActive(
++  action: K3SelectionAction,
++  activeSurface: RightPanelSurface | null,
++): boolean {
++  if (activeSurface === null) return false;
++  if (action.kind === "detail-panel") {
++    return (
++      activeSurface.kind === "k3-command-detail" &&
++      activeSurface.itemId === action.surface.itemId
++    );
++  }
++  if (action.kind === "open-file") {
++    return activeSurface.kind === "file" && activeSurface.relativePath === action.path;
++  }
++  return false;
++}

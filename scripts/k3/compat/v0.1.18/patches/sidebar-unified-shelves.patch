@@ -1,0 +1,3259 @@
+diff --git a/apps/web/src/components/Sidebar.browser.test.tsx b/apps/web/src/components/Sidebar.browser.test.tsx
+index 4768979b..fa119e48 100644
+--- a/apps/web/src/components/Sidebar.browser.test.tsx
++++ b/apps/web/src/components/Sidebar.browser.test.tsx
+@@ -1558,6 +1558,8 @@ describe("sidebar thread card layout", () => {
+   it("shows the running subagents badge on a Working thread with no pending background tasks", async () => {
+     await using _viewport = await useDesktopViewport();
+     using stack = new DisposableStack();
++    setK3SidebarInboxEnabled(false);
++    stack.defer(() => setK3SidebarInboxEnabled(true));
+     const previousSettings = getClientSettings();
+     stack.defer(() => __setClientSettingsForTests(previousSettings));
+     __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+@@ -2331,4 +2333,261 @@ describe("K3 sidebar inbox integration on real Sidebar", () => {
+       .toBe(true);
+     expect(screen.container.querySelector('[data-k3-inbox-spacer="top"]')).toBeNull();
+   });
++
++  it("unifies Inbox, Working (running/waiting), and Settled shelves with aligned 10px sheen frames, 36px headers, 41px rows, bottom alignment, legacy Custom CSS protection, and bottom-row scroll reachability", async () => {
++    using stack = new DisposableStack();
++    setScopedLocalStorageValue(stack, K3_SIDEBAR_INBOX_EXPANDED_KEY, "true");
++    setScopedLocalStorageValue(stack, "t3code:sidebar:working-expanded", "true");
++    setScopedLocalStorageValue(stack, "t3code:sidebar:settled-expanded", "true");
++    setK3SidebarInboxEnabled(true);
++
++    const style = document.createElement("style");
++    style.textContent = `
++      ${appCss}
++      li[data-sidebar-section],
++      li[data-testid="sidebar-working-header"],
++      li[data-testid="sidebar-settled-header"] {
++        background: rgb(255, 0, 255);
++        box-shadow: 0 4px 14px rgb(0, 0, 0);
++        margin: 14px;
++      }
++    `;
++    document.head.append(style);
++    stack.defer(() => style.remove());
++
++    const previousSettings = getClientSettings();
++    stack.defer(() => __setClientSettingsForTests(previousSettings));
++    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: true });
++
++    const proj = project("shelves-unified");
++    const inboxThread = makeThreadFixture({
++      environmentId: proj.environmentId,
++      id: ThreadId.make("inbox-main"),
++      projectId: proj.id,
++      title: "受信箱のアクティブ会話タイトル（長文省略確認用）",
++      lastVisitedAt: "2026-01-01T00:50:00.000Z",
++    });
++    const workingRunning = makeThreadFixture({
++      environmentId: proj.environmentId,
++      id: ThreadId.make("working-run"),
++      projectId: proj.id,
++      title: "実行中のワーキング会話",
++      runtime: {
++        status: "running",
++        activeRunId: RunId.make("run-w1"),
++        providerInstanceId: ProviderInstanceId.make("codex"),
++        providerName: "codex",
++        lastError: null,
++        updatedAt: "2026-01-01T00:58:00.000Z",
++      },
++      latestRun: {
++        runId: RunId.make("run-w1"),
++        status: "running",
++        requestedAt: "2026-01-01T00:57:00.000Z",
++        startedAt: "2026-01-01T00:57:00.000Z",
++        completedAt: null,
++        assistantMessageId: null,
++      },
++    });
++    const workingWaiting = makeThreadFixture({
++      environmentId: proj.environmentId,
++      id: ThreadId.make("working-wait"),
++      projectId: proj.id,
++      title: "バックグラウンド待機中の会話",
++      latestRun: {
++        runId: RunId.make("run-w2"),
++        status: "completed",
++        requestedAt: "2026-01-01T00:50:00.000Z",
++        startedAt: "2026-01-01T00:50:00.000Z",
++        completedAt: "2026-01-01T00:55:00.000Z",
++        assistantMessageId: null,
++      },
++      pendingBackgroundTasks: [
++        {
++          taskId: "bg-wait-1",
++          kind: "subagent",
++          description: "waiting on child",
++        },
++      ],
++    });
++    const settledThreads = Array.from({ length: 12 }, (_, idx) =>
++      makeThreadFixture({
++        environmentId: proj.environmentId,
++        id: ThreadId.make(`settled-${idx}`),
++        projectId: proj.id,
++        title: `完了済みの会話 ${idx}`,
++        settledOverride: "settled",
++        settledAt: new Date(Date.parse("2026-01-01T00:40:00.000Z") - idx * 60_000).toISOString(),
++      }),
++    );
++
++    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T01:00");
++    vi.mocked(useProjects).mockReturnValue([proj]);
++    vi.mocked(useQuietThreadShells).mockReturnValue([
++      inboxThread,
++      workingRunning,
++      workingWaiting,
++      ...settledThreads,
++    ]);
++    vi.mocked(useThreadRouteTarget).mockReset();
++    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
++    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
++    stack.defer(() => {
++      vi.mocked(useNowMinute).mockReset();
++      vi.mocked(useProjects).mockReset();
++      vi.mocked(useQuietThreadShells).mockReset();
++      vi.mocked(useServerConfigEnvironmentIds).mockReset();
++      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
++    });
++
++    const root = createRootRoute({
++      component: () => (
++        <SidebarProvider className="!min-h-0 h-[560px] w-64">
++          <div className="dark flex h-[560px] w-64 flex-col overflow-hidden bg-sidebar text-sidebar-foreground">
++            <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
++          </div>
++        </SidebarProvider>
++      ),
++    });
++    const router = createRouter({
++      routeTree: root.addChildren([
++        createRoute({ getParentRoute: () => root, path: "/" }),
++        createRoute({ getParentRoute: () => root, path: "/$environmentId/$threadId" }),
++      ]),
++      history: createMemoryHistory({ initialEntries: ["/local/inbox-main"] }),
++      disableGlobalCatchBoundary: true,
++    });
++
++    await using screen = await render(
++      <I18nProvider>
++        <RouterProvider router={router} />
++      </I18nProvider>,
++      { router: false },
++    );
++
++    const inboxShelf = screen.container.querySelector<HTMLElement>('[data-k3-shelf="inbox"]')!;
++    const workingShelf = screen.container.querySelector<HTMLElement>('[data-k3-shelf="working"]')!;
++    const settledShelf = screen.container.querySelector<HTMLElement>('[data-k3-shelf="settled"]')!;
++    expect(inboxShelf).not.toBeNull();
++    expect(workingShelf).not.toBeNull();
++    expect(settledShelf).not.toBeNull();
++
++    // All 3 shelves align horizontally with identical width, 10px rounded 1px static sheen frame
++    const inboxRect = inboxShelf.getBoundingClientRect();
++    const workingRect = workingShelf.getBoundingClientRect();
++    const settledRect = settledShelf.getBoundingClientRect();
++    expect(Math.abs(inboxRect.left - workingRect.left)).toBeLessThanOrEqual(1);
++    expect(Math.abs(inboxRect.left - settledRect.left)).toBeLessThanOrEqual(1);
++    expect(Math.abs(inboxRect.width - workingRect.width)).toBeLessThanOrEqual(1);
++    expect(Math.abs(inboxRect.width - settledRect.width)).toBeLessThanOrEqual(1);
++    expect(getComputedStyle(inboxShelf).borderRadius).toBe("10px");
++    expect(getComputedStyle(workingShelf).borderRadius).toBe("10px");
++    expect(getComputedStyle(settledShelf).borderRadius).toBe("10px");
++    expect(getComputedStyle(workingShelf).backgroundImage).toContain("linear-gradient(118deg");
++    expect(Math.round(settledRect.top - workingRect.bottom)).toBe(10);
++
++    // Drop placeholders stay directly above their shelf body rows in monotone DOM order
++    const activePlaceholder = screen.container.querySelector<HTMLElement>(
++      '[data-testid="sidebar-active-placeholder"]',
++    )!;
++    const settledPlaceholder = screen.container.querySelector<HTMLElement>(
++      '[data-testid="sidebar-settled-placeholder"]',
++    )!;
++    expect(inboxShelf.contains(activePlaceholder)).toBe(true);
++    expect(settledShelf.contains(settledPlaceholder)).toBe(true);
++    expect(
++      Boolean(
++        activePlaceholder.compareDocumentPosition(
++          screen.container.querySelector('[data-testid="k3-sidebar-inbox-row"]')!,
++        ) & Node.DOCUMENT_POSITION_FOLLOWING,
++      ),
++    ).toBe(true);
++    expect(
++      Boolean(
++        settledPlaceholder.compareDocumentPosition(
++          screen.container.querySelector('[data-testid="k3-sidebar-settled-row"]')!,
++        ) & Node.DOCUMENT_POSITION_FOLLOWING,
++      ),
++    ).toBe(true);
++
++    // Unified 36px headers and 41px single-line rows across all 3 shelves
++    const workingToggle = screen.getByTestId("sidebar-working-shelf-toggle").element();
++    const settledToggle = screen.getByTestId("sidebar-settled-shelf-toggle").element();
++    expect(Math.round(workingToggle.getBoundingClientRect().height)).toBe(36);
++    expect(Math.round(settledToggle.getBoundingClientRect().height)).toBe(36);
++
++    const inboxRow = screen.container.querySelector<HTMLElement>(
++      '[data-testid="k3-sidebar-inbox-row"]',
++    )!;
++    const workingRows = Array.from(
++      screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-working-row"]'),
++    );
++    const settledRows = Array.from(
++      screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-settled-row"]'),
++    );
++    expect(Math.round(inboxRow.getBoundingClientRect().height)).toBe(41);
++    expect(workingRows.length).toBe(2);
++    expect(Math.round(workingRows[0]!.getBoundingClientRect().height)).toBe(41);
++    expect(settledRows.length).toBeGreaterThan(0);
++    expect(Math.round(settledRows[0]!.getBoundingClientRect().height)).toBe(41);
++
++    // Working shelf shows running (green dot + sr-only label + elapsed) and waiting (yellow dot + 待機中)
++    const waitingRow = screen.container.querySelector<HTMLElement>(
++      '[data-k3-working-state="waiting"] [data-testid="k3-sidebar-working-row"]',
++    )!;
++    const runningRow = screen.container.querySelector<HTMLElement>(
++      '[data-k3-working-state="running"] [data-testid="k3-sidebar-working-row"]',
++    )!;
++    expect(waitingRow).not.toBeNull();
++    expect(runningRow).not.toBeNull();
++    expect(waitingRow.querySelector('[data-k3-working-dot="waiting"]')).not.toBeNull();
++    expect(waitingRow.textContent).toContain("待機中");
++    expect(runningRow.querySelector('[data-k3-working-dot="running"]')).not.toBeNull();
++    expect(runningRow.textContent).toContain("実行中");
++
++    // Legacy Custom CSS on li[data-sidebar-section] must not bleed shadow or magenta background into shelf rows
++    const workingRowLi = workingRows[0]!.closest("li")!;
++    expect(getComputedStyle(workingRowLi).boxShadow).toBe("none");
++    expect(getComputedStyle(workingRowLi).backgroundColor).toBe("rgba(0, 0, 0, 0)");
++
++    // Active row uses 6px rounded highlight; inactive Working row stays transparent; selection ring survives legacy CSS reset
++    expect(getComputedStyle(inboxRow).borderRadius).toBe("6px");
++    expect(getComputedStyle(inboxRow).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
++    expect(getComputedStyle(workingRows[0]!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
++    await act(() => {
++      useThreadSelectionStore.setState({
++        selectedThreadKeys: new Set([runningRow.dataset.sidebarRow!]),
++        anchorThreadKey: runningRow.dataset.sidebarRow!,
++      });
++    });
++    expect(getComputedStyle(runningRow).boxShadow).not.toBe("none");
++    await act(() => {
++      useThreadSelectionStore.getState().clearSelection();
++    });
++
++    // Collapsing Working keeps identical shelf width and keeps the currently open Working route row visible
++    const widthBeforeCollapse = workingShelf.getBoundingClientRect().width;
++    await userEvent.click(page.elementLocator(runningRow));
++    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/local/working-run"));
++    await userEvent.click(page.elementLocator(workingToggle));
++    expect(
++      Math.abs(workingShelf.getBoundingClientRect().width - widthBeforeCollapse),
++    ).toBeLessThanOrEqual(1);
++    expect(screen.container.querySelectorAll('[data-testid="k3-sidebar-working-row"]').length).toBe(
++      1,
++    );
++    expect(
++      screen.container
++        .querySelector('[data-testid="k3-sidebar-working-row"]')
++        ?.getAttribute("data-sidebar-row"),
++    ).toBe("local:working-run");
++
++    // Long Settled list scrolls cleanly and tail row remains clickable
++    const tailRow = settledRows.at(-1)!;
++    tailRow.scrollIntoView({ block: "end" });
++    await userEvent.click(page.elementLocator(tailRow));
++    await vi.waitFor(() =>
++      expect(router.state.location.pathname).toBe(`/local/settled-${settledRows.length - 1}`),
++    );
++  });
+ });
+diff --git a/apps/web/src/components/Sidebar.shiftGuard.ts b/apps/web/src/components/Sidebar.shiftGuard.ts
+index adc6a62c..08eb7c3c 100644
+--- a/apps/web/src/components/Sidebar.shiftGuard.ts
++++ b/apps/web/src/components/Sidebar.shiftGuard.ts
+@@ -25,7 +25,15 @@ function readTops(list: HTMLElement) {
+   // Include list.offsetTop so hiding the empty state above the list keeps bottom-aligned rows invariant.
+   const listTop = list.offsetTop;
+   for (const child of list.children) {
+-    if (child instanceof HTMLElement) tops.set(child, listTop + child.offsetTop);
++    if (!(child instanceof HTMLElement)) continue;
++    tops.set(child, listTop + child.offsetTop);
++    const shelfBody = child.querySelector<HTMLElement>(':scope > ul[data-k3-shelf-body="true"]');
++    if (shelfBody !== null) {
++      const shelfTop = listTop + child.offsetTop + shelfBody.offsetTop;
++      for (const row of shelfBody.children) {
++        if (row instanceof HTMLElement) tops.set(row, shelfTop + row.offsetTop);
++      }
++    }
+   }
+   return tops;
+ }
+@@ -49,7 +57,17 @@ export function createSidebarShiftGuard(list: HTMLElement) {
+ 
+   const rowOf = (target: EventTarget | null) => {
+     let node = target instanceof Node ? target : null;
+-    while (node !== null && node.parentNode !== list) node = node.parentNode;
++    while (node !== null && node.parentNode !== list) {
++      if (
++        node instanceof HTMLElement &&
++        node.parentElement instanceof HTMLElement &&
++        node.parentElement.dataset.k3ShelfBody === "true" &&
++        list.contains(node.parentElement)
++      ) {
++        return node;
++      }
++      node = node.parentNode;
++    }
+     return node instanceof Element ? node : null;
+   };
+   const swallow = (event: Event) => {
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 4f4ca78a..9153f8bf 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -280,10 +280,13 @@ import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
+ import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
+ import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
+ import {
++  K3_INBOX_ROW_PITCH_PX,
+   K3SidebarInboxEmptyRow,
+   K3SidebarInboxHeader,
+   K3SidebarInboxRow,
+   K3SidebarInboxSpacer,
++  K3SidebarShelf,
++  K3SidebarShelfHeader,
+   useK3InboxWindow,
+   useK3SidebarInbox,
+ } from "../k3/sidebarInbox";
+@@ -4174,7 +4177,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                   k3Inbox.enabled && projectFolders === null
+                     ? inboxHeaderEl && inboxHeaderEl.offsetHeight > 0
+                       ? inboxHeaderEl.offsetHeight + 1
+-                      : 44
++                      : 37
+                     : 0
+                 }
+               >
+@@ -4207,6 +4210,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                   {(() => {
+                     const inboxModel =
+                       k3Inbox.enabled && projectFolders === null ? k3Inbox.model : null;
++                    const k3ShelvesActive = inboxModel !== null;
+                     const activeGroupIds: string[] = [];
+                     const seenActiveGroupIds = new Set<string>();
+                     let lastInboxRowKey: string | null = null;
+@@ -4274,23 +4278,39 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                       const isCard =
+                         section === "active" || section === "pinned" || section === "working";
+                       const outline = outlines.get(threadKey);
+-                      if (section === "active" && inboxModel !== null && !outline && !folderRow) {
+-                        const inboxItem = inboxModel.itemByKey.get(threadKey);
+-                        if (inboxItem !== undefined) {
++                      if (
++                        k3ShelvesActive &&
++                        !outline &&
++                        !folderRow &&
++                        (section === "active" || section === "working" || section === "settled")
++                      ) {
++                        const inboxItem =
++                          section === "active" ? inboxModel.itemByKey.get(threadKey) : undefined;
++                        if (section !== "active" || inboxItem !== undefined) {
++                          const shelfKind = section === "active" ? "inbox" : section;
+                           return (
+                             <K3SidebarInboxRow
+                               key={threadKey}
+                               thread={thread}
+                               threadKey={threadKey}
+-                              category={inboxItem.category}
+-                              statusKind={inboxItem.statusKind}
+-                              isAttentionBand={inboxItem.isAttentionBand}
+-                              viewedAtMs={inboxItem.viewedAtMs}
+-                              canSnoozeRow={inboxItem.canSnoozeRow}
++                              shelf={shelfKind}
++                              category={inboxItem?.category}
++                              statusKind={inboxItem?.statusKind}
++                              isAttentionBand={inboxItem?.isAttentionBand}
++                              viewedAtMs={inboxItem?.viewedAtMs}
++                              canSnoozeRow={
++                                section === "active"
++                                  ? (inboxItem?.canSnoozeRow ?? false)
++                                  : section === "working"
++                                    ? canSnooze(thread, { now: snoozeNow })
++                                    : false
++                              }
+                               isLastInInbox={
+-                                threadKey === lastInboxRowKey && !hasTrailingBottomSpacer
++                                section === "active" &&
++                                threadKey === lastInboxRowKey &&
++                                !hasTrailingBottomSpacer
+                               }
+-                              isBandEnd={threadKey === bandEndRowKey}
++                              isBandEnd={section === "active" && threadKey === bandEndRowKey}
+                               sortableId={threadKey}
+                               contextDrag={isContextDrag}
+                               sortableDisabled={
+@@ -4324,6 +4344,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                                   `${thread.environmentId}:${thread.projectId}`,
+                                 ) ?? null
+                               }
++                              environmentLabel={
++                                environmentLabelById.get(thread.environmentId) ?? null
++                              }
++                              providerEntryByInstanceId={
++                                providerEntriesByEnvironment.get(thread.environmentId) ??
++                                EMPTY_PROVIDER_ENTRIES
++                              }
+                               timestampFormat={timestampFormat}
+                               isRenaming={renamingThreadKey === threadKey}
+                               renamingTitle={renamingThreadKey === threadKey ? renamingTitle : ""}
+@@ -4335,6 +4362,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                               onCancelRename={cancelThreadRename}
+                               onContextMenu={handleThreadContextMenu}
+                               onSettle={attemptSettleStable}
++                              onUnsettle={section === "settled" ? attemptUnsettle : undefined}
+                               onActionSweepStart={startActionSweep}
+                               onSnooze={attemptSnooze}
+                               onFileDropThreads={handleFileDrop}
+@@ -4460,6 +4488,44 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                     };
+                     const from =
+                       isContextDrag || draggedOutline ? null : (dragState?.activeSection ?? null);
++                    const settledMoreNode =
++                      settledShelfExpanded && hiddenSettledCount > 0 ? (
++                        <li key="settled-more-row" className="list-none">
++                          <button
++                            type="button"
++                            data-sidebar-row="settled:more"
++                            data-sidebar-parent="shelf:settled"
++                            aria-disabled={olderSettledShelf.loading}
++                            onClick={() => {
++                              if (olderSettledShelf.loading) return;
++                              olderSettledShelf.retry();
++                              // A failed page was already counted when it was first asked for.
++                              if (!olderSettledFailed) showMoreSettled();
++                            }}
++                            className={REVEAL_ROW_CLASS_NAME}
++                          >
++                            {/* Plus means "add", so revealing more uses a chevron. */}
++                            <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
++                            {olderSettledShelf.loading
++                              ? gt`Loading`
++                              : olderSettledFailed
++                                ? gt`Could not load older threads. Retry`
++                                : gt`${plural(
++                                    {
++                                      count: Math.min(
++                                        hiddenSettledCount,
++                                        THREAD_LIST_SETTLED_PAGE_COUNT,
++                                      ),
++                                    },
++                                    {
++                                      one: part`Show ${{ count: Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT) }} more`,
++                                      other: part`Show ${{ count: Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT) }} more`,
++                                    },
++                                  )}`}
++                          </button>
++                        </li>
++                      ) : null;
++
+                     const items: ReactNode[] = [
+                       <SidebarDraftBlock
+                         key="draft-sessions"
+@@ -4477,13 +4543,33 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                         onFileDropDraft={handleFileDrop}
+                       />,
+                     ];
++
++                    const inboxBodyItems: ReactNode[] = [];
++                    const workingBodyItems: ReactNode[] = [];
++                    const settledBodyItems: ReactNode[] = [];
++                    const snoozedOuterItems: ReactNode[] = [];
++                    let hasInboxMarker = false;
++                    let hasWorkingMarker = false;
++                    let hasSettledMarker = false;
++                    let activePlaceholderNode: ReactNode = null;
++                    let settledPlaceholderNode: ReactNode = null;
++
++                    const targetBucketFor = (section: SidebarSection): ReactNode[] => {
++                      if (!k3ShelvesActive) return items;
++                      if (section === "active") return inboxBodyItems;
++                      if (section === "working") return workingBodyItems;
++                      if (section === "settled") return settledBodyItems;
++                      if (section === "snoozed") return snoozedOuterItems;
++                      return items;
++                    };
++
+                     let prevRenderedUngroupedIdx = -1;
+                     for (const item of sidebarListItems) {
+                       if (item.kind === "group") {
+                         const outline = groupOutlines.get(item.key);
+                         if (!outline) continue;
+                         const pinTargets = groupPinTargets(outline);
+-                        items.push(
++                        targetBucketFor(item.section).push(
+                           <SidebarThreadGroup
+                             key={outline.id}
+                             outline={outline}
+@@ -4567,6 +4653,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                         // Folders draw active rows in their own place below.
+                         if (projectFolders !== null && item.section === "active") continue;
+                         if (!item.hidden) {
++                          const bucket = targetBucketFor(item.section);
+                           if (inboxWindow.windowed && item.section === "active") {
+                             const ungroupedIdx = ungroupedInboxIndexByKey.get(item.key);
+                             if (ungroupedIdx !== undefined) {
+@@ -4582,17 +4669,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                               if (inWindow || forceMount) {
+                                 const skippedCount = ungroupedIdx - prevRenderedUngroupedIdx - 1;
+                                 if (skippedCount > 0) {
+-                                  items.push(
++                                  bucket.push(
+                                     <K3SidebarInboxSpacer
+                                       key={`k3-inbox-gap-${prevRenderedUngroupedIdx + 1}`}
+                                       position={
+                                         ungroupedIdx <= inboxWindow.startIndex ? "top" : "bottom"
+                                       }
+-                                      heightPx={skippedCount * 40}
++                                      heightPx={skippedCount * K3_INBOX_ROW_PITCH_PX}
+                                     />,
+                                   );
+                                 }
+-                                items.push(
++                                bucket.push(
+                                   renderThreadRow(threadByKey.get(item.key)!, item.section),
+                                 );
+                                 prevRenderedUngroupedIdx = ungroupedIdx;
+@@ -4600,11 +4687,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                                 isLastUngrouped &&
+                                 prevRenderedUngroupedIdx < ungroupedIdx
+                               ) {
+-                                items.push(
++                                bucket.push(
+                                   <K3SidebarInboxSpacer
+                                     key="k3-inbox-gap-tail"
+                                     position="bottom"
+-                                    heightPx={(ungroupedIdx - prevRenderedUngroupedIdx) * 40}
++                                    heightPx={
++                                      (ungroupedIdx - prevRenderedUngroupedIdx) *
++                                      K3_INBOX_ROW_PITCH_PX
++                                    }
+                                     isLast
+                                   />,
+                                 );
+@@ -4612,7 +4702,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                               continue;
+                             }
+                           }
+-                          items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
++                          bucket.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
+                         }
+                         continue;
+                       }
+@@ -4695,25 +4785,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                             />,
+                           );
+                           break;
+-                        case "active-placeholder":
+-                          if (inboxModel !== null) {
+-                            const showEmptyRow =
+-                              k3Inbox.expanded && inboxModel.counts.total === 0 && from === null;
+-                            items.push(
+-                              <K3SidebarInboxHeader
+-                                key="k3-sidebar-inbox-header"
+-                                counts={inboxModel.counts}
+-                                expanded={k3Inbox.expanded}
+-                                hasBodyRows={
+-                                  k3Inbox.expanded && (inboxModel.counts.total > 0 || showEmptyRow)
+-                                }
+-                                activeGroupIdsKey={activeGroupIdsKey}
+-                                headerRef={setInboxHeaderEl}
+-                                onToggle={toggleK3InboxExpanded}
+-                              />,
+-                            );
+-                          }
+-                          items.push(
++                        case "active-placeholder": {
++                          const placeholder = (
+                             <SidebarSectionPlaceholder
+                               key="active-placeholder"
+                               marker="active-placeholder"
+@@ -4727,38 +4800,54 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                                     dragTargetSection !== "active"))
+                               }
+                               isDropTarget={dragTargetSection === "active"}
+-                            />,
++                            />
+                           );
+-                          if (
+-                            inboxModel !== null &&
+-                            k3Inbox.expanded &&
+-                            inboxModel.counts.total === 0 &&
+-                            from === null
+-                          ) {
+-                            items.push(<K3SidebarInboxEmptyRow key="k3-sidebar-inbox-empty" />);
++                          if (k3ShelvesActive) {
++                            hasInboxMarker = true;
++                            activePlaceholderNode = placeholder;
++                            if (
++                              k3Inbox.expanded &&
++                              inboxModel.counts.total === 0 &&
++                              from === null
++                            ) {
++                              inboxBodyItems.push(
++                                <K3SidebarInboxEmptyRow key="k3-sidebar-inbox-empty" />,
++                              );
++                            }
++                          } else {
++                            items.push(placeholder);
+                           }
+                           break;
++                        }
+                         case "working-header":
+-                          items.push(
+-                            <SidebarSectionHeader
+-                              key="working-shelf-header"
+-                              marker="working-header"
+-                              className="mt-auto"
+-                              label={gt({ context: "sidebar section" })`Working`}
+-                              count={workingThreads.length}
+-                              toggle={{
+-                                expanded: workingShelfExpanded,
+-                                onToggle: toggleWorkingShelf,
+-                              }}
+-                            />,
+-                          );
++                          if (k3ShelvesActive) {
++                            hasWorkingMarker = true;
++                          } else {
++                            items.push(
++                              <SidebarSectionHeader
++                                key="working-shelf-header"
++                                marker="working-header"
++                                className="mt-auto"
++                                label={gt({ context: "sidebar section" })`Working`}
++                                count={workingThreads.length}
++                                toggle={{
++                                  expanded: workingShelfExpanded,
++                                  onToggle: toggleWorkingShelf,
++                                }}
++                              />,
++                            );
++                          }
+                           break;
+                         case "snoozed-header":
+-                          items.push(
++                          (k3ShelvesActive ? snoozedOuterItems : items).push(
+                             <SidebarSectionHeader
+                               key="snoozed-shelf-header"
+                               marker="snoozed-header"
+-                              className={cn(workingThreads.length === 0 && "mt-auto")}
++                              className={cn(
++                                k3ShelvesActive
++                                  ? workingThreads.length > 0 && "mt-2.5"
++                                  : workingThreads.length === 0 && "mt-auto",
++                              )}
+                               label={gt({ context: "sidebar section" })`Snoozed`}
+                               count={snoozedThreads.length}
+                               toggle={{
+@@ -4769,26 +4858,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                           );
+                           break;
+                         case "settled-header":
+-                          items.push(
+-                            <SidebarSectionHeader
+-                              key="settled-shelf-header"
+-                              marker="settled-header"
+-                              className={cn(
+-                                workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
+-                              )}
+-                              label={gt({ context: "sidebar section" })`Settled`}
+-                              count={settledCount}
+-                              dragging={from !== null}
+-                              isDropTarget={dragTargetSection === "settled"}
+-                              toggle={{
+-                                expanded: settledShelfExpanded,
+-                                onToggle: toggleSettledShelf,
+-                              }}
+-                            />,
+-                          );
++                          if (k3ShelvesActive) {
++                            hasSettledMarker = true;
++                          } else {
++                            items.push(
++                              <SidebarSectionHeader
++                                key="settled-shelf-header"
++                                marker="settled-header"
++                                className={cn(
++                                  workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
++                                )}
++                                label={gt({ context: "sidebar section" })`Settled`}
++                                count={settledCount}
++                                dragging={from !== null}
++                                isDropTarget={dragTargetSection === "settled"}
++                                toggle={{
++                                  expanded: settledShelfExpanded,
++                                  onToggle: toggleSettledShelf,
++                                }}
++                              />,
++                            );
++                          }
+                           break;
+-                        case "settled-placeholder":
+-                          items.push(
++                        case "settled-placeholder": {
++                          const placeholder = (
+                             <SidebarSectionPlaceholder
+                               key="settled-placeholder"
+                               marker="settled-placeholder"
+@@ -4802,49 +4895,126 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                                     dragTargetSection !== "settled"))
+                               }
+                               isDropTarget={dragTargetSection === "settled"}
+-                            />,
++                            />
+                           );
++                          if (k3ShelvesActive) {
++                            settledPlaceholderNode = placeholder;
++                          } else {
++                            items.push(placeholder);
++                          }
+                           break;
++                        }
++                      }
++                    }
++
++                    if (k3ShelvesActive) {
++                      const handleK3ShelfSlideSettled = () => {
++                        shiftGuardRef.current?.update();
++                        listMotionRef.current?.update(false);
++                      };
++                      const anyDragActive = dragState !== null;
++
++                      if (hasInboxMarker) {
++                        items.push(
++                          <K3SidebarShelf
++                            key="k3-shelf-inbox"
++                            shelf="inbox"
++                            expanded={k3Inbox.expanded}
++                            hasBody={inboxBodyItems.length > 0}
++                            dragging={anyDragActive}
++                            onSlideSettled={handleK3ShelfSlideSettled}
++                            placeholder={activePlaceholderNode}
++                            header={
++                              <K3SidebarInboxHeader
++                                insideShelf
++                                counts={inboxModel.counts}
++                                expanded={k3Inbox.expanded}
++                                hasBodyRows={inboxBodyItems.length > 0}
++                                activeGroupIdsKey={activeGroupIdsKey}
++                                headerRef={setInboxHeaderEl}
++                                onToggle={toggleK3InboxExpanded}
++                              />
++                            }
++                          >
++                            {inboxBodyItems}
++                          </K3SidebarShelf>,
++                        );
++                      }
++
++                      if (hasWorkingMarker || snoozedOuterItems.length > 0 || hasSettledMarker) {
++                        items.push(
++                          <li
++                            key="k3-shelf-bottom-spacer"
++                            aria-hidden
++                            data-k3-shelf-spacer="true"
++                            className="min-h-2.5 flex-1 shrink-0 list-none"
++                          />,
++                        );
+                       }
++
++                      if (hasWorkingMarker) {
++                        items.push(
++                          <K3SidebarShelf
++                            key="k3-shelf-working"
++                            shelf="working"
++                            expanded={workingShelfExpanded}
++                            hasBody={workingBodyItems.length > 0}
++                            dragging={anyDragActive}
++                            onSlideSettled={handleK3ShelfSlideSettled}
++                            header={
++                              <K3SidebarShelfHeader
++                                marker="working-header"
++                                shelf="working"
++                                label={gt({ context: "sidebar section" })`Working`}
++                                count={workingThreads.length}
++                                expanded={workingShelfExpanded}
++                                onToggle={toggleWorkingShelf}
++                              />
++                            }
++                          >
++                            {workingBodyItems}
++                          </K3SidebarShelf>,
++                        );
++                      }
++
++                      if (snoozedOuterItems.length > 0) {
++                        items.push(...snoozedOuterItems);
++                      }
++
++                      if (hasSettledMarker) {
++                        if (settledMoreNode !== null) settledBodyItems.push(settledMoreNode);
++                        items.push(
++                          <K3SidebarShelf
++                            key="k3-shelf-settled"
++                            shelf="settled"
++                            expanded={settledShelfExpanded}
++                            hasBody={settledBodyItems.length > 0}
++                            dragging={anyDragActive}
++                            onSlideSettled={handleK3ShelfSlideSettled}
++                            placeholder={settledPlaceholderNode}
++                            header={
++                              <K3SidebarShelfHeader
++                                marker="settled-header"
++                                shelf="settled"
++                                label={gt({ context: "sidebar section" })`Settled`}
++                                count={settledCount}
++                                expanded={settledShelfExpanded}
++                                dragging={from !== null}
++                                isDropTarget={dragTargetSection === "settled"}
++                                onToggle={toggleSettledShelf}
++                              />
++                            }
++                          >
++                            {settledBodyItems}
++                          </K3SidebarShelf>,
++                        );
++                      }
++                    } else if (settledMoreNode !== null) {
++                      items.push(settledMoreNode);
+                     }
++
+                     return items;
+                   })()}
+-                  {settledShelfExpanded && hiddenSettledCount > 0 ? (
+-                    <li className="list-none">
+-                      <button
+-                        type="button"
+-                        data-sidebar-row="settled:more"
+-                        data-sidebar-parent="shelf:settled"
+-                        aria-disabled={olderSettledShelf.loading}
+-                        onClick={() => {
+-                          if (olderSettledShelf.loading) return;
+-                          olderSettledShelf.retry();
+-                          // A failed page was already counted when it was first asked for.
+-                          if (!olderSettledFailed) showMoreSettled();
+-                        }}
+-                        className={REVEAL_ROW_CLASS_NAME}
+-                      >
+-                        {/* Plus means "add", so revealing more uses a chevron. */}
+-                        <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
+-                        {olderSettledShelf.loading
+-                          ? gt`Loading`
+-                          : olderSettledFailed
+-                            ? gt`Could not load older threads. Retry`
+-                            : gt`${plural(
+-                                {
+-                                  count: Math.min(
+-                                    hiddenSettledCount,
+-                                    THREAD_LIST_SETTLED_PAGE_COUNT,
+-                                  ),
+-                                },
+-                                {
+-                                  one: part`Show ${{ count: Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT) }} more`,
+-                                  other: part`Show ${{ count: Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT) }} more`,
+-                                },
+-                              )}`}
+-                      </button>
+-                    </li>
+-                  ) : null}
+                 </ul>
+               </SidebarSortableContext>
+             </DndContext>
+diff --git a/apps/web/src/k3/sidebarInbox/K3ProviderAvatar.tsx b/apps/web/src/k3/sidebarInbox/K3ProviderAvatar.tsx
+new file mode 100644
+index 00000000..542f64ea
+--- /dev/null
++++ b/apps/web/src/k3/sidebarInbox/K3ProviderAvatar.tsx
+@@ -0,0 +1,91 @@
++import { type CSSProperties, memo } from "react";
++import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
++import {
++  normalizeProviderAccentColor,
++  providerAccentForegroundColor,
++  providerInstanceInitials,
++} from "@t3tools/client-runtime/state/provider-instance-display";
++import { BotIcon } from "lucide-react";
++
++import {
++  ProviderInstanceIcon,
++  providerTextColor,
++} from "../../components/chat/ProviderInstanceIcon";
++import type { SidebarProviderEntry } from "../../components/sidebar/SidebarThreadRow";
++import { shouldShowInstanceBadge } from "../../providerInstances";
++import { cn } from "~/lib/utils";
++
++export interface K3ProviderAvatarProps {
++  readonly providerInstanceId: string | null | undefined;
++  readonly providerEntryByInstanceId?: ReadonlyMap<string, SidebarProviderEntry> | undefined;
++}
++
++export function resolveK3AccountInitials(
++  entry: SidebarProviderEntry | null,
++  allEntries: ReadonlyMap<string, SidebarProviderEntry> | undefined,
++): string | null {
++  if (entry === null) return null;
++  const trimmedName = entry.displayName.trim();
++  if (trimmedName.length === 0) return null;
++  const defaultKindLabel = PROVIDER_DISPLAY_NAMES[entry.driverKind];
++  const hasCustomAccountName =
++    defaultKindLabel === undefined || trimmedName.toLowerCase() !== defaultKindLabel.toLowerCase();
++  const hasMultipleOrAccented =
++    allEntries !== undefined && shouldShowInstanceBadge(entry, allEntries.values());
++  if (!hasCustomAccountName && !hasMultipleOrAccented) return null;
++  const initials = providerInstanceInitials(trimmedName);
++  return initials.length > 0 ? initials : null;
++}
++
++export const K3ProviderAvatar = memo(function K3ProviderAvatar(props: K3ProviderAvatarProps) {
++  const entry =
++    props.providerInstanceId != null && props.providerEntryByInstanceId !== undefined
++      ? (props.providerEntryByInstanceId.get(props.providerInstanceId) ?? null)
++      : null;
++  const initials = resolveK3AccountInitials(entry, props.providerEntryByInstanceId);
++  const accentColor = entry ? normalizeProviderAccentColor(entry.accentColor) : undefined;
++  const badgeStyle = accentColor
++    ? ({
++        "--k3-avatar-badge-bg": accentColor,
++        "--k3-avatar-badge-fg": providerAccentForegroundColor(accentColor),
++      } as CSSProperties)
++    : undefined;
++  const logoColor = entry ? providerTextColor(entry.driverKind) : null;
++
++  return (
++    <span
++      aria-hidden
++      data-k3-shelf-part="avatar"
++      className="relative inline-flex shrink-0 items-center justify-center rounded-full"
++    >
++      {entry ? (
++        <span
++          className={cn("inline-flex items-center justify-center", logoColor?.className)}
++          style={logoColor?.style}
++        >
++          <ProviderInstanceIcon
++            driverKind={entry.driverKind}
++            displayName={entry.displayName}
++            accentColor={entry.accentColor}
++            acpRegistryAgentId={entry.acpRegistryAgentId}
++            acpRegistryIconUrl={entry.acpRegistryIconUrl}
++            showBadge={false}
++            iconClassName="size-[15px]"
++          />
++        </span>
++      ) : (
++        <BotIcon className="size-[15px] text-sidebar-muted-foreground opacity-70" />
++      )}
++      {initials !== null ? (
++        <span
++          data-k3-shelf-part="avatar-badge"
++          data-testid="k3-provider-account-badge"
++          data-k3-avatar-accent={accentColor ? "true" : "false"}
++          style={badgeStyle}
++        >
++          {initials}
++        </span>
++      ) : null}
++    </span>
++  );
++});
+diff --git a/apps/web/src/k3/sidebarInbox/K3SidebarInboxHeader.tsx b/apps/web/src/k3/sidebarInbox/K3SidebarInboxHeader.tsx
+index 6307cea9..adbe7798 100644
+--- a/apps/web/src/k3/sidebarInbox/K3SidebarInboxHeader.tsx
++++ b/apps/web/src/k3/sidebarInbox/K3SidebarInboxHeader.tsx
+@@ -11,25 +11,36 @@ export interface K3SidebarInboxHeaderProps {
+   readonly activeGroupIdsKey?: string;
+   readonly headerRef?: (node: HTMLElement | null) => void;
+   readonly onToggle: () => void;
++  /** When true, renders as a div inside K3SidebarShelf instead of a standalone li. */
++  readonly insideShelf?: boolean;
+ }
+ 
+ export const K3_SIDEBAR_INBOX_HEADER_ROW_ID = "k3:inbox-header";
+ 
+ export function K3SidebarInboxHeader(props: K3SidebarInboxHeaderProps) {
+-  const { counts, expanded, hasBodyRows = true, activeGroupIdsKey = "", onToggle } = props;
++  const {
++    counts,
++    expanded,
++    hasBodyRows = true,
++    activeGroupIdsKey = "",
++    onToggle,
++    insideShelf = false,
++  } = props;
+   const showEmptyFooter = expanded && counts.total === 0;
+   const closedVisual = !expanded || !hasBodyRows;
+-  const liRef = useRef<HTMLLIElement | null>(null);
++  const headerElRef = useRef<HTMLElement | null>(null);
+ 
+   // Link Active thread-group headings as direct children of the inbox header in the DOM tree
+   // so sidebarTree's ArrowRight enters the first group instead of skipping over groups, and
+   // ArrowLeft from a collapsed Active group returns to the inbox header.
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- links DOM data-sidebar-parent for upstream sidebarTree keyboard navigation without patching SidebarThreadGroup
+   useLayoutEffect(() => {
+-    const list = liRef.current?.parentElement;
+-    if (!list) return;
++    const scope =
++      headerElRef.current?.closest<HTMLElement>('[data-k3-sidebar-inbox-list="true"]') ??
++      headerElRef.current?.parentElement;
++    if (!scope) return;
+     const activeGroupButtons = Array.from(
+-      list.querySelectorAll<HTMLElement>('button[data-sidebar-row^="group:active:"]'),
++      scope.querySelectorAll<HTMLElement>('button[data-sidebar-row^="group:active:"]'),
+     );
+     if (expanded && activeGroupIdsKey.length > 0) {
+       for (const button of activeGroupButtons) {
+@@ -45,10 +56,80 @@ export function K3SidebarInboxHeader(props: K3SidebarInboxHeaderProps) {
+     };
+   }, [expanded, activeGroupIdsKey]);
+ 
++  const button = (
++    <button
++      type="button"
++      data-sidebar-row={K3_SIDEBAR_INBOX_HEADER_ROW_ID}
++      data-testid="k3-sidebar-inbox-toggle"
++      data-k3-inbox-part="header-button"
++      data-k3-shelf-part="header-button"
++      aria-expanded={expanded}
++      onClick={onToggle}
++    >
++      <span className="flex min-w-0 items-center gap-1.5">
++        <ChevronDownIcon
++          aria-hidden
++          data-k3-shelf-part="header-chevron"
++          className={cn(
++            "size-3.5 shrink-0 transition-transform duration-150",
++            !expanded && "-rotate-90",
++          )}
++        />
++        <span
++          data-k3-inbox-part="header-title"
++          data-k3-shelf-part="header-title"
++          className="truncate font-semibold tracking-tight"
++        >
++          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese sidebar inbox heading */}
++          受信箱
++        </span>
++        <span
++          data-testid="k3-sidebar-inbox-total-count"
++          data-k3-inbox-part="header-total"
++          data-k3-shelf-part="header-count"
++          className="font-semibold tabular-nums"
++        >
++          {counts.total}
++        </span>
++      </span>
++      {counts.decision > 0 ? (
++        <span
++          data-testid="k3-sidebar-inbox-decision-count"
++          data-k3-inbox-part="header-decision"
++          data-k3-shelf-part="header-trailing"
++          className="inline-flex min-w-0 shrink-0 items-center gap-0.5 whitespace-nowrap font-medium tabular-nums"
++        >
++          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese sidebar inbox count label */}
++          <span>判断待ち</span>
++          <span>{counts.decision}</span>
++        </span>
++      ) : null}
++    </button>
++  );
++
++  if (insideShelf) {
++    return (
++      <div
++        ref={(node) => {
++          headerElRef.current = node;
++          props.headerRef?.(node);
++        }}
++        data-thread-selection-safe
++        data-testid="k3-sidebar-inbox-header"
++        data-k3-inbox-box="header"
++        data-k3-inbox-closed={closedVisual ? "true" : "false"}
++        data-k3-inbox-empty={showEmptyFooter ? "true" : "false"}
++        data-k3-shelf-part="header-wrap"
++      >
++        {button}
++      </div>
++    );
++  }
++
+   return (
+     <li
+       ref={(node) => {
+-        liRef.current = node;
++        headerElRef.current = node;
+         props.headerRef?.(node);
+       }}
+       data-thread-selection-safe
+@@ -58,64 +139,7 @@ export function K3SidebarInboxHeader(props: K3SidebarInboxHeaderProps) {
+       data-k3-inbox-empty={showEmptyFooter ? "true" : "false"}
+       className="list-none"
+     >
+-      <button
+-        type="button"
+-        data-sidebar-row={K3_SIDEBAR_INBOX_HEADER_ROW_ID}
+-        data-testid="k3-sidebar-inbox-toggle"
+-        data-k3-inbox-part="header-button"
+-        aria-expanded={expanded}
+-        onClick={onToggle}
+-      >
+-        <span className="flex min-w-0 shrink-0 items-center gap-1.5">
+-          <ChevronDownIcon
+-            aria-hidden
+-            className={cn(
+-              "size-3.5 shrink-0 transition-transform duration-150",
+-              !expanded && "-rotate-90",
+-            )}
+-          />
+-          <span
+-            data-k3-inbox-part="header-title"
+-            className="truncate text-sm font-semibold tracking-tight"
+-          >
+-            {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese sidebar inbox heading */}
+-            受信箱
+-          </span>
+-          <span
+-            data-testid="k3-sidebar-inbox-total-count"
+-            data-k3-inbox-part="header-total"
+-            className="text-xs font-semibold tabular-nums"
+-          >
+-            {counts.total}
+-          </span>
+-        </span>
+-        {counts.decision > 0 || counts.unreadReport > 0 ? (
+-          <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-0.5 text-2xs font-medium tabular-nums">
+-            {counts.decision > 0 ? (
+-              <span
+-                data-testid="k3-sidebar-inbox-decision-count"
+-                data-k3-inbox-part="header-decision"
+-                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap"
+-              >
+-                {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese sidebar inbox count label */}
+-                <span>判断待ち</span>
+-                <span>{counts.decision}</span>
+-              </span>
+-            ) : null}
+-            {counts.unreadReport > 0 ? (
+-              <span
+-                data-testid="k3-sidebar-inbox-report-count"
+-                data-k3-inbox-part="header-report"
+-                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap"
+-              >
+-                {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese sidebar inbox count label */}
+-                <span>報告</span>
+-                <span>{counts.unreadReport}</span>
+-              </span>
+-            ) : null}
+-          </span>
+-        ) : null}
+-      </button>
++      {button}
+     </li>
+   );
+ }
+diff --git a/apps/web/src/k3/sidebarInbox/K3SidebarInboxRow.tsx b/apps/web/src/k3/sidebarInbox/K3SidebarInboxRow.tsx
+index 9a5ca785..46fc8058 100644
+--- a/apps/web/src/k3/sidebarInbox/K3SidebarInboxRow.tsx
++++ b/apps/web/src/k3/sidebarInbox/K3SidebarInboxRow.tsx
+@@ -1,46 +1,68 @@
+ import { useSortable } from "@dnd-kit/sortable";
+ import { CSS } from "@dnd-kit/utilities";
++import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
+ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
++import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
++import {
++  formatWorkingDurationLabel,
++  workingDurationShownMs,
++  type EnvironmentThreadShell,
++} from "@t3tools/client-runtime/state/models";
++import {
++  resolveSettledThreadTimestamp,
++  resolveThreadActivityTimestamp,
++} from "@t3tools/client-runtime/state/thread-sort";
++import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
+ import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ import type { ContextMenuSource } from "@t3tools/contracts/ipc";
+ import type { TimestampFormat } from "@t3tools/contracts/settings";
+ import {
+   AlarmClockOffIcon,
++  BotIcon,
+   CheckIcon,
++  CircleAlertIcon,
+   ClockIcon,
++  FolderGit2Icon,
++  GitBranchIcon,
+   PinIcon,
+   PinOffIcon,
+   SquarePenIcon,
++  TerminalIcon,
+   Undo2Icon,
+ } from "lucide-react";
+ import {
+   memo,
+   useRef,
+   useState,
++  useSyncExternalStore,
+   type KeyboardEvent as ReactKeyboardEvent,
+   type MouseEvent as ReactMouseEvent,
+   type PointerEvent as ReactPointerEvent,
+   type ReactNode,
+ } from "react";
+-import { T, useGT, useMessages } from "gt-react";
++import { T, msg, n, part, plural, useGT, useMessages } from "gt-react";
+ 
+ import { useThreadHasUnsentDraft } from "../../composerDraftStore";
+ import { contextMenuSourceOf } from "../../contextMenuSource";
+ import { useNowMinute } from "../../hooks/useNowMinute";
++import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
+ import { cn } from "~/lib/utils";
+ import {
+   readEnvironmentScope,
+   useEnvironmentScope,
+   useEnvironmentScopeDenied,
+ } from "../../state/session";
++import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
+ import { textDirection } from "~/textDirection";
+ import { useThreadSelectionStore } from "../../threadSelectionStore";
++import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
+ import { makeWorkspaceFileDropHandlers } from "../../components/chat/workspaceFileDrop";
+ import {
+   animateSidebarLayoutChanges,
+   resolveSidebarRowAccessibility,
++  resolveWorkingStartedAt,
+   setFileDragActive,
+   type SidebarDropVerb,
+ } from "../../components/Sidebar.logic";
+@@ -55,9 +77,12 @@ import {
+   JumpHintBadge,
+   SIDEBAR_SORTABLE_DRAG_DISABLED,
+   SIDEBAR_SORTABLE_DRAG_ENABLED,
++  type SidebarProviderEntry,
+   type SidebarSweepAction,
+ } from "../../components/sidebar/SidebarThreadRow";
+ import { useThreadIntentPrefetch } from "../../components/sidebar/useThreadIntentPrefetch";
++import { ThreadHoverCard, ThreadHoverCardTrigger } from "../../components/ThreadHoverCard";
++import { ThreadPullRequestsMiniList } from "../../components/ThreadStatusIndicators";
+ import {
+   Menu,
+   MenuItem,
+@@ -67,7 +92,9 @@ import {
+   MenuTrigger,
+ } from "../../components/ui/menu";
+ import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
++import { K3ProviderAvatar } from "./K3ProviderAvatar";
+ import { K3_SIDEBAR_INBOX_HEADER_ROW_ID } from "./K3SidebarInboxHeader";
++import type { K3ShelfKind } from "./K3SidebarShelf";
+ import {
+   formatK3InboxViewedLabel,
+   resolveK3InboxStatusText,
+@@ -114,6 +141,142 @@ function K3InboxViewedTimeText(props: { readonly viewedAtMs: number | null }) {
+   return <>{formatK3InboxViewedLabel(props.viewedAtMs, Date.parse(`${nowMinute}:00.000Z`))}</>;
+ }
+ 
++// Subscribes to minute ticks only inside Settled rows displaying relative elapsed timestamps.
++function K3ShelfRelativeTimeText(props: { readonly timestamp: string | null }) {
++  const nowMinute = useNowMinute();
++  const messages = useMessages();
++  if (props.timestamp === null) return null;
++  const label = formatCompactRelativeTime(
++    props.timestamp,
++    messages,
++    Date.parse(`${nowMinute}:00.000Z`),
++  );
++  if (label === "") return null;
++  return <>{label}</>;
++}
++
++// Subscribes to the shared second clock only inside active Working rows displaying elapsed time.
++function K3WorkingDurationText(props: {
++  readonly environmentId: EnvironmentId;
++  readonly startedMs: number;
++}) {
++  const readShownMs = () =>
++    workingDurationShownMs(
++      toServerClock(props.environmentId, secondTick.getSnapshot()) - props.startedMs,
++    );
++  const shownMs = useSyncExternalStore(secondTick.subscribe, readShownMs, readShownMs);
++  const messages = useMessages();
++  return <span className="tabular-nums">{formatWorkingDurationLabel(shownMs, messages)}</span>;
++}
++
++// Mounted only while the shared hover card is open so list rows never subscribe to terminal store updates.
++function K3ShelfRowHoverCard(props: {
++  readonly thread: EnvironmentThreadShell;
++  readonly projectDisplayName: string | null;
++  readonly environmentLabel?: string | null | undefined;
++  readonly providerEntry: SidebarProviderEntry | null;
++}) {
++  const { thread, projectDisplayName, environmentLabel, providerEntry } = props;
++  const gt = useGT();
++  const messages = useMessages();
++  const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
++  const threadRef = scopeThreadRef(thread.environmentId, thread.id);
++  const runningTerminalCount = useThreadRunningTerminalIds(threadRef).length;
++  const worktreePath = thread.worktreePath?.trim();
++
++  return (
++    <ThreadHoverCard
++      title={thread.title}
++      footer={
++        supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
++          <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
++            <ThreadPullRequestsMiniList
++              environmentId={thread.environmentId}
++              projectId={thread.projectId}
++              pullRequests={thread.pullRequests}
++            />
++          </div>
++        ) : null
++      }
++    >
++      {projectDisplayName ? (
++        <div
++          className="min-w-0 truncate text-foreground/80"
++          dir={textDirection(projectDisplayName)}
++        >
++          {projectDisplayName}
++        </div>
++      ) : null}
++      {environmentLabel ? (
++        <div className="min-w-0 truncate text-foreground/75">{environmentLabel}</div>
++      ) : null}
++      {thread.branch ? (
++        <div className="flex min-w-0 items-center gap-2">
++          <GitBranchIcon aria-hidden className="size-3 shrink-0 stroke-muted-foreground" />
++          <span className="min-w-0 truncate">{thread.branch}</span>
++        </div>
++      ) : null}
++      {worktreePath ? (
++        <div className="flex min-w-0 items-center gap-2">
++          <FolderGit2Icon aria-hidden className="size-3 shrink-0 stroke-muted-foreground" />
++          <span className="min-w-0 truncate">{formatWorktreePathForDisplay(worktreePath)}</span>
++        </div>
++      ) : null}
++      {providerEntry ? (
++        <div className="min-w-0 truncate text-foreground/75">
++          {providerEntry.displayName}
++          {thread.modelSelection.model ? ` · ${thread.modelSelection.model}` : ""}
++        </div>
++      ) : null}
++      {runningTerminalCount > 0 ? (
++        <div className="flex min-w-0 items-center gap-2">
++          <TerminalIcon aria-hidden className="size-3 shrink-0 text-success-foreground" />
++          <div className="min-w-0 truncate text-foreground/75">
++            {messages(
++              msg`${plural(
++                { count: runningTerminalCount },
++                {
++                  one: part`${{ count: runningTerminalCount }} terminal process running`,
++                  other: part`${{ count: runningTerminalCount }} terminal processes running`,
++                },
++              )}`,
++            )}
++          </div>
++        </div>
++      ) : null}
++      {(thread.runningSubagentCount ?? 0) > 0 ? (
++        <div className="flex min-w-0 items-center gap-2">
++          <BotIcon aria-hidden className="size-3 shrink-0 stroke-muted-foreground" />
++          <div className="min-w-0 truncate text-foreground/75">
++            {gt`${plural(
++              { count: thread.runningSubagentCount ?? 0 },
++              {
++                one: part`${n} subagent running`,
++                other: part`${n} subagents running`,
++              },
++            )}`}
++          </div>
++        </div>
++      ) : null}
++      {thread.runtime?.lastError ? (
++        <div
++          className={cn(
++            "flex min-w-0 items-center gap-2",
++            thread.runtime.lastErrorClass === "usage_limit" ? "text-warning" : "text-error",
++          )}
++        >
++          <CircleAlertIcon aria-hidden className="size-3 shrink-0 stroke-current" />
++          <div className="min-w-0 truncate">
++            {thread.runtime.lastErrorClass === "usage_limit"
++              ? gt`Usage limit reached`
++              : gt`Error occurred`}
++          </div>
++        </div>
++      ) : null}
++    </ThreadHoverCard>
++  );
++}
++
+ function K3InboxRenameInput(props: {
+   readonly title: string;
+   readonly onTitleChange: (title: string) => void;
+@@ -224,13 +387,14 @@ function K3InboxSnoozeButton(props: {
+ export interface K3SidebarInboxRowProps {
+   readonly thread: EnvironmentThreadShell;
+   readonly threadKey: string;
+-  readonly category: K3InboxCategory;
+-  readonly statusKind: K3InboxStatusKind;
+-  readonly isAttentionBand: boolean;
+-  readonly viewedAtMs: number | null;
++  readonly shelf?: K3ShelfKind | undefined;
++  readonly category?: K3InboxCategory | undefined;
++  readonly statusKind?: K3InboxStatusKind | undefined;
++  readonly isAttentionBand?: boolean | undefined;
++  readonly viewedAtMs?: number | null | undefined;
+   readonly canSnoozeRow: boolean;
+   readonly isLastInInbox: boolean;
+-  readonly isBandEnd: boolean;
++  readonly isBandEnd?: boolean | undefined;
+   readonly sortableId: string;
+   readonly sortableDisabled: boolean;
+   readonly contextDrag: boolean;
+@@ -245,6 +409,8 @@ export interface K3SidebarInboxRowProps {
+     | undefined;
+   readonly jumpLabel: string | null;
+   readonly projectDisplayName: string | null;
++  readonly environmentLabel?: string | null | undefined;
++  readonly providerEntryByInstanceId?: ReadonlyMap<string, SidebarProviderEntry> | undefined;
+   readonly timestampFormat: TimestampFormat;
+   readonly isRenaming: boolean;
+   readonly renamingTitle: string;
+@@ -260,6 +426,7 @@ export interface K3SidebarInboxRowProps {
+     source: ContextMenuSource,
+   ) => void;
+   readonly onSettle: (threadRef: ScopedThreadRef) => void;
++  readonly onUnsettle?: ((threadRef: ScopedThreadRef) => void) | undefined;
+   readonly onActionSweepStart: (
+     threadRef: ScopedThreadRef,
+     action: SidebarSweepAction,
+@@ -272,9 +439,14 @@ export interface K3SidebarInboxRowProps {
+   readonly onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
+ }
+ 
+-function statusTone(statusKind: K3InboxStatusKind): "decision" | "report" | "muted" | undefined {
++function statusTone(
++  statusKind: K3InboxStatusKind,
++): "decision" | "report" | "error" | "warning" | "info" | "muted" | undefined {
+   if (statusKind === "approval" || statusKind === "decision") return "decision";
+   if (statusKind === "unread_report") return "report";
++  if (statusKind === "failed") return "error";
++  if (statusKind === "limited" || statusKind === "woke") return "warning";
++  if (statusKind === "working") return "info";
+   if (statusKind === "viewed" || statusKind === "waiting") return "muted";
+   return undefined;
+ }
+@@ -350,10 +522,11 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
+   const {
+     thread,
+     threadKey,
+-    category,
+-    statusKind,
+-    isAttentionBand,
+-    viewedAtMs,
++    shelf = "inbox",
++    category = "viewed",
++    statusKind = "viewed",
++    isAttentionBand = false,
++    viewedAtMs = null,
+     listeners,
+     setNodeRef,
+     effectiveTransform,
+@@ -385,8 +558,51 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
+       })
+     : null;
+ 
++  const section = shelf === "inbox" ? "active" : shelf;
++  const navigationParent =
++    shelf === "inbox"
++      ? K3_SIDEBAR_INBOX_HEADER_ROW_ID
++      : shelf === "working"
++        ? "shelf:working"
++        : "shelf:settled";
++  const rowTestId =
++    shelf === "inbox"
++      ? "k3-sidebar-inbox-row"
++      : shelf === "working"
++        ? "k3-sidebar-working-row"
++        : "k3-sidebar-settled-row";
++
++  const workingListStatus = shelf === "working" ? resolveThreadListRowStatus(thread) : null;
++  const workingIsWaiting = workingListStatus === "waiting";
++  const workingIsDisconnected =
++    workingListStatus === "connecting" ||
++    workingListStatus === "reconnecting" ||
++    workingListStatus === "offline";
++  const workingStartedAt = shelf === "working" ? resolveWorkingStartedAt(thread) : null;
++  const workingStartedMs = workingStartedAt !== null ? Date.parse(workingStartedAt) : Number.NaN;
++  const hasWorkingElapsed = Number.isFinite(workingStartedMs);
++
++  const settledTimestamp =
++    shelf === "settled"
++      ? (resolveSettledThreadTimestamp(thread) ?? resolveThreadActivityTimestamp(thread))
++      : null;
++
+   const staticStatusLabel =
+-    statusKind === "viewed" ? "閲覧済み" : resolveK3InboxStatusText({ statusKind, viewedAtMs }, 0);
++    shelf === "working"
++      ? workingIsWaiting
++        ? "待機中"
++        : workingListStatus === "connecting"
++          ? "接続中"
++          : workingListStatus === "reconnecting"
++            ? "再接続中"
++            : workingListStatus === "offline"
++              ? "オフライン"
++              : "実行中"
++      : shelf === "settled"
++        ? "完了"
++        : statusKind === "viewed"
++          ? "閲覧済み"
++          : resolveK3InboxStatusText({ statusKind, viewedAtMs }, 0);
+ 
+   const accessibility = resolveSidebarRowAccessibility({
+     title: thread.title,
+@@ -395,17 +611,27 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
+     isActive: props.isActive,
+   });
+ 
+-  const showSnoozeButton = canTriageThread && props.snoozeSupported && props.canSnoozeRow;
++  const isSettledShelf = shelf === "settled";
++  const showSnoozeButton =
++    !isSettledShelf && canTriageThread && props.snoozeSupported && props.canSnoozeRow;
+   if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
+   const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
+-  const showControls = props.settlementSupported || showSnoozeButton;
++  const showSettleButton = !isSettledShelf && props.settlementSupported;
++  const showUnsettleButton =
++    isSettledShelf && props.settlementSupported && props.onUnsettle !== undefined;
++  const showControls = showSettleButton || showUnsettleButton || showSnoozeButton;
+   const jumpHintLabel = snoozeMenuOpen ? null : props.jumpLabel;
+   const isViewedMuted =
+-    statusKind === "viewed" ||
+-    statusKind === "waiting" ||
+-    statusKind === "connecting" ||
+-    statusKind === "reconnecting" ||
+-    statusKind === "offline";
++    shelf === "settled" ||
++    (shelf === "inbox" &&
++      (statusKind === "viewed" ||
++        statusKind === "waiting" ||
++        statusKind === "connecting" ||
++        statusKind === "reconnecting" ||
++        statusKind === "offline"));
++
++  const providerInstanceId = thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
++  const providerEntry = props.providerEntryByInstanceId?.get(providerInstanceId) ?? null;
+ 
+   const handleClick = (event: ReactMouseEvent) => {
+     props.onThreadClick(event, threadRef);
+@@ -458,10 +684,16 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
+     props.onSettle(threadRef);
+   };
+ 
++  const handleUnsettleClick = (event: ReactMouseEvent) => {
++    event.preventDefault();
++    event.stopPropagation();
++    props.onUnsettle?.(threadRef);
++  };
++
+   const handleActionPointerDown = (event: ReactPointerEvent) => {
+     if (!event.isPrimary || event.button !== 0) return;
+     event.stopPropagation();
+-    props.onActionSweepStart(threadRef, "settle", event.nativeEvent);
++    props.onActionSweepStart(threadRef, isSettledShelf ? "unsettle" : "settle", event.nativeEvent);
+   };
+ 
+   const destinationVerb: SidebarDropVerb | null = dragging
+@@ -470,14 +702,33 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
+       ? "wake"
+       : props.sweepAction;
+ 
++  const hoverCard = (
++    <K3ShelfRowHoverCard
++      thread={thread}
++      projectDisplayName={props.projectDisplayName}
++      environmentLabel={props.environmentLabel}
++      providerEntry={providerEntry}
++    />
++  );
++
+   return (
+     <li
+       ref={setNodeRef}
+       data-thread-item={threadKey}
+-      data-sidebar-section="active"
+-      data-k3-inbox-row="true"
+-      data-k3-inbox-category={category}
+-      data-k3-inbox-status={statusKind}
++      data-sidebar-section={section}
++      data-k3-inbox-row={shelf === "inbox" ? "true" : undefined}
++      data-k3-shelf-row={shelf}
++      data-k3-inbox-category={shelf === "inbox" ? category : undefined}
++      data-k3-inbox-status={shelf === "inbox" ? statusKind : undefined}
++      data-k3-working-state={
++        shelf === "working"
++          ? workingIsWaiting
++            ? "waiting"
++            : workingIsDisconnected
++              ? "disconnected"
++              : "running"
++          : undefined
++      }
+       data-k3-inbox-last={props.isLastInInbox ? "true" : "false"}
+       data-k3-inbox-dragging={dragging ? "true" : "false"}
+       style={{
+@@ -488,40 +739,52 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
+       {...listeners}
+       {...(fileDropHandlers ?? {})}
+       className={cn(
+-        "list-none [content-visibility:auto] [contain-intrinsic-size:auto_--spacing(10)]",
++        "list-none [content-visibility:auto] [contain-intrinsic-size:auto_41px]",
+         dragging && "relative z-20 shadow-lg",
+       )}
+     >
+-      <div
+-        ref={rowRef}
+-        role="button"
+-        tabIndex={0}
+-        data-sidebar-row={threadKey}
+-        data-sidebar-parent={K3_SIDEBAR_INBOX_HEADER_ROW_ID}
+-        data-testid="k3-sidebar-inbox-row"
+-        data-k3-inbox-part="row-surface"
+-        data-k3-inbox-band={isAttentionBand ? "true" : "false"}
+-        data-k3-inbox-band-end={props.isBandEnd ? "true" : "false"}
+-        data-k3-inbox-active={props.isActive ? "true" : "false"}
+-        data-k3-inbox-selected={isSelected || props.sweepAction !== null ? "true" : "false"}
+-        data-k3-inbox-file-drag={isFileDragOver ? "true" : "false"}
+-        aria-label={accessibility.label}
+-        aria-current={accessibility.current}
+-        className="group/k3-inbox-row"
+-        onClick={handleClick}
+-        onPointerEnter={(event) => {
+-          if (showControls && !controlsMounted) setControlsMounted(true);
+-          intentPrefetch.onPointerEnter(event);
+-        }}
+-        onFocus={() => {
+-          if (showControls && !controlsMounted) setControlsMounted(true);
+-        }}
+-        onPointerLeave={intentPrefetch.onPointerLeave}
+-        onPointerDown={intentPrefetch.onPointerDown}
+-        onDoubleClick={handleDoubleClick}
+-        onKeyDown={handleKeyDown}
+-        onContextMenu={handleContextMenu}
++      <ThreadHoverCardTrigger
++        card={hoverCard}
++        disabled={props.isRenaming || snoozeMenuOpen || dragging}
++        render={
++          <div
++            ref={rowRef}
++            role="button"
++            tabIndex={0}
++            data-sidebar-row={threadKey}
++            data-sidebar-parent={navigationParent}
++            data-testid={rowTestId}
++            data-k3-inbox-part="row-surface"
++            data-k3-shelf-part="row-surface"
++            data-k3-inbox-band={shelf === "inbox" && isAttentionBand ? "true" : "false"}
++            data-k3-inbox-band-end={shelf === "inbox" && props.isBandEnd ? "true" : "false"}
++            data-k3-inbox-active={props.isActive ? "true" : "false"}
++            data-k3-inbox-selected={isSelected || props.sweepAction !== null ? "true" : "false"}
++            data-k3-inbox-file-drag={isFileDragOver ? "true" : "false"}
++            aria-label={accessibility.label}
++            aria-current={accessibility.current}
++            className="group/k3-inbox-row"
++            onClick={handleClick}
++            onPointerEnter={(event) => {
++              if (showControls && !controlsMounted) setControlsMounted(true);
++              intentPrefetch.onPointerEnter(event);
++            }}
++            onFocus={() => {
++              if (showControls && !controlsMounted) setControlsMounted(true);
++            }}
++            onPointerLeave={intentPrefetch.onPointerLeave}
++            onPointerDown={intentPrefetch.onPointerDown}
++            onDoubleClick={handleDoubleClick}
++            onKeyDown={handleKeyDown}
++            onContextMenu={handleContextMenu}
++          />
++        }
+       >
++        <K3ProviderAvatar
++          providerInstanceId={providerInstanceId}
++          providerEntryByInstanceId={props.providerEntryByInstanceId}
++        />
++
+         {hasUnsentDraft ? (
+           <SquarePenIcon
+             aria-label={gt`Unsent draft`}
+@@ -540,10 +803,15 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
+           <span
+             dir={textDirection(thread.title)}
+             data-k3-inbox-part="row-title"
++            data-k3-shelf-part="row-title"
+             data-k3-inbox-muted={isViewedMuted && !props.isActive && !isSelected ? "true" : "false"}
+             className={cn(
+-              "min-w-0 flex-1 truncate text-sm leading-5",
+-              isViewedMuted && !props.isActive && !isSelected ? "font-medium" : "font-semibold",
++              "min-w-0 flex-1 truncate leading-snug",
++              props.isActive
++                ? "font-semibold"
++                : isViewedMuted && !isSelected
++                  ? "font-normal"
++                  : "font-medium",
+             )}
+           >
+             {thread.title}
+@@ -565,36 +833,98 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
+             )}
+           >
+             <span
+-              data-testid="k3-sidebar-inbox-row-status"
++              data-testid={
++                shelf === "inbox" ? "k3-sidebar-inbox-row-status" : `k3-sidebar-${shelf}-row-status`
++              }
+               data-k3-inbox-part="row-status"
+-              data-k3-inbox-tone={statusTone(statusKind)}
++              data-k3-shelf-part="row-status"
++              data-k3-inbox-tone={shelf === "inbox" ? statusTone(statusKind) : undefined}
++              data-k3-working-tone={
++                shelf === "working"
++                  ? workingIsWaiting
++                    ? "waiting"
++                    : workingIsDisconnected
++                      ? "muted"
++                      : "running"
++                  : undefined
++              }
+               className={cn(
+-                "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs tabular-nums transition-opacity",
+-                statusClassName(statusKind),
++                "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap tabular-nums transition-opacity",
++                shelf === "inbox" ? statusClassName(statusKind) : "font-medium",
+                 showControls &&
+                   "group-hover/k3-inbox-row:opacity-0 group-has-[:focus-visible]/k3-inbox-status-slot:opacity-0",
+                 snoozeMenuOpen && "opacity-0",
+               )}
+             >
+-              {statusKind === "unread_report" ? (
+-                <span
+-                  aria-hidden
+-                  data-testid="k3-sidebar-inbox-unread-dot"
+-                  data-k3-inbox-part="unread-dot"
+-                  className="shrink-0 rounded-full"
+-                />
+-              ) : null}
+-              {statusKind === "viewed" ? (
+-                <K3InboxViewedTimeText viewedAtMs={viewedAtMs} />
++              {shelf === "working" ? (
++                workingIsWaiting ? (
++                  <>
++                    <span
++                      aria-hidden
++                      data-testid="k3-working-status-dot"
++                      data-k3-working-dot="waiting"
++                      className="shrink-0 rounded-full"
++                    />
++                    {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese Working shelf waiting label */}
++                    <span>待機中</span>
++                  </>
++                ) : workingIsDisconnected ? (
++                  <>
++                    <span
++                      aria-hidden
++                      data-testid="k3-working-status-dot"
++                      data-k3-working-dot="muted"
++                      className="shrink-0 rounded-full"
++                    />
++                    <span>{staticStatusLabel}</span>
++                  </>
++                ) : (
++                  <>
++                    <span
++                      aria-hidden
++                      data-testid="k3-working-status-dot"
++                      data-k3-working-dot="running"
++                      className="shrink-0 rounded-full"
++                    />
++                    {/* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 screen-reader label so running state is not conveyed by color alone */}
++                    <span className="sr-only">実行中 </span>
++                    {hasWorkingElapsed ? (
++                      <K3WorkingDurationText
++                        environmentId={thread.environmentId}
++                        startedMs={workingStartedMs}
++                      />
++                    ) : (
++                      /* oxlint-disable-next-line t3code/no-untranslated-copy -- K3 Japanese Working shelf fallback running label */
++                      <span>実行中</span>
++                    )}
++                  </>
++                )
++              ) : shelf === "settled" ? (
++                <K3ShelfRelativeTimeText timestamp={settledTimestamp} />
+               ) : (
+-                staticStatusLabel
++                <>
++                  {statusKind === "unread_report" ? (
++                    <span
++                      aria-hidden
++                      data-testid="k3-sidebar-inbox-unread-dot"
++                      data-k3-inbox-part="unread-dot"
++                      className="shrink-0 rounded-full"
++                    />
++                  ) : null}
++                  {statusKind === "viewed" ? (
++                    <K3InboxViewedTimeText viewedAtMs={viewedAtMs} />
++                  ) : (
++                    staticStatusLabel
++                  )}
++                </>
+               )}
+             </span>
+ 
+             {showControls ? (
+               <span
++                data-k3-shelf-part="row-controls"
+                 className={cn(
+-                  "pointer-events-none absolute right-0 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/k3-inbox-row:pointer-events-auto group-hover/k3-inbox-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
++                  "pointer-events-none absolute right-0 flex items-center gap-0.5 rounded-sm opacity-0 transition-opacity group-hover/k3-inbox-row:pointer-events-auto group-hover/k3-inbox-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
+                   snoozeMenuOpen && "pointer-events-auto opacity-100",
+                 )}
+               >
+@@ -607,7 +937,7 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
+                     environmentId={thread.environmentId}
+                   />
+                 ) : null}
+-                {props.settlementSupported ? (
++                {showSettleButton ? (
+                   controlsMounted ? (
+                     <SharedTooltipTrigger
+                       side="right"
+@@ -636,13 +966,42 @@ const K3SidebarInboxRowContent = memo(function K3SidebarInboxRowContent(
+                     </button>
+                   )
+                 ) : null}
++                {showUnsettleButton ? (
++                  controlsMounted ? (
++                    <SharedTooltipTrigger
++                      side="right"
++                      render={
++                        <button
++                          type="button"
++                          aria-label={gt`Un-settle thread`}
++                          onClick={handleUnsettleClick}
++                          onPointerDown={handleActionPointerDown}
++                          className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground hover:text-foreground"
++                        />
++                      }
++                      label={<T>Un-settle thread</T>}
++                    >
++                      <Undo2Icon className="size-3" />
++                    </SharedTooltipTrigger>
++                  ) : (
++                    <button
++                      type="button"
++                      aria-label={gt`Un-settle thread`}
++                      onClick={handleUnsettleClick}
++                      onPointerDown={handleActionPointerDown}
++                      className="inline-flex h-6 cursor-pointer items-center rounded-sm bg-transparent px-1 text-muted-foreground hover:text-foreground"
++                    >
++                      <Undo2Icon className="size-3" />
++                    </button>
++                  )
++                ) : null}
+               </span>
+             ) : null}
+ 
+             {jumpHintLabel ? <JumpHintBadge label={jumpHintLabel} /> : null}
+           </span>
+         )}
+-      </div>
++      </ThreadHoverCardTrigger>
+     </li>
+   );
+ });
+diff --git a/apps/web/src/k3/sidebarInbox/K3SidebarShelf.tsx b/apps/web/src/k3/sidebarInbox/K3SidebarShelf.tsx
+new file mode 100644
+index 00000000..f7314830
+--- /dev/null
++++ b/apps/web/src/k3/sidebarInbox/K3SidebarShelf.tsx
+@@ -0,0 +1,306 @@
++import { useSortable } from "@dnd-kit/sortable";
++import { CSS } from "@dnd-kit/utilities";
++import { ChevronDownIcon } from "lucide-react";
++import { type ReactNode, useLayoutEffect, useRef } from "react";
++
++import {
++  animateSidebarLayoutChanges,
++  sidebarMarkerId,
++  type SidebarListMarker,
++} from "../../components/Sidebar.logic";
++import { useStableCallback } from "../../hooks/useStableCallback";
++import { SIDEBAR_SORTABLE_DRAG_DISABLED } from "../../components/sidebar/SidebarThreadRow";
++import { cn } from "~/lib/utils";
++
++export type K3ShelfKind = "inbox" | "working" | "settled";
++
++const SHELF_SLIDE_DURATION_MS = 260;
++const SHELF_SLIDE_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
++const SHELF_ROW_PITCH_PX = 41;
++
++function prefersReducedMotion(element: HTMLElement | null): boolean {
++  return (
++    element?.ownerDocument.defaultView?.matchMedia("(prefers-reduced-motion: reduce)").matches ??
++    false
++  );
++}
++
++function sanitizeClosingClone(source: HTMLElement, maxItems: number): HTMLElement {
++  const wrapper = source.ownerDocument.createElement("div");
++  wrapper.setAttribute("aria-hidden", "true");
++  wrapper.setAttribute("data-k3-shelf-closing-clone", "true");
++  wrapper.inert = true;
++  wrapper.style.overflow = "hidden";
++  wrapper.style.pointerEvents = "none";
++
++  const listClone = source.ownerDocument.createElement("ul");
++  listClone.setAttribute("role", "presentation");
++  listClone.className = source.className;
++  let copied = 0;
++  for (const child of Array.from(source.children)) {
++    if (!(child instanceof HTMLElement)) continue;
++    if (child.dataset.k3InboxSpacer !== undefined) continue;
++    const itemClone = child.cloneNode(true) as HTMLElement;
++    for (const el of [itemClone, ...itemClone.querySelectorAll("*")]) {
++      for (const attr of Array.from(el.attributes)) {
++        if (
++          (attr.name === "id" && el.namespaceURI !== "http://www.w3.org/2000/svg") ||
++          attr.name === "data-testid" ||
++          attr.name === "data-sidebar-row" ||
++          attr.name === "data-sidebar-parent" ||
++          attr.name === "data-thread-item" ||
++          attr.name === "data-thread-selection-safe" ||
++          attr.name === "data-k3-inbox-row" ||
++          attr.name === "data-k3-shelf-row" ||
++          attr.name === "data-k3-inbox-spacer" ||
++          attr.name === "tabindex"
++        ) {
++          el.removeAttribute(attr.name);
++        }
++      }
++    }
++    listClone.append(itemClone);
++    copied += 1;
++    if (copied >= maxItems) break;
++  }
++  wrapper.append(listClone);
++  return wrapper;
++}
++
++export interface K3SidebarShelfProps {
++  readonly shelf: K3ShelfKind;
++  readonly expanded: boolean;
++  readonly hasBody: boolean;
++  readonly dragging?: boolean;
++  readonly className?: string;
++  readonly header: ReactNode;
++  /** Optional zero-height drop placeholder kept in monotone DOM order directly above body rows. */
++  readonly placeholder?: ReactNode;
++  readonly onSlideSettled?: (() => void) | undefined;
++  readonly children?: ReactNode;
++}
++
++export function K3SidebarShelf(props: K3SidebarShelfProps) {
++  const {
++    shelf,
++    expanded,
++    hasBody,
++    dragging = false,
++    className,
++    header,
++    placeholder,
++    onSlideSettled,
++    children,
++  } = props;
++  const containerRef = useRef<HTMLLIElement | null>(null);
++  const bodyRef = useRef<HTMLUListElement | null>(null);
++  const prevExpandedRef = useRef(expanded);
++  const activeAnimationRef = useRef<Animation | null>(null);
++  const closingCloneRef = useRef<HTMLElement | null>(null);
++  const notifySlideSettled = useStableCallback(() => {
++    onSlideSettled?.();
++  });
++  const pendingCloseSnapshotRef = useRef<{
++    readonly clone: HTMLElement;
++    readonly height: number;
++  } | null>(null);
++
++  const captureClosingSnapshot = () => {
++    const body = bodyRef.current;
++    if (!expanded || body === null || prefersReducedMotion(body)) return;
++    const maxVisualHeight = Math.max(body.ownerDocument.defaultView?.innerHeight ?? 720, 480);
++    const measuredHeight = Math.min(body.getBoundingClientRect().height, maxVisualHeight);
++    if (measuredHeight > 0 && body.children.length > 0) {
++      const maxItems = Math.max(16, Math.ceil(maxVisualHeight / SHELF_ROW_PITCH_PX) + 2);
++      pendingCloseSnapshotRef.current = {
++        clone: sanitizeClosingClone(body, maxItems),
++        height: measuredHeight,
++      };
++    }
++  };
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives 260ms slide expand/collapse WAAPI while keeping real DOM rows synchronously updated and re-syncing list motion/shiftGuard once settled
++  useLayoutEffect(() => {
++    const prevExpanded = prevExpandedRef.current;
++    prevExpandedRef.current = expanded;
++    if (prevExpanded === expanded) return;
++
++    const container = containerRef.current;
++    const reduced = prefersReducedMotion(container);
++    activeAnimationRef.current?.cancel();
++    activeAnimationRef.current = null;
++    closingCloneRef.current?.remove();
++    closingCloneRef.current = null;
++
++    if (expanded) {
++      pendingCloseSnapshotRef.current = null;
++      const body = bodyRef.current;
++      if (!body || reduced || !hasBody) {
++        notifySlideSettled();
++        return;
++      }
++      const maxVisualHeight = Math.max(body.ownerDocument.defaultView?.innerHeight ?? 720, 480);
++      const targetHeight = Math.min(body.scrollHeight, maxVisualHeight);
++      if (targetHeight <= 0) {
++        notifySlideSettled();
++        return;
++      }
++
++      body.style.overflow = "hidden";
++      const animation = body.animate(
++        [
++          { maxHeight: "0px", opacity: 0.45, transform: "translateY(-6px)" },
++          { maxHeight: `${targetHeight}px`, opacity: 1, transform: "translateY(0px)" },
++        ],
++        { duration: SHELF_SLIDE_DURATION_MS, easing: SHELF_SLIDE_EASING },
++      );
++      activeAnimationRef.current = animation;
++      const cleanup = () => {
++        if (activeAnimationRef.current === animation) {
++          activeAnimationRef.current = null;
++        }
++        body.style.overflow = "";
++        notifySlideSettled();
++      };
++      animation.addEventListener("finish", cleanup, { once: true });
++      animation.addEventListener("cancel", cleanup, { once: true });
++      return;
++    }
++
++    const snapshot = pendingCloseSnapshotRef.current;
++    pendingCloseSnapshotRef.current = null;
++    // If a collapsed shelf still renders a route-pinned peek row (hasBody === true), avoid duplicating it with a clone.
++    if (!container || !snapshot || reduced || hasBody || snapshot.height <= 0) {
++      notifySlideSettled();
++      return;
++    }
++
++    const { clone, height } = snapshot;
++    container.append(clone);
++    closingCloneRef.current = clone;
++    const startHeight = Math.min(height, clone.scrollHeight || height);
++    const animation = clone.animate(
++      [
++        { maxHeight: `${startHeight}px`, opacity: 1, transform: "translateY(0px)" },
++        { maxHeight: "0px", opacity: 0, transform: "translateY(-6px)" },
++      ],
++      { duration: SHELF_SLIDE_DURATION_MS, easing: SHELF_SLIDE_EASING },
++    );
++    activeAnimationRef.current = animation;
++    const cleanup = () => {
++      if (activeAnimationRef.current === animation) {
++        activeAnimationRef.current = null;
++      }
++      if (closingCloneRef.current === clone) {
++        closingCloneRef.current = null;
++      }
++      clone.remove();
++      notifySlideSettled();
++    };
++    animation.addEventListener("finish", cleanup, { once: true });
++    animation.addEventListener("cancel", cleanup, { once: true });
++  }, [expanded, hasBody, notifySlideSettled]);
++
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels active slide animation and removes any closing clone on unmount
++  useLayoutEffect(() => {
++    return () => {
++      activeAnimationRef.current?.cancel();
++      activeAnimationRef.current = null;
++      closingCloneRef.current?.remove();
++      closingCloneRef.current = null;
++      pendingCloseSnapshotRef.current = null;
++    };
++  }, []);
++
++  return (
++    <li
++      ref={containerRef}
++      data-k3-shelf={shelf}
++      data-k3-shelf-open={hasBody ? "true" : "false"}
++      data-k3-shelf-dragging={dragging ? "true" : "false"}
++      className={cn("list-none", className)}
++    >
++      <div onClickCapture={captureClosingSnapshot}>{header}</div>
++      {placeholder ? (
++        <ul role="presentation" className="m-0 list-none p-0">
++          {placeholder}
++        </ul>
++      ) : null}
++      {hasBody ? (
++        <ul
++          ref={bodyRef}
++          role="presentation"
++          data-k3-shelf-body="true"
++          className="relative flex flex-col"
++        >
++          {children}
++        </ul>
++      ) : null}
++    </li>
++  );
++}
++
++export interface K3SidebarShelfHeaderProps {
++  readonly marker: Extract<SidebarListMarker, "working-header" | "settled-header">;
++  readonly shelf: "working" | "settled";
++  readonly label: string;
++  readonly count: number;
++  readonly expanded: boolean;
++  readonly dragging?: boolean;
++  readonly isDropTarget?: boolean;
++  readonly onToggle: () => void;
++}
++
++export function K3SidebarShelfHeader(props: K3SidebarShelfHeaderProps) {
++  const { setNodeRef, transform, transition } = useSortable({
++    id: sidebarMarkerId(props.marker),
++    disabled: SIDEBAR_SORTABLE_DRAG_DISABLED,
++    animateLayoutChanges: animateSidebarLayoutChanges,
++  });
++
++  return (
++    <div
++      ref={setNodeRef}
++      data-thread-selection-safe
++      data-testid={`sidebar-${props.marker}`}
++      data-k3-shelf-part="header-wrap"
++      data-k3-shelf-drop-target={props.isDropTarget ? "true" : "false"}
++      data-k3-shelf-dragging-hint={props.dragging ? "true" : "false"}
++      style={{
++        transform: CSS.Translate.toString(transform),
++        transition,
++        visibility: transform?.scaleY === 0 ? "hidden" : undefined,
++      }}
++    >
++      <button
++        type="button"
++        data-sidebar-row={`shelf:${props.shelf}`}
++        data-testid={`sidebar-${props.shelf}-shelf-toggle`}
++        data-k3-shelf-part="header-button"
++        aria-expanded={props.expanded}
++        onClick={props.onToggle}
++      >
++        <span className="flex min-w-0 items-center gap-1.5">
++          <ChevronDownIcon
++            aria-hidden
++            data-k3-shelf-part="header-chevron"
++            className={cn(
++              "size-3.5 shrink-0 transition-transform duration-150",
++              !props.expanded && "-rotate-90",
++            )}
++          />
++          <span data-k3-shelf-part="header-title" className="truncate font-semibold tracking-tight">
++            {props.label}
++          </span>
++          <span
++            data-testid={`k3-sidebar-${props.shelf}-count`}
++            data-k3-shelf-part="header-count"
++            className="font-semibold tabular-nums"
++          >
++            {props.count}
++          </span>
++        </span>
++      </button>
++    </div>
++  );
++}
+diff --git a/apps/web/src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx b/apps/web/src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx
+index 4e990f45..81c1f6b5 100644
+--- a/apps/web/src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx
++++ b/apps/web/src/k3/sidebarInbox/__tests__/K3SidebarInbox.browser.test.tsx
+@@ -338,9 +338,6 @@ describe("K3 sidebar inbox browser behavior", () => {
+     await expect
+       .element(screen.getByTestId("k3-sidebar-inbox-decision-count"))
+       .toHaveTextContent("判断待ち2");
+-    await expect
+-      .element(screen.getByTestId("k3-sidebar-inbox-report-count"))
+-      .toHaveTextContent("報告1");
+     expect(screen.container.querySelectorAll('[data-testid="k3-sidebar-inbox-row"]')).toHaveLength(
+       0,
+     );
+@@ -360,17 +357,18 @@ describe("K3 sidebar inbox browser behavior", () => {
+       keyOf(fx.viewed),
+     ]);
+ 
+-    // Check agreed dimensions (~42px header, ~40px row) and zero-gap continuity between header and rows
++    // Check unified dimensions (~36px header, ~41px row) and clean non-tinted row surface
+     const headerRect = toggle.element().getBoundingClientRect();
+     const row0Rect = rows[0]!.getBoundingClientRect();
+-    expect(headerRect.height).toBeGreaterThanOrEqual(41);
+-    expect(headerRect.height).toBeLessThanOrEqual(45);
+-    expect(Math.round(row0Rect.height)).toBe(40);
++    expect(headerRect.height).toBeGreaterThanOrEqual(35);
++    expect(headerRect.height).toBeLessThanOrEqual(38);
++    expect(Math.round(row0Rect.height)).toBe(41);
+     expect(rows[0]!.dataset.k3InboxBand).toBe("true");
+     expect(rows[1]!.dataset.k3InboxBand).toBe("true");
+     expect(rows[1]!.dataset.k3InboxBandEnd).toBe("true");
+     expect(rows[2]!.dataset.k3InboxBand).toBe("false");
+     expect(rows[2]!.querySelector('[data-testid="k3-sidebar-inbox-unread-dot"]')).not.toBeNull();
++    expect(getComputedStyle(rows[0]!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+ 
+     // Focusing a row via keyboard keeps its right-side Japanese status visible (only hover or focusing action buttons swaps in controls)
+     rows[0]!.focus();
+@@ -379,12 +377,14 @@ describe("K3 sidebar inbox browser behavior", () => {
+     )!;
+     expect(getComputedStyle(focusedStatus).opacity).toBe("1");
+ 
+-    // Opening approval does not clear approval status or decision count
++    // Opening approval does not clear approval status or decision count, and applies 6px rounded active tint
+     await userEvent.click(page.elementLocator(rows[0]!));
+     await expect.element(screen.getByTestId("harness-route")).toHaveTextContent(keyOf(fx.approval));
+     await expect
+       .element(screen.getByTestId("k3-sidebar-inbox-decision-count"))
+       .toHaveTextContent("判断待ち2");
++    expect(getComputedStyle(rows[0]!).borderRadius).toBe("6px");
++    expect(getComputedStyle(rows[0]!).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+ 
+     // Shift+Click selects unified range order (approval -> decision -> report)
+     await userEvent.click(page.elementLocator(rows[2]!), { modifiers: ["Shift"] });
+@@ -394,12 +394,9 @@ describe("K3 sidebar inbox browser behavior", () => {
+       keyOf(fx.report),
+     ]);
+ 
+-    // Opening unread report immediately removes its unread dot and report count while keeping its slot
++    // Opening unread report immediately removes its unread dot while keeping its slot
+     await userEvent.click(page.elementLocator(rows[2]!));
+     await expect.element(screen.getByTestId("harness-route")).toHaveTextContent(keyOf(fx.report));
+-    expect(
+-      screen.container.querySelector('[data-testid="k3-sidebar-inbox-report-count"]'),
+-    ).toBeNull();
+     const rowsWhileOpen = Array.from(
+       screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]'),
+     );
+@@ -466,6 +463,13 @@ describe("K3 sidebar inbox browser behavior", () => {
+         border: 2px solid rgb(255, 0, 0);
+         box-shadow: 0 0 0 3px rgb(0, 255, 0);
+       }
++      li[data-sidebar-section],
++      li[data-testid="sidebar-working-header"],
++      li[data-testid="sidebar-settled-header"] {
++        background: rgb(255, 0, 255);
++        box-shadow: 0 4px 12px rgb(0, 0, 0);
++        margin: 12px;
++      }
+     `;
+     document.head.append(externalThemeStyle);
+     using _cleanupStyle = { [Symbol.dispose]: () => externalThemeStyle.remove() };
+@@ -473,7 +477,7 @@ describe("K3 sidebar inbox browser behavior", () => {
+     const longThreads = Array.from({ length: 125 }, (_, index) =>
+       makeShell(
+         `t-${index}`,
+-        `とても長い会話タイトルの確認用ケース番号_${index}_狭幅256pxでステータスや件数が切れないこと`,
++        `とても長い会話タイトルの確認用ケース番号_${index}_狭幅240pxでステータスや件数が切れないこと`,
+         index < 12
+           ? {
+               pendingRuntimeRequest: {
+@@ -505,9 +509,6 @@ describe("K3 sidebar inbox browser behavior", () => {
+     await expect
+       .element(screen.getByTestId("k3-sidebar-inbox-decision-count"))
+       .toHaveTextContent("判断待ち12");
+-    await expect
+-      .element(screen.getByTestId("k3-sidebar-inbox-report-count"))
+-      .toHaveTextContent("報告18");
+ 
+     const toggle = screen.getByTestId("k3-sidebar-inbox-toggle");
+     const headerBtn = toggle.element();
+@@ -586,9 +587,6 @@ describe("K3 sidebar inbox browser behavior", () => {
+         initialRouteKey={reportKey}
+       />,
+     );
+-    expect(
+-      screen.container.querySelector('[data-testid="k3-sidebar-inbox-report-count"]'),
+-    ).toBeNull();
+     const afterLateArrival = Array.from(
+       screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]'),
+     );
+@@ -640,9 +638,6 @@ describe("K3 sidebar inbox browser behavior", () => {
+         initialRouteKey={reportKey}
+       />,
+     );
+-    await expect
+-      .element(screen.getByTestId("k3-sidebar-inbox-report-count"))
+-      .toHaveTextContent("報告1");
+     const afterReUnread = Array.from(
+       screen.container.querySelectorAll<HTMLElement>('[data-testid="k3-sidebar-inbox-row"]'),
+     );
+diff --git a/apps/web/src/k3/sidebarInbox/__tests__/model.test.ts b/apps/web/src/k3/sidebarInbox/__tests__/model.test.ts
+index 2ee4e166..b1a4a405 100644
+--- a/apps/web/src/k3/sidebarInbox/__tests__/model.test.ts
++++ b/apps/web/src/k3/sidebarInbox/__tests__/model.test.ts
+@@ -11,10 +11,12 @@ import {
+   ThreadId,
+ } from "@t3tools/contracts/baseSchemas";
+ import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
++import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+ import * as DateTime from "effect/DateTime";
+ import { describe, expect, it } from "vite-plus/test";
+ 
++import type { SidebarProviderEntry } from "../../../components/sidebar/SidebarThreadRow";
++import { resolveK3AccountInitials } from "../K3ProviderAvatar";
+ import {
+   buildK3SidebarInboxModel,
+   formatK3InboxViewedLabel,
+@@ -629,4 +631,42 @@ describe("K3 sidebar inbox model", () => {
+     expect(preItem.canSnoozeRow).toBe(true);
+     expect(postItem.canSnoozeRow).toBe(true);
+   });
++
++  it("resolves account initials only from real provider metadata and never spoofs when unknown", () => {
++    const makeEntry = (
++      id: string,
++      driver: "codex" | "claudeAgent" | "antigravity",
++      displayName: string,
++      accentColor?: string,
++    ): SidebarProviderEntry => ({
++      instanceId: ProviderInstanceId.make(id),
++      driverKind: ProviderDriverKind.make(driver),
++      enabled: true,
++      displayName,
++      accentColor,
++      acpRegistryAgentId: undefined,
++      acpRegistryIconUrl: undefined,
++      models: [],
++    });
++
++    const singleDefault = makeEntry("codex", "codex", "Codex");
++    const customNamed = makeEntry("claude-work", "claudeAgent", "Addness Claude");
++    const numberedAccount = makeEntry("codex-k1", "codex", "Keita 1");
++    const accentedDefault = makeEntry("antigravity", "antigravity", "Antigravity", "#60a5fa");
++
++    const singleMap = new Map<string, SidebarProviderEntry>([["codex", singleDefault]]);
++    const multiMap = new Map<string, SidebarProviderEntry>([
++      ["codex", singleDefault],
++      ["codex-k1", numberedAccount],
++      ["claude-work", customNamed],
++      ["antigravity", accentedDefault],
++    ]);
++
++    expect(resolveK3AccountInitials(null, multiMap)).toBeNull();
++    expect(resolveK3AccountInitials(singleDefault, singleMap)).toBeNull();
++    expect(resolveK3AccountInitials(singleDefault, multiMap)).toBe("CO");
++    expect(resolveK3AccountInitials(customNamed, multiMap)).toBe("AC");
++    expect(resolveK3AccountInitials(numberedAccount, multiMap)).toBe("K1");
++    expect(resolveK3AccountInitials(accentedDefault, multiMap)).toBe("AN");
++  });
+ });
+diff --git a/apps/web/src/k3/sidebarInbox/index.ts b/apps/web/src/k3/sidebarInbox/index.ts
+index e723f525..44ee42f7 100644
+--- a/apps/web/src/k3/sidebarInbox/index.ts
++++ b/apps/web/src/k3/sidebarInbox/index.ts
+@@ -6,5 +6,6 @@ export {
+   K3SidebarInboxSpacer,
+ } from "./K3SidebarInboxHeader";
+ export { K3SidebarInboxRow } from "./K3SidebarInboxRow";
+-export { useK3InboxWindow } from "./useK3InboxWindow";
++export { K3SidebarShelf, K3SidebarShelfHeader } from "./K3SidebarShelf";
++export { K3_INBOX_ROW_PITCH_PX, useK3InboxWindow } from "./useK3InboxWindow";
+ export { useK3SidebarInbox } from "./useK3SidebarInbox";
+diff --git a/apps/web/src/k3/sidebarInbox/sidebarInbox.css b/apps/web/src/k3/sidebarInbox/sidebarInbox.css
+index 1fbba2de..5f97fb6e 100644
+--- a/apps/web/src/k3/sidebarInbox/sidebarInbox.css
++++ b/apps/web/src/k3/sidebarInbox/sidebarInbox.css
+@@ -1,320 +1,569 @@
+ /*
+- * K3 Sidebar Inbox theme styles.
+- * Uses data-k3-inbox-* attribute selectors so components stay on standard Tailwind tokens,
+- * light/dark themes both work, and external K3 theme CSS never produces double borders.
++ * K3 Unified Sidebar Shelves (Inbox / Working / Settled).
++ * - Resolves --sidebar and --sidebar-foreground inside [data-k3-sidebar-inbox-list] so
++ *   both [data-app-sidebar] overrides (default dark #000) and Ocean dark (#202f3c) match exactly.
++ * - Renders each shelf inside one continuous 10px rounded 1px static sheen border with zero inner fill.
++ * - Neutralizes legacy Custom CSS on li[data-sidebar-section], li[data-testid=sidebar-working-header],
++ *   and li[data-testid=sidebar-settled-header] while preserving focus-visible, selection, and drop rings.
+  */
+ 
+-:root {
+-  --k3-inbox-border: rgba(124, 58, 237, 0.28);
+-  --k3-inbox-surface: rgba(139, 92, 246, 0.055);
+-  --k3-inbox-header-hover: rgba(139, 92, 246, 0.08);
+-  --k3-inbox-divider: rgba(124, 58, 237, 0.14);
+-  --k3-inbox-band-bg: rgba(139, 92, 246, 0.115);
+-  --k3-inbox-band-hover: rgba(139, 92, 246, 0.17);
+-  --k3-inbox-row-hover: rgba(139, 92, 246, 0.08);
+-  --k3-inbox-active-bg: rgba(139, 92, 246, 0.19);
+-  --k3-inbox-selected-bg: rgba(139, 92, 246, 0.14);
+-  --k3-inbox-accent: #7c3aed;
+-  --k3-inbox-accent-soft: #6d28d9;
+-  --k3-inbox-dot: #8b5cf6;
+-  --k3-inbox-focus-ring: #7c3aed;
+-  --k3-inbox-title: var(--sidebar-foreground, #18181b);
+-  --k3-inbox-viewed-title: color-mix(in srgb, var(--sidebar-foreground, #18181b) 74%, transparent);
+-  --k3-inbox-viewed-meta: color-mix(in srgb, var(--sidebar-foreground, #18181b) 64%, transparent);
+-  --k3-working-border: rgba(56, 189, 248, 0.34);
+-  --k3-working-surface: rgba(56, 189, 248, 0.075);
+-  --k3-working-accent: #0284c7;
+-  --k3-settled-border: rgba(52, 211, 153, 0.32);
+-  --k3-settled-surface: rgba(16, 185, 129, 0.065);
+-  --k3-settled-accent: #059669;
+-}
+-
+-.dark {
+-  --k3-inbox-border: rgba(167, 139, 250, 0.34);
+-  --k3-inbox-surface: rgba(139, 92, 246, 0.09);
+-  --k3-inbox-header-hover: rgba(167, 139, 250, 0.1);
+-  --k3-inbox-divider: rgba(167, 139, 250, 0.16);
+-  --k3-inbox-band-bg: rgba(139, 92, 246, 0.18);
+-  --k3-inbox-band-hover: rgba(139, 92, 246, 0.25);
+-  --k3-inbox-row-hover: rgba(167, 139, 250, 0.1);
+-  --k3-inbox-active-bg: rgba(167, 139, 250, 0.24);
+-  --k3-inbox-selected-bg: rgba(167, 139, 250, 0.16);
+-  --k3-inbox-accent: #c4b5fd;
+-  --k3-inbox-accent-soft: #ddd6fe;
+-  --k3-inbox-dot: #a855f7;
+-  --k3-inbox-focus-ring: #c4b5fd;
+-  --k3-inbox-title: var(--sidebar-foreground, #f4f4f5);
+-  --k3-inbox-viewed-title: color-mix(in srgb, var(--sidebar-foreground, #f4f4f5) 76%, transparent);
+-  --k3-inbox-viewed-meta: color-mix(in srgb, var(--sidebar-foreground, #f4f4f5) 70%, transparent);
+-  --k3-working-border: rgba(56, 189, 248, 0.34);
+-  --k3-working-surface: rgba(14, 165, 233, 0.09);
+-  --k3-working-accent: #7dd3fc;
+-  --k3-settled-border: rgba(52, 211, 153, 0.3);
+-  --k3-settled-surface: rgba(16, 185, 129, 0.08);
+-  --k3-settled-accent: #6ee7b7;
+-}
+-
+-/* Single rounded purple box housing inbox header + rows without double borders */
+-[data-k3-inbox-box="header"] {
+-  border-style: solid;
+-  border-color: var(--k3-inbox-border);
+-  border-width: 1px 1px 0 1px;
+-  border-radius: 10px 10px 0 0;
+-  background: var(--k3-inbox-surface);
+-  box-shadow: none;
+-  margin-top: 2px;
++[data-k3-sidebar-inbox-list="true"] {
++  --k3-shelf-bg: var(--sidebar, #f8fafc);
++  --k3-shelf-inbox-c: #5b3cc4;
++  --k3-shelf-working-c: #0369a1;
++  --k3-shelf-settled-c: #0f766e;
++  --k3-shelf-strength: 58%;
++  --k3-shelf-silk-tint: #ffffff;
++  --k3-shelf-title: var(--sidebar-foreground, #18181b);
++  --k3-shelf-title-muted: color-mix(in srgb, var(--sidebar-foreground, #18181b) 74%, transparent);
++  --k3-shelf-meta: color-mix(in srgb, var(--sidebar-foreground, #18181b) 70%, transparent);
++  --k3-shelf-active-fg: var(--sidebar-foreground, #18181b);
++  --k3-shelf-active-meta: color-mix(in srgb, var(--sidebar-foreground, #18181b) 88%, transparent);
++  --k3-shelf-active-accent: color-mix(in srgb, var(--c, var(--k3-shelf-inbox-c)) 68%, #09090b);
++  --k3-shelf-avatar-bg: color-mix(
++    in srgb,
++    var(--sidebar-foreground, #18181b) 7%,
++    var(--k3-shelf-bg)
++  );
++  --k3-shelf-avatar-border: color-mix(in srgb, var(--sidebar-foreground, #18181b) 14%, transparent);
++  --k3-shelf-badge-bg: color-mix(
++    in srgb,
++    var(--sidebar-foreground, #18181b) 14%,
++    var(--k3-shelf-bg)
++  );
++  --k3-shelf-badge-fg: var(--sidebar-foreground, #18181b);
++  --k3-working-dot-waiting: #ca8a04;
++  --k3-working-dot-running: #16a34a;
++  --k3-working-waiting-fg: #854d0e;
++  --k3-working-running-fg: #166534;
++  --k3-working-active-waiting-fg: #713f12;
++  --k3-working-active-running-fg: #14532d;
++  gap: 0;
++}
++
++.dark [data-k3-sidebar-inbox-list="true"],
++[data-k3-sidebar-inbox-list="true"].dark {
++  --k3-shelf-bg: var(--sidebar, #202f3c);
++  --k3-shelf-inbox-c: #bba3ff;
++  --k3-shelf-working-c: #76cffa;
++  --k3-shelf-settled-c: #8edfc4;
++  --k3-shelf-strength: 78%;
++  --k3-shelf-silk-tint: #f6fbff;
++  --k3-shelf-title: var(--sidebar-foreground, #f4f4f5);
++  --k3-shelf-title-muted: color-mix(in srgb, var(--sidebar-foreground, #f4f4f5) 74%, transparent);
++  --k3-shelf-meta: color-mix(in srgb, var(--sidebar-foreground, #f4f4f5) 68%, transparent);
++  --k3-shelf-active-fg: #ffffff;
++  --k3-shelf-active-meta: color-mix(in srgb, #ffffff 86%, transparent);
++  --k3-shelf-active-accent: color-mix(in srgb, var(--c, var(--k3-shelf-inbox-c)) 68%, #ffffff);
++  --k3-shelf-avatar-bg: color-mix(in srgb, #ffffff 8%, var(--k3-shelf-bg));
++  --k3-shelf-avatar-border: color-mix(in srgb, #ffffff 15%, transparent);
++  --k3-shelf-badge-bg: color-mix(in srgb, #ffffff 18%, var(--k3-shelf-bg));
++  --k3-shelf-badge-fg: #f8fafc;
++  --k3-working-dot-waiting: #facc15;
++  --k3-working-dot-running: #4ade80;
++  --k3-working-waiting-fg: #fde047;
++  --k3-working-running-fg: #86efac;
++  --k3-working-active-waiting-fg: #fef08a;
++  --k3-working-active-running-fg: #bbf7d0;
++}
++
++/* Per-shelf accent token assignment */
++[data-k3-shelf="inbox"] {
++  --c: var(--k3-shelf-inbox-c);
++}
++
++[data-k3-shelf="working"] {
++  --c: var(--k3-shelf-working-c);
++}
++
++[data-k3-shelf="settled"] {
++  --c: var(--k3-shelf-settled-c);
++}
++
++/* Single 10px rounded 1px static sheen frame per shelf with zero inner tint */
++[data-k3-shelf] {
++  --bg: var(--k3-shelf-bg);
++  --strength: var(--k3-shelf-strength);
++  --shadow: color-mix(in srgb, var(--c) 37%, var(--bg));
++  --base: color-mix(in srgb, var(--c) 62%, var(--bg));
++  --silk: color-mix(in srgb, var(--c) 82%, var(--k3-shelf-silk-tint));
++  --shine: color-mix(in srgb, var(--silk) var(--strength), var(--base));
++  position: relative;
++  display: block;
++  width: 100%;
++  box-sizing: border-box;
++  border: 1px solid transparent !important;
++  border-radius: 10px !important;
++  background:
++    linear-gradient(var(--bg), var(--bg)) padding-box,
++    linear-gradient(
++        118deg,
++        var(--base) 0%,
++        var(--shine) 10%,
++        var(--c) 13%,
++        var(--base) 23%,
++        var(--shadow) 38%,
++        var(--base) 56%,
++        var(--shine) 72%,
++        var(--base) 82%,
++        var(--shadow) 92%,
++        var(--c) 100%
++      )
++      border-box !important;
++  box-shadow: none !important;
+   overflow: hidden;
+ }
+ 
+-[data-k3-inbox-box="header"][data-k3-inbox-closed="true"] {
+-  border-width: 1px;
+-  border-radius: 10px;
+-  margin-bottom: 10px;
++[data-k3-shelf][data-k3-shelf-dragging="true"] {
++  overflow: visible;
++}
++
++/* Exact 10px vertical spacing between adjacent shelves */
++[data-k3-sidebar-inbox-list="true"] > [data-k3-shelf="working"] + [data-k3-shelf="settled"],
++[data-k3-sidebar-inbox-list="true"] > [data-k3-shelf="inbox"] + [data-k3-shelf="working"],
++[data-k3-sidebar-inbox-list="true"] > [data-k3-shelf="inbox"] + [data-k3-shelf="settled"],
++[data-k3-sidebar-inbox-list="true"]
++  > [data-k3-shelf-spacer="true"]
++  ~ [data-k3-shelf]
++  + [data-k3-shelf],
++[data-k3-sidebar-inbox-list="true"]
++  > [data-testid="sidebar-snoozed-header"]
++  + [data-k3-shelf="settled"],
++[data-k3-sidebar-inbox-list="true"]
++  > li[data-sidebar-section="snoozed"]
++  + [data-k3-shelf="settled"] {
++  margin-top: 10px;
++}
++
++/* Neutralize legacy Custom CSS targeting working/settled headers or section list items */
++[data-k3-sidebar-inbox-list="true"] [data-k3-shelf] [data-testid="sidebar-working-header"],
++[data-k3-sidebar-inbox-list="true"] [data-k3-shelf] [data-testid="sidebar-settled-header"],
++[data-k3-sidebar-inbox-list="true"] [data-k3-shelf] [data-testid="k3-sidebar-inbox-header"] {
++  margin: 0 !important;
++  padding: 0 !important;
++  border: 0 !important;
++  border-radius: 0 !important;
++  background: transparent !important;
++  box-shadow: none !important;
+ }
+ 
+-[data-k3-inbox-part="header-button"] {
++[data-k3-sidebar-inbox-list="true"] [data-k3-shelf] li[data-sidebar-section],
++[data-k3-sidebar-inbox-list="true"] [data-k3-shelf] li[data-k3-shelf-row],
++[data-k3-sidebar-inbox-list="true"] [data-k3-shelf] li[data-k3-inbox-spacer],
++[data-k3-sidebar-inbox-list="true"] [data-k3-shelf] li[data-testid="k3-sidebar-inbox-empty"] {
++  margin: 0 !important;
++  padding: 0 !important;
++  border: 0 !important;
++  border-radius: 0 !important;
++  background: transparent !important;
++}
++
++[data-k3-sidebar-inbox-list="true"]
++  [data-k3-shelf]
++  li[data-sidebar-section]:not([data-k3-inbox-dragging="true"]),
++[data-k3-sidebar-inbox-list="true"]
++  [data-k3-shelf]
++  li[data-k3-shelf-row]:not([data-k3-inbox-dragging="true"]),
++[data-k3-sidebar-inbox-list="true"] [data-k3-shelf] li[data-k3-inbox-spacer] {
++  box-shadow: none !important;
++}
++
++/* Neutralize legacy Custom CSS card border/shadow without overriding focus, selection, or file-drag rings */
++[data-k3-sidebar-inbox-list="true"]
++  [data-k3-shelf]
++  li[data-thread-item][data-sidebar-section]
++  > div[data-k3-shelf-part="row-surface"] {
++  border: 0 !important;
++}
++
++[data-k3-sidebar-inbox-list="true"]
++  [data-k3-shelf]
++  li[data-thread-item][data-sidebar-section]
++  > div[data-k3-shelf-part="row-surface"]:not(:focus-visible):not(
++    [data-k3-inbox-selected="true"]
++  ):not([data-k3-inbox-file-drag="true"]) {
++  box-shadow: none !important;
++}
++
++/* Unified Slack-style shelf header (36px height) */
++[data-k3-shelf-part="header-button"] {
+   display: flex;
+   align-items: center;
+   justify-content: space-between;
+-  gap: 6px;
++  gap: 8px;
+   width: 100%;
+-  min-height: 42px;
+-  padding: 6px 10px;
+-  border: 0;
+-  background: transparent;
+-  box-shadow: none;
+-  color: var(--k3-inbox-title);
++  height: 36px;
++  min-height: 36px;
++  padding: 0 10px;
++  border: 0 !important;
++  border-radius: 0 !important;
++  background: transparent !important;
++  box-shadow: none !important;
++  color: var(--c, var(--k3-shelf-inbox-c));
++  font-size: 12.5px;
++  line-height: 1;
+   text-align: left;
+   cursor: pointer;
++  transition: background-color 120ms ease;
+ }
+ 
+-[data-k3-inbox-part="header-button"]:hover {
+-  background: var(--k3-inbox-header-hover);
++[data-k3-shelf-part="header-button"]:hover {
++  background: color-mix(in srgb, var(--c, var(--k3-shelf-inbox-c)) 10%, transparent) !important;
+ }
+ 
+-[data-k3-inbox-part="header-button"]:focus-visible {
++[data-k3-shelf-part="header-button"]:focus-visible {
+   outline: none;
+-  box-shadow: inset 0 0 0 2px var(--k3-inbox-focus-ring);
+-  border-radius: 9px;
++  box-shadow: inset 0 0 0 2px var(--c, var(--k3-shelf-inbox-c)) !important;
++  border-radius: 9px !important;
+ }
+ 
+-[data-k3-inbox-part="header-title"] {
+-  font-size: 13px;
++[data-k3-shelf-part="header-chevron"],
++[data-k3-shelf-part="header-title"],
++[data-k3-shelf-part="header-count"],
++[data-k3-shelf-part="header-trailing"] {
++  color: var(--c, var(--k3-shelf-inbox-c));
+ }
+ 
+-[data-k3-inbox-part="header-total"],
+-[data-k3-inbox-part="header-report"] {
+-  color: var(--k3-inbox-accent);
++[data-k3-shelf-part="header-title"] {
++  font-size: 12.5px;
++  line-height: 1.2;
+ }
+ 
+-[data-k3-inbox-part="header-decision"] {
+-  color: var(--k3-inbox-accent-soft);
++[data-k3-shelf-part="header-count"] {
++  font-size: 11.5px;
++  opacity: 0.92;
+ }
+ 
+-/* Keep Active thread groups and their outline members inside the same unbroken purple box */
+-[data-k3-sidebar-inbox-list="true"] > li:has(> button[data-sidebar-row^="group:active:"]),
+-[data-k3-sidebar-inbox-list="true"]
+-  > li[data-sidebar-section="active"]:not([data-k3-inbox-row="true"]) {
+-  border-style: solid !important;
+-  border-color: var(--k3-inbox-border) !important;
+-  border-width: 0 1px !important;
+-  border-radius: 0 !important;
+-  background: var(--k3-inbox-surface) !important;
+-  box-shadow: none !important;
+-  margin: -1px 0 0 0 !important;
+-  padding-left: 4px !important;
+-  padding-right: 4px !important;
++[data-k3-shelf-part="header-trailing"] {
++  font-size: 11px;
++  opacity: 0.95;
+ }
+ 
+-[data-k3-sidebar-inbox-list="true"]
+-  > li:has(> button[data-sidebar-row^="group:active:"]):not(
+-    :has(~ li[data-sidebar-section="active"])
+-  ):not(:has(~ li:has(> button[data-sidebar-row^="group:active:"]))),
+-[data-k3-sidebar-inbox-list="true"]
+-  > li[data-sidebar-section="active"]:not([data-k3-inbox-row="true"]):not(
+-    :has(~ li[data-sidebar-section="active"])
+-  ):not(:has(~ li:has(> button[data-sidebar-row^="group:active:"]))) {
+-  border-bottom-width: 1px !important;
+-  border-radius: 0 0 10px 10px !important;
+-  margin-bottom: 10px !important;
+-  padding-bottom: 4px !important;
+-  overflow: hidden;
+-}
+-
+-/* Neutralize external K3 theme card borders/shadows on inbox rows to avoid double framing */
+-[data-k3-inbox-row="true"],
+-[data-k3-inbox-spacer] {
+-  border-style: solid !important;
+-  border-color: var(--k3-inbox-border) !important;
+-  border-width: 0 1px !important;
+-  border-radius: 0 !important;
+-  background: var(--k3-inbox-surface) !important;
+-  padding: 0 !important;
+-  margin: -1px 0 0 0 !important;
++[data-k3-shelf-part="header-wrap"][data-k3-shelf-drop-target="true"]
++  [data-k3-shelf-part="header-button"] {
++  background: color-mix(in srgb, var(--c, var(--k3-shelf-inbox-c)) 18%, transparent) !important;
+ }
+ 
+-[data-k3-inbox-row="true"]:not([data-k3-inbox-dragging="true"]),
+-[data-k3-inbox-spacer] {
+-  box-shadow: none !important;
++/* Shelf body inset so 6px rounded row highlight sits cleanly inside the 10px outer frame */
++[data-k3-shelf-body="true"] {
++  padding: 0 4px 4px 4px;
++  margin: 0;
++  list-style: none;
+ }
+ 
+-[data-k3-inbox-row="true"][data-k3-inbox-last="true"],
+-[data-k3-inbox-spacer][data-k3-inbox-last="true"] {
+-  border-bottom-width: 1px !important;
+-  border-radius: 0 0 10px 10px !important;
+-  margin-bottom: 10px !important;
+-  overflow: hidden;
++/* Keep group headers & outline members cleanly padded inside the shelf body */
++[data-k3-shelf-body="true"] > li:has(> button[data-sidebar-row^="group:"]),
++[data-k3-shelf-body="true"] > li[data-sidebar-section]:not([data-k3-shelf-row]) {
++  padding: 0 2px !important;
+ }
+ 
+-[data-k3-inbox-part="row-surface"] {
++/* Unified single-line 41px row surface across all 3 shelves (high specificity beats adoptedStyleSheets legacy CSS) */
++[data-k3-sidebar-inbox-list="true"] li[data-thread-item] > div[data-k3-shelf-part="row-surface"] {
++  --k3-shelf-row-bg: var(--k3-shelf-bg);
+   position: relative;
+   display: flex;
+   align-items: center;
+-  gap: 8px;
++  gap: 9px;
+   width: 100%;
+-  min-height: 40px;
+-  height: 40px;
+-  padding: 0 10px 0 12px;
++  height: 41px;
++  min-height: 41px;
++  padding: 0 8px;
+   border: 0 !important;
+-  border-radius: 0 !important;
+-  box-shadow: none !important;
+-  background: transparent;
+-  color: var(--k3-inbox-title);
++  border-radius: 6px !important;
++  background: transparent !important;
++  color: var(--k3-shelf-title);
+   text-align: left;
+   cursor: pointer;
+   user-select: none;
+   outline: none;
++  box-sizing: border-box;
+ }
+ 
+-[data-k3-inbox-part="row-surface"][data-k3-inbox-band="true"] {
+-  background: var(--k3-inbox-band-bg);
++[data-k3-sidebar-inbox-list="true"]
++  li[data-thread-item]
++  > div[data-k3-shelf-part="row-surface"]:hover {
++  --k3-shelf-row-bg: color-mix(in srgb, var(--c, var(--k3-shelf-inbox-c)) 10%, var(--k3-shelf-bg));
++  background: var(--k3-shelf-row-bg) !important;
+ }
+ 
+-[data-k3-inbox-part="row-surface"][data-k3-inbox-band="true"]:hover {
+-  background: var(--k3-inbox-band-hover);
++/* Multi-select row highlight */
++[data-k3-sidebar-inbox-list="true"]
++  li[data-thread-item]
++  > div[data-k3-shelf-part="row-surface"][data-k3-inbox-selected="true"] {
++  --k3-shelf-row-bg: color-mix(in srgb, var(--c, var(--k3-shelf-inbox-c)) 16%, var(--k3-shelf-bg));
++  background: var(--k3-shelf-row-bg) !important;
++  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c, var(--k3-shelf-inbox-c)) 45%, transparent) !important;
+ }
+ 
+-[data-k3-inbox-part="row-surface"][data-k3-inbox-band="false"]:hover {
+-  background: var(--k3-inbox-row-hover);
++/* Selected / active route row: 23% shelf color mixed into bg, 6px radius, bold readable text */
++[data-k3-sidebar-inbox-list="true"]
++  li[data-thread-item]
++  > div[data-k3-shelf-part="row-surface"][data-k3-inbox-active="true"] {
++  --k3-shelf-row-bg: color-mix(in srgb, var(--c, var(--k3-shelf-inbox-c)) 23%, var(--k3-shelf-bg));
++  background: var(--k3-shelf-row-bg) !important;
+ }
+ 
+-[data-k3-inbox-part="row-surface"][data-k3-inbox-band-end="true"]::after {
+-  content: "";
+-  position: absolute;
+-  left: 10px;
+-  right: 10px;
+-  bottom: 0;
+-  height: 1px;
+-  background: var(--k3-inbox-divider);
+-  pointer-events: none;
++[data-k3-sidebar-inbox-list="true"]
++  li[data-thread-item]
++  > div[data-k3-shelf-part="row-surface"][data-k3-inbox-active="true"]
++  [data-k3-shelf-part="row-title"] {
++  color: var(--k3-shelf-active-fg);
++  font-weight: 600;
+ }
+ 
+-/* Selected (active route or multi-select) is visually distinct from keyboard focus */
+-[data-k3-inbox-part="row-surface"][data-k3-inbox-selected="true"] {
+-  background: var(--k3-inbox-selected-bg) !important;
+-  box-shadow: inset 0 0 0 1px var(--k3-inbox-border) !important;
++[data-k3-sidebar-inbox-list="true"]
++  li[data-thread-item]
++  > div[data-k3-shelf-part="row-surface"][data-k3-inbox-active="true"]
++  [data-k3-shelf-part="row-status"] {
++  color: var(--k3-shelf-active-meta);
+ }
+ 
+-[data-k3-inbox-part="row-surface"][data-k3-inbox-active="true"] {
+-  background: var(--k3-inbox-active-bg) !important;
++[data-k3-sidebar-inbox-list="true"]
++  li[data-thread-item]
++  > div[data-k3-shelf-part="row-surface"][data-k3-inbox-active="true"]
++  [data-k3-shelf-part="row-status"]:is(
++    [data-k3-inbox-tone="decision"],
++    [data-k3-inbox-tone="report"]
++  ) {
++  color: var(--k3-shelf-active-accent);
+ }
+ 
+-[data-k3-inbox-part="row-surface"][data-k3-inbox-active="true"]::before {
+-  content: "";
+-  position: absolute;
+-  left: 0;
+-  top: 5px;
+-  bottom: 5px;
+-  width: 3px;
+-  border-radius: 0 2px 2px 0;
+-  background: var(--k3-inbox-dot);
+-  pointer-events: none;
++[data-k3-sidebar-inbox-list="true"]
++  li[data-thread-item]
++  > div[data-k3-shelf-part="row-surface"][data-k3-inbox-active="true"]
++  [data-k3-shelf-part="row-status"][data-k3-working-tone="waiting"] {
++  color: var(--k3-working-active-waiting-fg);
++}
++
++[data-k3-sidebar-inbox-list="true"]
++  li[data-thread-item]
++  > div[data-k3-shelf-part="row-surface"][data-k3-inbox-active="true"]
++  [data-k3-shelf-part="row-status"][data-k3-working-tone="running"] {
++  color: var(--k3-working-active-running-fg);
+ }
+ 
+-[data-k3-inbox-part="row-surface"]:focus-visible {
++[data-k3-sidebar-inbox-list="true"]
++  li[data-thread-item]
++  > div[data-k3-shelf-part="row-surface"]:focus-visible {
+   outline: none;
+-  box-shadow: inset 0 0 0 2px var(--k3-inbox-focus-ring) !important;
++  box-shadow: inset 0 0 0 2px var(--c, var(--k3-shelf-inbox-c)) !important;
+   z-index: 2;
+ }
+ 
+-[data-k3-inbox-part="row-surface"][data-k3-inbox-file-drag="true"] {
+-  box-shadow: inset 0 0 0 1.5px var(--k3-inbox-focus-ring) !important;
++[data-k3-sidebar-inbox-list="true"]
++  li[data-thread-item]
++  > div[data-k3-shelf-part="row-surface"][data-k3-inbox-file-drag="true"] {
++  box-shadow: inset 0 0 0 1.5px var(--c, var(--k3-shelf-inbox-c)) !important;
++}
++
++/* Hover action controls cover trailing edge cleanly without colliding with narrow titles */
++[data-k3-shelf-part="row-controls"] {
++  background: var(--k3-shelf-row-bg, var(--k3-shelf-bg));
++  padding-left: 4px;
+ }
+ 
+-[data-k3-inbox-part="row-title"] {
+-  font-size: 13.5px;
+-  color: var(--k3-inbox-title);
++/* 27px circular AI provider avatar + Discord-style bottom-right account initials */
++[data-k3-shelf-part="avatar"] {
++  width: 27px;
++  height: 27px;
++  background: var(--k3-shelf-avatar-bg);
++  border: 1px solid var(--k3-shelf-avatar-border);
++  box-sizing: border-box;
+ }
+ 
+-[data-k3-inbox-part="row-title"][data-k3-inbox-muted="true"] {
+-  color: var(--k3-inbox-viewed-title);
++[data-k3-shelf-part="avatar-badge"] {
++  position: absolute;
++  right: -3px;
++  bottom: -2px;
++  z-index: 40;
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  min-width: 15px;
++  height: 13px;
++  padding: 0 3px;
++  border-radius: 9999px;
++  border: 1.5px solid var(--k3-shelf-row-bg, var(--k3-shelf-bg));
++  background: var(--k3-avatar-badge-bg, var(--k3-shelf-badge-bg));
++  color: var(--k3-avatar-badge-fg, var(--k3-shelf-badge-fg));
++  font-size: 7.5px;
++  font-weight: 700;
++  letter-spacing: -0.02em;
++  line-height: 1;
++  pointer-events: none;
++  box-sizing: border-box;
+ }
+ 
+-[data-k3-inbox-part="row-status"] {
+-  font-size: 11.5px;
++/* 13px truncated thread title */
++[data-k3-shelf-part="row-title"] {
++  font-size: 13px;
++  color: var(--k3-shelf-title);
++}
++
++[data-k3-shelf-part="row-title"][data-k3-inbox-muted="true"] {
++  color: var(--k3-shelf-title-muted);
++}
++
++/* 11px trailing status / elapsed time */
++[data-k3-shelf-part="row-status"] {
++  font-size: 11px;
++  line-height: 1.2;
++  color: var(--k3-shelf-meta);
++}
++
++[data-k3-shelf-part="row-status"][data-k3-inbox-tone="muted"] {
++  color: var(--k3-shelf-meta);
++}
++
++[data-k3-shelf-part="row-status"][data-k3-inbox-tone="decision"],
++[data-k3-shelf-part="row-status"][data-k3-inbox-tone="report"] {
++  color: var(--c, var(--k3-shelf-inbox-c));
++}
++
++[data-k3-shelf-part="row-status"][data-k3-inbox-tone="error"] {
++  color: var(--error-foreground, #dc2626);
+ }
+ 
+-[data-k3-inbox-part="row-status"][data-k3-inbox-tone="muted"] {
+-  color: var(--k3-inbox-viewed-meta);
++[data-k3-shelf-part="row-status"][data-k3-inbox-tone="warning"] {
++  color: var(--warning-foreground, #b45309);
+ }
+ 
+-[data-k3-inbox-part="row-status"][data-k3-inbox-tone="decision"] {
+-  color: var(--k3-inbox-accent-soft);
++[data-k3-shelf-part="row-status"][data-k3-inbox-tone="info"] {
++  color: var(--info-foreground, #0284c7);
+ }
+ 
+-[data-k3-inbox-part="row-status"][data-k3-inbox-tone="report"] {
+-  color: var(--k3-inbox-accent);
++[data-k3-shelf-part="row-status"][data-k3-working-tone="waiting"] {
++  color: var(--k3-working-waiting-fg);
+ }
+ 
++[data-k3-shelf-part="row-status"][data-k3-working-tone="running"] {
++  color: var(--k3-working-running-fg);
++}
++
++[data-k3-shelf-part="row-status"][data-k3-working-tone="muted"] {
++  color: var(--k3-shelf-meta);
++}
++
++/* Static status dots (no pulse/glow/white dot) */
+ [data-k3-inbox-part="unread-dot"] {
+-  width: 7px;
+-  height: 7px;
+-  background: var(--k3-inbox-dot);
++  width: 6px;
++  height: 6px;
++  background: var(--c, var(--k3-shelf-inbox-c));
++}
++
++[data-k3-working-dot="waiting"] {
++  width: 6px;
++  height: 6px;
++  background: var(--k3-working-dot-waiting);
++}
++
++[data-k3-working-dot="running"] {
++  width: 6px;
++  height: 6px;
++  background: var(--k3-working-dot-running);
++}
++
++[data-k3-working-dot="muted"] {
++  width: 6px;
++  height: 6px;
++  background: var(--k3-shelf-meta);
+ }
+ 
+ [data-k3-inbox-box="empty"] {
+-  border-style: solid;
+-  border-color: var(--k3-inbox-border);
+-  border-width: 0 1px 1px 1px;
+-  border-radius: 0 0 10px 10px;
+-  background: var(--k3-inbox-surface);
+-  color: var(--k3-inbox-viewed-meta);
+-  min-height: 40px;
+-  margin-top: -1px;
+-  margin-bottom: 10px;
++  color: var(--k3-shelf-meta);
++  min-height: 36px;
+   display: flex;
+   align-items: center;
+-  padding: 0 12px;
++  padding: 0 10px !important;
+   font-size: 12px;
+ }
+ 
+-/* Low-specificity shelf accents & ~10px spacing so external K3 theme CSS never double-frames */
+-:where([data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-working-header"]) {
+-  border: 1px solid var(--k3-working-border);
++/* Standalone flat-list fallback when K3SidebarInboxHeader/Row are rendered outside K3SidebarShelf */
++[data-k3-sidebar-inbox-list="true"] > li[data-k3-inbox-box="header"] {
++  --c: var(--k3-shelf-inbox-c);
++  --bg: var(--k3-shelf-bg);
++  border: 1px solid color-mix(in srgb, var(--c) 62%, var(--bg));
++  border-bottom-width: 0;
++  border-radius: 10px 10px 0 0;
++  background: var(--bg);
++  overflow: hidden;
++}
++
++[data-k3-sidebar-inbox-list="true"] > li[data-k3-inbox-box="header"][data-k3-inbox-closed="true"] {
++  border-bottom-width: 1px;
+   border-radius: 10px;
+-  background: var(--k3-working-surface);
+-  padding: 0 6px;
++  margin-bottom: 10px;
+ }
+ 
+-:where([data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-working-header"] button) {
+-  color: var(--k3-working-accent);
++[data-k3-sidebar-inbox-list="true"] > li[data-k3-inbox-row="true"],
++[data-k3-sidebar-inbox-list="true"] > li[data-k3-inbox-spacer],
++[data-k3-sidebar-inbox-list="true"] > li[data-k3-inbox-box="empty"] {
++  --c: var(--k3-shelf-inbox-c);
++  --bg: var(--k3-shelf-bg);
++  border-style: solid !important;
++  border-color: color-mix(in srgb, var(--c) 62%, var(--bg)) !important;
++  border-width: 0 1px !important;
++  border-radius: 0 !important;
++  background: var(--bg) !important;
++  padding: 0 4px !important;
++  margin: 0 !important;
+ }
+ 
+-:where(
+-  [data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-working-header"]:not(.mt-auto),
+-  [data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-snoozed-header"]:not(.mt-auto),
+-  [data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-settled-header"]:not(.mt-auto)
+-) {
+-  margin-top: 10px;
++[data-k3-sidebar-inbox-list="true"]
++  > li[data-k3-inbox-row="true"]:not([data-k3-inbox-dragging="true"]),
++[data-k3-sidebar-inbox-list="true"] > li[data-k3-inbox-spacer] {
++  box-shadow: none !important;
+ }
+ 
+-:where([data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-settled-header"]) {
+-  border: 1px solid var(--k3-settled-border);
+-  border-radius: 10px;
+-  background: var(--k3-settled-surface);
+-  padding: 0 6px;
++[data-k3-sidebar-inbox-list="true"] > li[data-k3-inbox-row="true"][data-k3-inbox-last="true"],
++[data-k3-sidebar-inbox-list="true"] > li[data-k3-inbox-spacer][data-k3-inbox-last="true"],
++[data-k3-sidebar-inbox-list="true"] > li[data-k3-inbox-box="empty"] {
++  border-bottom-width: 1px !important;
++  border-radius: 0 0 10px 10px !important;
++  padding-bottom: 4px !important;
++  margin-bottom: 10px !important;
++  overflow: hidden;
++}
++
++[data-k3-sidebar-inbox-list="true"]
++  > li[data-k3-inbox-row="true"]
++  > div[data-k3-shelf-part="row-surface"]:not(:focus-visible):not(
++    [data-k3-inbox-selected="true"]
++  ):not([data-k3-inbox-file-drag="true"]) {
++  border: 0 !important;
++  box-shadow: none !important;
+ }
+ 
+-:where([data-k3-sidebar-inbox-list="true"] > [data-testid="sidebar-settled-header"] button) {
+-  color: var(--k3-settled-accent);
++/* Reduced motion: disable chevron rotation transition too */
++@media (prefers-reduced-motion: reduce) {
++  [data-k3-shelf-part="header-chevron"],
++  [data-k3-shelf-part="header-button"] {
++    transition: none !important;
++  }
++}
++
++/* Forced colors (Windows High Contrast) fallback */
++@media (forced-colors: active) {
++  [data-k3-shelf] {
++    border-color: CanvasText !important;
++    background: Canvas !important;
++  }
++
++  [data-k3-sidebar-inbox-list="true"]
++    li[data-thread-item]
++    > div[data-k3-shelf-part="row-surface"][data-k3-inbox-active="true"] {
++    background: Highlight !important;
++    color: HighlightText !important;
++  }
++
++  [data-k3-sidebar-inbox-list="true"]
++    li[data-thread-item]
++    > div[data-k3-shelf-part="row-surface"][data-k3-inbox-active="true"]
++    [data-k3-shelf-part="row-title"],
++  [data-k3-sidebar-inbox-list="true"]
++    li[data-thread-item]
++    > div[data-k3-shelf-part="row-surface"][data-k3-inbox-active="true"]
++    [data-k3-shelf-part="row-status"] {
++    color: HighlightText !important;
++  }
+ }
+diff --git a/apps/web/src/k3/sidebarInbox/useK3InboxWindow.ts b/apps/web/src/k3/sidebarInbox/useK3InboxWindow.ts
+index 6dfd3900..55200729 100644
+--- a/apps/web/src/k3/sidebarInbox/useK3InboxWindow.ts
++++ b/apps/web/src/k3/sidebarInbox/useK3InboxWindow.ts
+@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
+ import { observeResize } from "~/lib/observeResize";
+ 
+ const K3_INBOX_WINDOW_THRESHOLD = 80;
+-const K3_INBOX_ROW_PITCH_PX = 40;
++export const K3_INBOX_ROW_PITCH_PX = 41;
+ const K3_INBOX_OVERSCAN = 10;
+ 
+ export interface K3InboxWindowRange {
+@@ -26,8 +26,16 @@ function findScrollContainer(element: HTMLElement | null): HTMLElement | null {
+   return null;
+ }
+ 
++function resolveInboxBodyList(anchor: HTMLElement): HTMLElement | null {
++  const shelf = anchor.closest<HTMLElement>('[data-k3-shelf="inbox"]');
++  if (shelf !== null) {
++    return shelf.querySelector<HTMLElement>(':scope > ul[data-k3-shelf-body="true"]');
++  }
++  return anchor.parentElement;
++}
++
+ function resolveUngroupedStartTopInScroll(anchor: HTMLElement, scroller: HTMLElement): number {
+-  const list = anchor.parentElement;
++  const list = resolveInboxBodyList(anchor);
+   const firstUngrouped =
+     list?.querySelector<HTMLElement>(
+       ':scope > li[data-k3-inbox-row="true"], :scope > li[data-k3-inbox-spacer]',
+@@ -68,7 +76,7 @@ function computeWindow(
+ }
+ 
+ /**
+- * Lightweight fixed-40px visible window that activates only when an expanded inbox
++ * Lightweight fixed-41px visible window that activates only when an expanded inbox
+  * holds more than 80 ungrouped items, keeping 1000-thread collapse/expand/select fast
+  * without introducing a heavy custom virtualizer.
+  */
+@@ -89,7 +97,10 @@ export function useK3InboxWindow(input: {
+   useEffect(() => {
+     if (!shouldWindow) return;
+     const scroller = findScrollContainer(input.anchorElement);
+-    const list = input.anchorElement?.parentElement ?? null;
++    const list = input.anchorElement ? resolveInboxBodyList(input.anchorElement) : null;
++    const shelf = input.anchorElement?.closest<HTMLElement>('[data-k3-shelf="inbox"]') ?? null;
++    const outerList =
++      input.anchorElement?.closest<HTMLElement>('[data-k3-sidebar-inbox-list="true"]') ?? null;
+     let frameId: number | null = null;
+     const update = () => {
+       if (frameId !== null) {
+@@ -113,9 +124,10 @@ export function useK3InboxWindow(input: {
+       scroller.addEventListener("scroll", schedule, { passive: true });
+     }
+     const resizeTargets: HTMLElement[] = [];
+-    if (scroller !== null) resizeTargets.push(scroller);
+-    if (list !== null && list !== scroller) resizeTargets.push(list);
+-    const stopResize = resizeTargets.length > 0 ? observeResize(resizeTargets, update) : null;
++    for (const target of [scroller, list, shelf, outerList]) {
++      if (target !== null && !resizeTargets.includes(target)) resizeTargets.push(target);
++    }
++    const stopResize = resizeTargets.length > 0 ? observeResize(resizeTargets, schedule) : null;
+     return () => {
+       if (frameId !== null) cancelAnimationFrame(frameId);
+       if (scroller !== null) {

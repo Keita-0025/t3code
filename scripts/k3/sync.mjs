@@ -12,8 +12,10 @@ import { readAppMetadata, resolveAsarPath } from "./apply-web-patch.mjs";
 const SCRIPT_DIR = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
 export const DEFAULT_REPO_ROOT = NodePath.resolve(SCRIPT_DIR, "..", "..");
 export const DEFAULT_MANIFEST_PATH = NodePath.join(SCRIPT_DIR, "features.json");
+export const DEFAULT_TARGETS_PATH = NodePath.join(SCRIPT_DIR, "targets.json");
 
 const SHA40_PATTERN = /^[0-9a-f]{40}$/i;
+const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
 const COMMIT_PREFIX_PATTERN = /^[0-9a-f]{7,40}$/i;
 
 // Only classify true test-runner/environment inability as unverifiable (never real TS/import breaks).
@@ -40,6 +42,27 @@ const CODE_BREAK_PATTERNS = [
 
 function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function compareCodepoints(a, b) {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function sha256Buffer(buffer) {
+  return NodeCrypto.createHash("sha256").update(buffer).digest("hex");
+}
+
+function sha256FileSync(filePath) {
+  return sha256Buffer(NodeFS.readFileSync(filePath));
+}
+
+function tryGetRepoHead(repoRoot) {
+  const res = runGit(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  if (res.status !== 0) return null;
+  const sha = res.stdout.trim();
+  return SHA40_PATTERN.test(sha) ? sha : null;
 }
 
 export function shellQuote(value) {
@@ -151,6 +174,190 @@ function requireGitOk(repoDir, args, label) {
   return res.stdout;
 }
 
+function validateFeatureCommonFields(feature, resolvedPath) {
+  if (
+    !Array.isArray(feature.allowedPaths) ||
+    feature.allowedPaths.length === 0 ||
+    feature.allowedPaths.some((p) => typeof p !== "string" || p.length === 0)
+  ) {
+    throw new Error(`Feature "${feature.id}" must define non-empty string allowedPaths`);
+  }
+  if (
+    feature.excludePaths !== undefined &&
+    (!Array.isArray(feature.excludePaths) ||
+      feature.excludePaths.some((p) => typeof p !== "string" || p.length === 0))
+  ) {
+    throw new Error(`Feature "${feature.id}" has invalid excludePaths`);
+  }
+  if (!Array.isArray(feature.tests)) {
+    throw new Error(`Feature "${feature.id}" must define tests array in "${resolvedPath}"`);
+  }
+  for (const spec of feature.tests) {
+    if (
+      !isPlainObject(spec) ||
+      typeof spec.name !== "string" ||
+      spec.name.length === 0 ||
+      typeof spec.command !== "string" ||
+      spec.command.length === 0 ||
+      !Array.isArray(spec.args) ||
+      spec.args.some((a) => typeof a !== "string")
+    ) {
+      throw new Error(`Feature "${feature.id}" has invalid test specification`);
+    }
+    if (spec.cwd !== undefined) {
+      ensureWithinDir("/worktree-check", spec.cwd, `feature "${feature.id}" test cwd`);
+    }
+  }
+}
+
+export function loadTargetsConfig(targetsPath = DEFAULT_TARGETS_PATH, options = {}) {
+  const resolvedPath = NodePath.resolve(targetsPath);
+  if (!NodeFS.existsSync(resolvedPath)) {
+    if (options.required) {
+      throw new Error(`Targets config not found: ${resolvedPath}`);
+    }
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(NodeFS.readFileSync(resolvedPath, "utf8"));
+  } catch (error) {
+    throw new Error(
+      `Failed to parse targets config "${resolvedPath}": ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  if (!isPlainObject(parsed) || parsed.schemaVersion !== 1 || !isPlainObject(parsed.targets)) {
+    throw new Error(`Invalid targets config schema in "${resolvedPath}"`);
+  }
+  for (const [targetKey, entry] of Object.entries(parsed.targets)) {
+    if (!isPlainObject(entry)) {
+      throw new Error(`Invalid target entry "${targetKey}" in "${resolvedPath}"`);
+    }
+    if (typeof entry.commit !== "string" || !SHA40_PATTERN.test(entry.commit)) {
+      throw new Error(`Target "${targetKey}" has invalid commit SHA "${String(entry.commit)}"`);
+    }
+    if (entry.syncMode !== "git-commits" && entry.syncMode !== "compat-patches") {
+      throw new Error(`Target "${targetKey}" has unsupported syncMode "${String(entry.syncMode)}"`);
+    }
+    if (
+      entry.syncMode === "compat-patches" &&
+      (typeof entry.compatManifest !== "string" || entry.compatManifest.length === 0)
+    ) {
+      throw new Error(`Target "${targetKey}" requires compatManifest for compat-patches syncMode`);
+    }
+    if (
+      !Array.isArray(entry.requiredFeatureIds) ||
+      entry.requiredFeatureIds.length === 0 ||
+      entry.requiredFeatureIds.some((id) => typeof id !== "string" || id.length === 0)
+    ) {
+      throw new Error(`Target "${targetKey}" must define non-empty requiredFeatureIds`);
+    }
+  }
+  return {
+    targetsPath: resolvedPath,
+    schemaVersion: parsed.schemaVersion,
+    defaultTarget: typeof parsed.defaultTarget === "string" ? parsed.defaultTarget : null,
+    targets: parsed.targets,
+  };
+}
+
+export function findTargetByCommit(targetsConfig, commitSha) {
+  if (!targetsConfig || !commitSha) return null;
+  const lower = commitSha.toLowerCase();
+  for (const [key, entry] of Object.entries(targetsConfig.targets)) {
+    if (entry.commit.toLowerCase() === lower) {
+      return { key, entry };
+    }
+  }
+  return null;
+}
+
+export function loadCompatManifest(compatManifestPath, expectedCommit = null) {
+  const resolvedPath = NodePath.resolve(compatManifestPath);
+  if (!NodeFS.existsSync(resolvedPath)) {
+    throw new Error(`Compat manifest not found: ${resolvedPath}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(NodeFS.readFileSync(resolvedPath, "utf8"));
+  } catch (error) {
+    throw new Error(
+      `Failed to parse compat manifest "${resolvedPath}": ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  if (
+    !isPlainObject(parsed) ||
+    parsed.schemaVersion !== 1 ||
+    parsed.mode !== "compat-patches" ||
+    !isPlainObject(parsed.upstreamBase) ||
+    typeof parsed.upstreamBase.commit !== "string" ||
+    !SHA40_PATTERN.test(parsed.upstreamBase.commit) ||
+    !Array.isArray(parsed.features)
+  ) {
+    throw new Error(`Invalid compat-patches manifest schema in "${resolvedPath}"`);
+  }
+  if (
+    expectedCommit !== null &&
+    parsed.upstreamBase.commit.toLowerCase() !== expectedCommit.toLowerCase()
+  ) {
+    throw new Error(
+      `Compat manifest "${resolvedPath}" upstreamBase.commit (${parsed.upstreamBase.commit}) does not match resolved upstream commit (${expectedCommit})`,
+    );
+  }
+
+  const compatDir = NodePath.dirname(resolvedPath);
+  const seenIds = new Set();
+  const normalizedFeatures = [];
+
+  for (const feature of parsed.features) {
+    if (!isPlainObject(feature)) {
+      throw new Error(`Invalid compat feature entry in "${resolvedPath}"`);
+    }
+    if (typeof feature.id !== "string" || feature.id.length === 0) {
+      throw new Error(`Compat feature entry missing valid "id" in "${resolvedPath}"`);
+    }
+    if (seenIds.has(feature.id)) {
+      throw new Error(`Duplicate compat feature id "${feature.id}" in "${resolvedPath}"`);
+    }
+    seenIds.add(feature.id);
+
+    if (typeof feature.patchFile !== "string" || feature.patchFile.length === 0) {
+      throw new Error(`Compat feature "${feature.id}" missing valid "patchFile"`);
+    }
+    ensureWithinDir(compatDir, feature.patchFile, `compat feature "${feature.id}" patchFile`);
+    if (typeof feature.patchSha256 !== "string" || !SHA256_PATTERN.test(feature.patchSha256)) {
+      throw new Error(
+        `Compat feature "${feature.id}" has invalid patchSha256 "${String(feature.patchSha256)}"`,
+      );
+    }
+    validateFeatureCommonFields(feature, resolvedPath);
+    normalizedFeatures.push({
+      ...feature,
+      _compatDir: compatDir,
+    });
+  }
+
+  for (const feature of normalizedFeatures) {
+    for (const dep of feature.dependsOn ?? []) {
+      if (!seenIds.has(dep)) {
+        throw new Error(`Compat feature "${feature.id}" depends on unknown feature "${dep}"`);
+      }
+    }
+  }
+
+  return {
+    manifestPath: resolvedPath,
+    schemaVersion: parsed.schemaVersion,
+    mode: "compat-patches",
+    target: typeof parsed.target === "string" ? parsed.target : null,
+    defaultUpstreamBase: parsed.upstreamBase,
+    compatDir,
+    features: normalizedFeatures,
+  };
+}
+
 export function loadFeatureManifest(manifestPath = DEFAULT_MANIFEST_PATH) {
   const resolvedPath = NodePath.resolve(manifestPath);
   if (!NodeFS.existsSync(resolvedPath)) {
@@ -164,6 +371,9 @@ export function loadFeatureManifest(manifestPath = DEFAULT_MANIFEST_PATH) {
       `Failed to parse feature manifest "${resolvedPath}": ${error instanceof Error ? error.message : String(error)}`,
       { cause: error },
     );
+  }
+  if (isPlainObject(parsed) && parsed.mode === "compat-patches") {
+    return loadCompatManifest(resolvedPath);
   }
   if (!isPlainObject(parsed) || parsed.schemaVersion !== 1 || !Array.isArray(parsed.features)) {
     throw new Error(`Invalid feature manifest schema in "${resolvedPath}"`);
@@ -196,39 +406,7 @@ export function loadFeatureManifest(manifestPath = DEFAULT_MANIFEST_PATH) {
         `Feature "${feature.id}" has invalid originUpstreamSha "${feature.originUpstreamSha}"`,
       );
     }
-    if (
-      !Array.isArray(feature.allowedPaths) ||
-      feature.allowedPaths.length === 0 ||
-      feature.allowedPaths.some((p) => typeof p !== "string" || p.length === 0)
-    ) {
-      throw new Error(`Feature "${feature.id}" must define non-empty string allowedPaths`);
-    }
-    if (
-      feature.excludePaths !== undefined &&
-      (!Array.isArray(feature.excludePaths) ||
-        feature.excludePaths.some((p) => typeof p !== "string" || p.length === 0))
-    ) {
-      throw new Error(`Feature "${feature.id}" has invalid excludePaths`);
-    }
-    if (!Array.isArray(feature.tests)) {
-      throw new Error(`Feature "${feature.id}" must define tests array`);
-    }
-    for (const spec of feature.tests) {
-      if (
-        !isPlainObject(spec) ||
-        typeof spec.name !== "string" ||
-        spec.name.length === 0 ||
-        typeof spec.command !== "string" ||
-        spec.command.length === 0 ||
-        !Array.isArray(spec.args) ||
-        spec.args.some((a) => typeof a !== "string")
-      ) {
-        throw new Error(`Feature "${feature.id}" has invalid test specification`);
-      }
-      if (spec.cwd !== undefined) {
-        ensureWithinDir("/worktree-check", spec.cwd, `feature "${feature.id}" test cwd`);
-      }
-    }
+    validateFeatureCommonFields(feature, resolvedPath);
   }
 
   for (const feature of parsed.features) {
@@ -242,6 +420,8 @@ export function loadFeatureManifest(manifestPath = DEFAULT_MANIFEST_PATH) {
   return {
     manifestPath: resolvedPath,
     schemaVersion: parsed.schemaVersion,
+    mode: "git-commits",
+    target: null,
     defaultUpstreamBase: parsed.defaultUpstreamBase ?? null,
     features: parsed.features,
   };
@@ -634,7 +814,324 @@ export function rewriteNoIndexDiffHeaders(diffText, filePath) {
     .replace(/^\+\+\+ .*\n/m, () => `+++ b/${filePath}\n`);
 }
 
-function generateDestackedUnifiedPatch(repoRoot, feature, targetFiles) {
+const ASI_SENSITIVE_KEYWORDS = new Set(["return", "throw", "break", "continue", "yield"]);
+const JS_TS_FILE_PATTERN = /\.(?:[cm]?[jt]sx?)$/i;
+
+export function isJsTsSourcePath(filePath) {
+  return typeof filePath === "string" && JS_TS_FILE_PATTERN.test(filePath);
+}
+
+function consumeTemplateLiteral(source, startIndex) {
+  let i = startIndex + 1;
+  while (i < source.length) {
+    const c = source[i];
+    if (c === "\\" && i + 1 < source.length) {
+      i += 2;
+      continue;
+    }
+    if (c === "`") {
+      return i + 1;
+    }
+    if (c === "$" && source[i + 1] === "{") {
+      i += 2;
+      let depth = 1;
+      while (i < source.length && depth > 0) {
+        const inner = source[i];
+        if (inner === "'" || inner === '"') {
+          const q = inner;
+          i += 1;
+          while (i < source.length) {
+            if (source[i] === "\\" && i + 1 < source.length) {
+              i += 2;
+            } else if (source[i] === q) {
+              i += 1;
+              break;
+            } else {
+              i += 1;
+            }
+          }
+          continue;
+        }
+        if (inner === "`") {
+          i = consumeTemplateLiteral(source, i);
+          continue;
+        }
+        if (inner === "/" && source[i + 1] === "/") {
+          const end = source.indexOf("\n", i + 2);
+          i = end === -1 ? source.length : end + 1;
+          continue;
+        }
+        if (inner === "/" && source[i + 1] === "*") {
+          const end = source.indexOf("*/", i + 2);
+          i = end === -1 ? source.length : end + 2;
+          continue;
+        }
+        if (inner === "{") depth += 1;
+        else if (inner === "}") depth -= 1;
+        i += 1;
+      }
+      continue;
+    }
+    i += 1;
+  }
+  return source.length;
+}
+
+export function normalizeCodeFormattingTokens(source) {
+  let sentinel = "__K3FMTTOK_";
+  while (source.includes(sentinel)) {
+    sentinel += "X";
+  }
+  const protectedTokens = [];
+  const pushProtected = (raw) => {
+    const idx = protectedTokens.length;
+    protectedTokens.push(raw);
+    return `${sentinel}${idx}_END__`;
+  };
+
+  let out = "";
+  let i = 0;
+  let afterAsiKeyword = false;
+  let prevCodeChar = "";
+
+  while (i < source.length) {
+    const ch = source[i];
+
+    // Protect single/double-quoted string literals verbatim via placeholder
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      while (i < source.length) {
+        const c = source[i];
+        if (c === "\\" && i + 1 < source.length) {
+          i += 2;
+          continue;
+        }
+        i += 1;
+        if (c === quote) break;
+      }
+      out += pushProtected(source.slice(start, i));
+      afterAsiKeyword = false;
+      prevCodeChar = quote;
+      continue;
+    }
+
+    // Protect template literals verbatim via placeholder
+    if (ch === "`") {
+      const start = i;
+      i = consumeTemplateLiteral(source, start);
+      out += pushProtected(source.slice(start, i));
+      afterAsiKeyword = false;
+      prevCodeChar = "`";
+      continue;
+    }
+
+    // Protect line comments verbatim via placeholder (leaving line terminator for whitespace handling)
+    if (ch === "/" && source[i + 1] === "/") {
+      let end = i + 2;
+      while (
+        end < source.length &&
+        source[end] !== "\n" &&
+        source[end] !== "\r" &&
+        source[end] !== "\u2028" &&
+        source[end] !== "\u2029"
+      ) {
+        end += 1;
+      }
+      out += pushProtected(source.slice(i, end));
+      i = end;
+      continue;
+    }
+
+    // Protect block comments verbatim via placeholder
+    if (ch === "/" && source[i + 1] === "*") {
+      const end = source.indexOf("*/", i + 2);
+      const sliceEnd = end === -1 ? source.length : end + 2;
+      const comment = source.slice(i, sliceEnd);
+      out += pushProtected(comment);
+      if (afterAsiKeyword && /[\r\n\u2028\u2029]/.test(comment)) {
+        out += "\n";
+        afterAsiKeyword = false;
+      }
+      i = sliceEnd;
+      continue;
+    }
+
+    // Collapse whitespace outside literals/comments while preserving newlines after ASI-sensitive keywords
+    if (/\s/.test(ch)) {
+      let hasLineTerminator = false;
+      while (i < source.length && /\s/.test(source[i])) {
+        if (
+          source[i] === "\n" ||
+          source[i] === "\r" ||
+          source[i] === "\u2028" ||
+          source[i] === "\u2029"
+        ) {
+          hasLineTerminator = true;
+        }
+        i += 1;
+      }
+      if (afterAsiKeyword && hasLineTerminator) {
+        if (!out.endsWith("\n")) {
+          if (out.endsWith(" ")) {
+            out = `${out.slice(0, -1)}\n`;
+          } else {
+            out += "\n";
+          }
+        }
+        afterAsiKeyword = false;
+      } else if (out.length > 0 && !out.endsWith(" ") && !out.endsWith("\n")) {
+        out += " ";
+      }
+      continue;
+    }
+
+    // Scan full identifiers so only standalone ASI-sensitive keywords trigger newline preservation
+    if (/[A-Za-z_$]/.test(ch)) {
+      const start = i;
+      i += 1;
+      while (i < source.length && /[A-Za-z0-9_$]/.test(source[i])) {
+        i += 1;
+      }
+      const ident = source.slice(start, i);
+      out += ident;
+      afterAsiKeyword = prevCodeChar !== "." && ASI_SENSITIVE_KEYWORDS.has(ident);
+      prevCodeChar = ident[ident.length - 1];
+      continue;
+    }
+
+    out += ch;
+    afterAsiKeyword = false;
+    prevCodeChar = ch;
+    i += 1;
+  }
+
+  const normalized = out
+    .replace(/[ \t]*([{}()[\],;])[ \t]*/g, "$1")
+    .replace(/,([}\])])/g, "$1")
+    .trim();
+
+  if (protectedTokens.length === 0) {
+    return normalized;
+  }
+  const placeholderRe = new RegExp(`${sentinel}(\\d+)_END__`, "g");
+  return normalized.replace(placeholderRe, (_match, idx) => protectedTokens[Number(idx)]);
+}
+
+export function isFormatOnlyEquivalent(filePath, leftSource, rightSource) {
+  if (!isJsTsSourcePath(filePath)) {
+    return false;
+  }
+  return normalizeCodeFormattingTokens(leftSource) === normalizeCodeFormattingTokens(rightSource);
+}
+
+function unquoteGitPatchPath(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('"') || !trimmed.endsWith('"')) {
+    return trimmed;
+  }
+  const inner = trimmed.slice(1, -1);
+  let result = "";
+  for (let i = 0; i < inner.length; i += 1) {
+    if (inner[i] === "\\" && i + 1 < inner.length) {
+      const next = inner[i + 1];
+      if (next === "n") result += "\n";
+      else if (next === "t") result += "\t";
+      else if (next === "r") result += "\r";
+      else if (next === '"' || next === "\\") result += next;
+      else if (/[0-7]/.test(next)) {
+        const oct = inner.slice(i + 1, i + 4);
+        if (/^[0-7]{3}$/.test(oct)) {
+          result += String.fromCharCode(parseInt(oct, 8));
+          i += 2;
+        } else {
+          result += next;
+        }
+      } else {
+        result += next;
+      }
+      i += 1;
+    } else {
+      result += inner[i];
+    }
+  }
+  return result;
+}
+
+function stripGitDiffPrefix(rawPath) {
+  const unquoted = unquoteGitPatchPath(rawPath);
+  if (unquoted === "/dev/null") return null;
+  const stripped = unquoted.replace(/^[ab]\//, "");
+  if (
+    stripped.length === 0 ||
+    NodePath.isAbsolute(stripped) ||
+    stripped.split(/[\\/]/).includes("..")
+  ) {
+    throw new Error(`Invalid or unsafe path in compat patch: "${rawPath}"`);
+  }
+  return normalizeRelPath(stripped);
+}
+
+export function parsePatchTouchedPaths(patchText) {
+  const touched = new Set();
+  const lines = patchText.split(/\r?\n/);
+  let inHeader = false;
+
+  for (const line of lines) {
+    if (line.startsWith("diff --git ")) {
+      inHeader = true;
+      const rest = line.slice("diff --git ".length).trim();
+      let leftRaw = null;
+      let rightRaw = null;
+      if (rest.startsWith('"')) {
+        const match = /^("(?:[^"\\]|\\.)*")\s+("(?:[^"\\]|\\.)*"|\S+)$/.exec(rest);
+        if (!match) {
+          throw new Error(`Malformed diff --git header in compat patch: "${line}"`);
+        }
+        leftRaw = match[1];
+        rightRaw = match[2];
+      } else {
+        const splitIdx = rest.indexOf(" b/");
+        if (splitIdx === -1) {
+          throw new Error(`Malformed diff --git header in compat patch: "${line}"`);
+        }
+        leftRaw = rest.slice(0, splitIdx);
+        rightRaw = rest.slice(splitIdx + 1);
+      }
+      const leftPath = stripGitDiffPrefix(leftRaw);
+      const rightPath = stripGitDiffPrefix(rightRaw);
+      if (leftPath) touched.add(leftPath);
+      if (rightPath) touched.add(rightPath);
+    } else if (line.startsWith("@@ ") || line === "GIT binary patch") {
+      inHeader = false;
+    } else if (!inHeader) {
+      continue;
+    } else if (line.startsWith("--- ")) {
+      const p = stripGitDiffPrefix(line.slice(4).split("\t")[0]);
+      if (p) touched.add(p);
+    } else if (line.startsWith("+++ ")) {
+      const p = stripGitDiffPrefix(line.slice(4).split("\t")[0]);
+      if (p) touched.add(p);
+    } else if (line.startsWith("rename from ")) {
+      const p = stripGitDiffPrefix(line.slice("rename from ".length));
+      if (p) touched.add(p);
+    } else if (line.startsWith("rename to ")) {
+      const p = stripGitDiffPrefix(line.slice("rename to ".length));
+      if (p) touched.add(p);
+    } else if (line.startsWith("copy from ")) {
+      const p = stripGitDiffPrefix(line.slice("copy from ".length));
+      if (p) touched.add(p);
+    } else if (line.startsWith("copy to ")) {
+      const p = stripGitDiffPrefix(line.slice("copy to ".length));
+      if (p) touched.add(p);
+    }
+  }
+
+  return [...touched];
+}
+
+function generateDestackedUnifiedPatch(repoRoot, feature, targetFiles, worktreeDir = null) {
   const originSha = feature.originUpstreamSha;
   if (!originSha || originSha === feature.baseSha) {
     return null;
@@ -680,6 +1177,60 @@ function generateDestackedUnifiedPatch(repoRoot, feature, targetFiles) {
         if (diffRes.stdout.length > 0) {
           patchChunks.push(rewriteNoIndexDiffHeaders(diffRes.stdout, filePath));
         }
+      } else if (!originExists && baseExists && tipExists && worktreeDir) {
+        const wtFilePath = ensureWithinDir(worktreeDir, filePath, "destack worktree file");
+        let handledFormatOnly = false;
+        if (
+          isJsTsSourcePath(filePath) &&
+          NodeFS.existsSync(wtFilePath) &&
+          NodeFS.lstatSync(wtFilePath).isFile()
+        ) {
+          const wtContent = NodeFS.readFileSync(wtFilePath, "utf8");
+          const baseShow = runGit(repoRoot, ["show", `${feature.baseSha}:${filePath}`]);
+          const tipShow = runGit(repoRoot, ["show", `${feature.pinnedSha}:${filePath}`]);
+          if (
+            baseShow.status === 0 &&
+            tipShow.status === 0 &&
+            wtContent !== baseShow.stdout &&
+            isFormatOnlyEquivalent(filePath, wtContent, baseShow.stdout)
+          ) {
+            if (wtContent !== tipShow.stdout) {
+              const leftPath = NodePath.join(tmpDir, "left");
+              const rightPath = NodePath.join(tmpDir, "right");
+              NodeFS.writeFileSync(leftPath, wtContent, "utf8");
+              NodeFS.writeFileSync(rightPath, tipShow.stdout, "utf8");
+              const diffRes = runGit(repoRoot, [
+                "diff",
+                "--no-index",
+                "--unified=3",
+                "--",
+                leftPath,
+                rightPath,
+              ]);
+              if (diffRes.status !== 1 && diffRes.status !== 0) {
+                return null;
+              }
+              if (diffRes.stdout.length > 0) {
+                patchChunks.push(rewriteNoIndexDiffHeaders(diffRes.stdout, filePath));
+              }
+            }
+            handledFormatOnly = true;
+          }
+        }
+        if (!handledFormatOnly) {
+          const direct = runGit(repoRoot, [
+            "diff",
+            "--binary",
+            feature.baseSha,
+            feature.pinnedSha,
+            "--",
+            filePath,
+          ]);
+          if (direct.status !== 0) return null;
+          if (direct.stdout.length > 0) {
+            patchChunks.push(direct.stdout);
+          }
+        }
       } else {
         const direct = runGit(repoRoot, [
           "diff",
@@ -701,7 +1252,188 @@ function generateDestackedUnifiedPatch(repoRoot, feature, targetFiles) {
   }
 }
 
+export function resolveVerifiedCompatPatch(feature, options = {}) {
+  const compatDir = feature._compatDir || options.compatDir;
+  if (!compatDir) {
+    return {
+      ok: false,
+      reason: `機能 "${feature.id}" の compatDir が未解決です`,
+    };
+  }
+
+  let absPatchPath;
+  try {
+    absPatchPath = ensureWithinDir(
+      compatDir,
+      feature.patchFile,
+      `compat feature "${feature.id}" patchFile`,
+    );
+  } catch (error) {
+    return {
+      ok: false,
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  let stat;
+  try {
+    stat = NodeFS.lstatSync(absPatchPath);
+  } catch {
+    return {
+      ok: false,
+      reason: `互換パッチファイルが見つかりません: ${feature.patchFile}`,
+    };
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    return {
+      ok: false,
+      reason: `互換パッチファイルは通常ファイルである必要があります（シンボリックリンク不可）: ${feature.patchFile}`,
+    };
+  }
+
+  let realCompatDir;
+  let realPatchPath;
+  try {
+    realCompatDir = NodeFS.realpathSync(compatDir);
+    realPatchPath = NodeFS.realpathSync(absPatchPath);
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `互換パッチパスの実体解決に失敗しました (${feature.patchFile}): ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  const realCompatPrefix = realCompatDir.endsWith(NodePath.sep)
+    ? realCompatDir
+    : `${realCompatDir}${NodePath.sep}`;
+  if (!realPatchPath.startsWith(realCompatPrefix)) {
+    return {
+      ok: false,
+      reason: `互換パッチファイル "${feature.patchFile}" の実体パスが compatDir 外へ脱出しています（シンボリックリンク経由の親ディレクトリ不可）: ${realPatchPath}`,
+    };
+  }
+
+  return {
+    ok: true,
+    compatDir,
+    absPatchPath,
+    realPatchPath,
+  };
+}
+
+function inspectCompatPatchFeature(feature, options = {}) {
+  const verified = resolveVerifiedCompatPatch(feature, options);
+  if (!verified.ok) {
+    return {
+      ok: false,
+      status: "failed",
+      reason: verified.reason,
+      commit: null,
+      patchSha256: null,
+      branchDrift: false,
+    };
+  }
+  const absPatchPath = verified.absPatchPath;
+
+  const patchBuf = NodeFS.readFileSync(verified.realPatchPath);
+  const actualSha256 = sha256Buffer(patchBuf);
+  const expectedSha256 = String(feature.patchSha256 || "").toLowerCase();
+  if (actualSha256 !== expectedSha256) {
+    return {
+      ok: false,
+      status: "failed",
+      reason: `互換パッチ "${feature.patchFile}" の SHA-256 が一致しません（改ざんまたは更新漏れ）: expected ${expectedSha256}, got ${actualSha256}`,
+      commit: null,
+      compatDir: verified.compatDir,
+      patchPath: absPatchPath,
+      patchFile: feature.patchFile,
+      patchSha256: actualSha256,
+      branchDrift: false,
+    };
+  }
+
+  const patchText = patchBuf.toString("utf8");
+  let allChangedFiles;
+  try {
+    allChangedFiles = parsePatchTouchedPaths(patchText);
+  } catch (error) {
+    return {
+      ok: false,
+      status: "failed",
+      reason: error instanceof Error ? error.message : String(error),
+      commit: null,
+      compatDir: verified.compatDir,
+      patchPath: absPatchPath,
+      patchFile: feature.patchFile,
+      patchSha256: actualSha256,
+      branchDrift: false,
+    };
+  }
+
+  if (allChangedFiles.length === 0) {
+    return {
+      ok: false,
+      status: "failed",
+      reason: `互換パッチ "${feature.patchFile}" に対象差分ファイルが0件です`,
+      commit: null,
+      compatDir: verified.compatDir,
+      patchPath: absPatchPath,
+      patchFile: feature.patchFile,
+      patchSha256: actualSha256,
+      branchDrift: false,
+    };
+  }
+
+  const excludePaths = feature.excludePaths ?? [];
+  const targetFiles = [];
+  const unauthorizedFiles = [];
+
+  for (const file of allChangedFiles) {
+    if (matchesAnyPattern(file, excludePaths)) {
+      unauthorizedFiles.push(file);
+    } else if (matchesAnyPattern(file, feature.allowedPaths)) {
+      targetFiles.push(file);
+    } else {
+      unauthorizedFiles.push(file);
+    }
+  }
+
+  if (unauthorizedFiles.length > 0) {
+    return {
+      ok: false,
+      status: "failed",
+      reason: `互換パッチに許可外ファイルが含まれています（境界ガード）: ${unauthorizedFiles.join(", ")}`,
+      unauthorizedFiles,
+      commit: null,
+      compatDir: verified.compatDir,
+      patchPath: absPatchPath,
+      patchFile: feature.patchFile,
+      patchSha256: actualSha256,
+      branchDrift: false,
+    };
+  }
+
+  return {
+    ok: true,
+    mode: "compat-patches",
+    commit: null,
+    compatDir: verified.compatDir,
+    patchPath: absPatchPath,
+    patchFile: feature.patchFile,
+    patchSha256: actualSha256,
+    patchContent: patchText,
+    branchRef: null,
+    branchSha: null,
+    branchDrift: false,
+    targetFiles,
+    excludedFiles: [],
+  };
+}
+
 export function inspectFeatureDiff(repoRoot, feature, options = {}) {
+  if (feature.patchFile) {
+    return inspectCompatPatchFeature(feature, options);
+  }
+
   const effectivePin = resolveFeatureCommit(repoRoot, feature, options);
   if (!effectivePin.ok) {
     return effectivePin;
@@ -801,6 +1533,7 @@ export function inspectFeatureDiff(repoRoot, feature, options = {}) {
 
   return {
     ok: true,
+    mode: "git-commits",
     commit: effectivePin.commit,
     branchRef: effectivePin.branchRef,
     branchSha: effectivePin.branchSha,
@@ -889,6 +1622,60 @@ function resetWorktreeToCommit(worktreeDir, commitSha) {
 }
 
 export function applyFeatureToWorktree(repoRoot, worktreeDir, feature, inspected) {
+  if (feature.patchFile) {
+    if (!inspected.patchPath) {
+      return {
+        ok: false,
+        status: "failed",
+        reason: `互換パッチの解決済みパスが見つかりません: ${feature.patchFile}`,
+        conflictFiles: [],
+      };
+    }
+    const verified = resolveVerifiedCompatPatch(feature, {
+      compatDir: feature._compatDir || inspected.compatDir,
+    });
+    if (!verified.ok) {
+      return {
+        ok: false,
+        status: "failed",
+        reason: verified.reason,
+        conflictFiles: [],
+      };
+    }
+    const diskBuf = NodeFS.readFileSync(verified.realPatchPath);
+    const actualSha256 = sha256Buffer(diskBuf);
+    const expectedSha256 = String(feature.patchSha256 || "").toLowerCase();
+    if (actualSha256 !== expectedSha256) {
+      return {
+        ok: false,
+        status: "failed",
+        reason: `互換パッチ "${feature.patchFile}" の SHA-256 が適用直前に不一致となりました: expected ${expectedSha256}, got ${actualSha256}`,
+        conflictFiles: [],
+      };
+    }
+
+    const applyRes = runGit(worktreeDir, ["apply", "--3way", "--whitespace=nowarn", "-"], {
+      input: diskBuf.toString("utf8"),
+    });
+    if (applyRes.status === 0) {
+      return {
+        ok: true,
+        method: "compat-patch-3way",
+        appliedFiles: inspected.targetFiles,
+        patchSha256: actualSha256,
+      };
+    }
+    const conflicts = parseConflictFilesFromStatus(worktreeDir);
+    const errText = (applyRes.stderr || applyRes.stdout).trim();
+    resetWorktreeToCommit(worktreeDir, "HEAD");
+    return {
+      ok: false,
+      status: "failed",
+      reason: `互換パッチ適用時に競合が発生しました (${feature.patchFile}): ${errText}`,
+      conflictFiles: conflicts,
+    };
+  }
+
   const featureWithCommit = { ...feature, pinnedSha: inspected.commit };
   const patchRes = runGit(repoRoot, [
     "diff",
@@ -928,6 +1715,7 @@ export function applyFeatureToWorktree(repoRoot, worktreeDir, feature, inspected
       repoRoot,
       featureWithCommit,
       inspected.targetFiles,
+      worktreeDir,
     );
     if (destackedPatch !== null && destackedPatch.length > 0) {
       const destackedRes = runGit(worktreeDir, ["apply", "--3way", "--whitespace=nowarn", "-"], {
@@ -1279,6 +2067,19 @@ function defaultRunCombinedVerification(worktreeDir, survivingFeatures, options 
     }
   }
 
+  const typecheckTargets = ["apps/web"];
+  const touchedFiles = Array.isArray(options._touchedFiles) ? options._touchedFiles : null;
+  const touchesClientRuntime = touchedFiles
+    ? touchedFiles.some((p) => normalizeRelPath(p).startsWith("packages/client-runtime/"))
+    : survivingFeatures.some((feature) =>
+        (feature.allowedPaths ?? []).some((p) =>
+          normalizeRelPath(p).startsWith("packages/client-runtime/"),
+        ),
+      );
+  if (touchesClientRuntime) {
+    typecheckTargets.push("packages/client-runtime");
+  }
+
   const typecheckRes = runProcess(
     "pnpm",
     [
@@ -1288,7 +2089,7 @@ function defaultRunCombinedVerification(worktreeDir, survivingFeatures, options 
       "check",
       "--no-fmt",
       "--no-error-on-unmatched-pattern",
-      "apps/web",
+      ...typecheckTargets,
     ],
     { cwd: worktreeDir, env },
   );
@@ -1298,6 +2099,7 @@ function defaultRunCombinedVerification(worktreeDir, survivingFeatures, options 
     status: typecheckClassified.status,
     reason: typecheckClassified.reason,
     exitCode: typecheckRes.status,
+    targets: typecheckTargets,
   });
 
   if (typecheckClassified.status === "passed") {
@@ -1359,12 +2161,32 @@ function copyDirectoryRecursive(srcDir, destDir) {
   for (const entry of NodeFS.readdirSync(srcDir, { withFileTypes: true })) {
     const srcPath = NodePath.join(srcDir, entry.name);
     const destPath = NodePath.join(destDir, entry.name);
+    if (entry.isSymbolicLink()) {
+      throw new Error(`Refusing symlink inside artifact dist directory: ${srcPath}`);
+    }
     if (entry.isDirectory()) {
       copyDirectoryRecursive(srcPath, destPath);
     } else if (entry.isFile()) {
       NodeFS.copyFileSync(srcPath, destPath);
     }
   }
+}
+
+function collectFilesRecursive(rootDir, currentDir = rootDir, out = []) {
+  for (const entry of NodeFS.readdirSync(currentDir, { withFileTypes: true })) {
+    const absPath = NodePath.join(currentDir, entry.name);
+    if (entry.isSymbolicLink()) {
+      throw new Error(`Refusing symlink inside dist artifact: ${absPath}`);
+    }
+    if (entry.isDirectory()) {
+      collectFilesRecursive(rootDir, absPath, out);
+    } else if (entry.isFile()) {
+      const relPosix = NodePath.relative(rootDir, absPath).split(NodePath.sep).join("/");
+      out.push({ relPosix, absPath });
+    }
+  }
+  out.sort((a, b) => compareCodepoints(a.relPosix, b.relPosix));
+  return out;
 }
 
 export const K3_SYNC_ARTIFACT_KIND = "k3-sync-artifact";
@@ -1432,8 +2254,15 @@ export function assertSafeOutDir(outDir, repoRoot) {
   }
 
   // Non-empty directory MUST match an exact k3 sync artifact layout with zero extraneous entries:
-  // sync-report.json (genuine k3-sync-artifact regular file) + dist/ (real directory) + combined.patch (regular file).
-  const allowedNames = new Set(["dist", "sync-report.json", "combined.patch"]);
+  // sync-report.json (genuine k3-sync-artifact regular file) + dist/ (real directory) + combined.patch (regular file),
+  // plus optional MANIFEST.sha256 and proof.json (regular files).
+  const allowedNames = new Set([
+    "dist",
+    "sync-report.json",
+    "combined.patch",
+    "MANIFEST.sha256",
+    "proof.json",
+  ]);
   const unexpected = entries.filter((name) => !allowedNames.has(name));
   if (unexpected.length > 0) {
     throw new Error(
@@ -1471,6 +2300,16 @@ export function assertSafeOutDir(outDir, repoRoot) {
       `Refusing to overwrite --out-dir "${resolvedOut}": combined.patch must be a regular file (not a symlink or directory)`,
     );
   }
+  for (const optionalFile of ["MANIFEST.sha256", "proof.json"]) {
+    if (entries.includes(optionalFile)) {
+      const optStat = NodeFS.lstatSync(NodePath.join(resolvedOut, optionalFile));
+      if (optStat.isSymbolicLink() || !optStat.isFile()) {
+        throw new Error(
+          `Refusing to overwrite --out-dir "${resolvedOut}": ${optionalFile} must be a regular file (not a symlink or directory)`,
+        );
+      }
+    }
+  }
 
   return resolvedOut;
 }
@@ -1498,13 +2337,70 @@ export function publishArtifactAtomically(
 
   try {
     NodeFS.mkdirSync(stageDir, { recursive: true });
-    copyDirectoryRecursive(distSrcDir, NodePath.join(stageDir, "dist"));
+    const stageDistDir = NodePath.join(stageDir, "dist");
+    copyDirectoryRecursive(distSrcDir, stageDistDir);
+
+    const reportText = `${JSON.stringify(report, null, 2)}\n`;
+    const reportBuf = Buffer.from(reportText, "utf8");
+    const patchBuf = Buffer.from(combinedPatch, "utf8");
+    NodeFS.writeFileSync(NodePath.join(stageDir, "sync-report.json"), reportBuf);
+    NodeFS.writeFileSync(NodePath.join(stageDir, "combined.patch"), patchBuf);
+
+    const syncReportSha256 = sha256Buffer(reportBuf);
+    const combinedPatchSha256 = sha256Buffer(patchBuf);
+
+    const distFiles = collectFilesRecursive(stageDistDir);
+    const manifestEntries = distFiles.map((file) => ({
+      relPath: `dist/${file.relPosix}`,
+      sha256: sha256FileSync(file.absPath),
+    }));
+    manifestEntries.push(
+      { relPath: "combined.patch", sha256: combinedPatchSha256 },
+      { relPath: "sync-report.json", sha256: syncReportSha256 },
+    );
+    manifestEntries.sort((a, b) => compareCodepoints(a.relPath, b.relPath));
+
+    const manifestText = `${manifestEntries.map((e) => `${e.sha256}  ${e.relPath}`).join("\n")}\n`;
+    const manifestBuf = Buffer.from(manifestText, "utf8");
+    NodeFS.writeFileSync(NodePath.join(stageDir, "MANIFEST.sha256"), manifestBuf);
+    const manifestSha256 = sha256Buffer(manifestBuf);
+
+    const proofMeta = isPlainObject(hooks.proofMetadata) ? hooks.proofMetadata : {};
+    const includedFeatureIds = Array.isArray(report.includedFeatures)
+      ? report.includedFeatures
+          .map((entry) =>
+            typeof entry === "string" ? entry : isPlainObject(entry) ? entry.id : null,
+          )
+          .filter((id) => typeof id === "string" && id.length > 0)
+      : [];
+    const requiredFeatureIds = Array.isArray(proofMeta.requiredFeatureIds)
+      ? [...proofMeta.requiredFeatureIds]
+      : [...includedFeatureIds];
+    const proof = {
+      schemaVersion: 1,
+      generatedAt: report.generatedAt ?? new Date().toISOString(),
+      target:
+        proofMeta.target ??
+        report.target ??
+        report.upstreamBase?.requestedRef ??
+        report.upstreamBase?.commit ??
+        null,
+      upstreamCommit: report.upstreamBase?.commit ?? null,
+      toolCommit:
+        proofMeta.toolCommit !== undefined ? proofMeta.toolCommit : tryGetRepoHead(repoRoot),
+      manifestSha256,
+      distFileCount: distFiles.length,
+      requiredFeatureIds,
+      includedFeatureIds,
+      syncMode: proofMeta.syncMode ?? report.syncMode ?? "git-commits",
+      syncReportSha256,
+      combinedPatchSha256,
+    };
     NodeFS.writeFileSync(
-      NodePath.join(stageDir, "sync-report.json"),
-      `${JSON.stringify(report, null, 2)}\n`,
+      NodePath.join(stageDir, "proof.json"),
+      `${JSON.stringify(proof, null, 2)}\n`,
       "utf8",
     );
-    NodeFS.writeFileSync(NodePath.join(stageDir, "combined.patch"), combinedPatch, "utf8");
 
     // Re-verify immediately before swapping in case resolvedOut changed during build.
     assertSafeOutDir(resolvedOut, repoRoot);
@@ -1550,6 +2446,8 @@ export function publishArtifactAtomically(
     distDir: NodePath.join(resolvedOut, "dist"),
     reportPath: NodePath.join(resolvedOut, "sync-report.json"),
     patchPath: NodePath.join(resolvedOut, "combined.patch"),
+    manifestPath: NodePath.join(resolvedOut, "MANIFEST.sha256"),
+    proofPath: NodePath.join(resolvedOut, "proof.json"),
   };
 }
 
@@ -1564,13 +2462,78 @@ function removeWorktreeSafely(repoRoot, worktreeDir, tempParentDir) {
   }
 }
 
+function resolveTargetCompatManifestPath(repoRoot, targetsConfig, compatManifestRel) {
+  const repoCandidate = ensureWithinDir(repoRoot, compatManifestRel, "target compatManifest");
+  if (NodeFS.existsSync(repoCandidate)) {
+    return repoCandidate;
+  }
+  const targetsDirBase = NodePath.resolve(NodePath.dirname(targetsConfig.targetsPath), "..", "..");
+  const fallbackCandidate = ensureWithinDir(
+    targetsDirBase,
+    compatManifestRel,
+    "target compatManifest",
+  );
+  if (NodeFS.existsSync(fallbackCandidate)) {
+    return fallbackCandidate;
+  }
+  return repoCandidate;
+}
+
+function resolveActiveManifestForSync(repoRoot, options = {}) {
+  const hasExplicitCustomManifest =
+    options.manifestPathExplicit === true ||
+    (options.manifestPath !== undefined &&
+      NodePath.resolve(options.manifestPath) !== NodePath.resolve(DEFAULT_MANIFEST_PATH));
+
+  const initialManifest = loadFeatureManifest(options.manifestPath || DEFAULT_MANIFEST_PATH);
+  const upstreamBase = resolveUpstreamBase(repoRoot, initialManifest, options);
+
+  const targetsConfig = loadTargetsConfig(options.targetsPath || DEFAULT_TARGETS_PATH, {
+    required: Boolean(options.targetsPathExplicit || options.targetsPath),
+  });
+  const matchedTarget = findTargetByCommit(targetsConfig, upstreamBase.commit);
+
+  let activeManifest = initialManifest;
+  if (
+    !hasExplicitCustomManifest &&
+    matchedTarget &&
+    matchedTarget.entry.syncMode === "compat-patches"
+  ) {
+    const compatPath = resolveTargetCompatManifestPath(
+      repoRoot,
+      targetsConfig,
+      matchedTarget.entry.compatManifest,
+    );
+    activeManifest = loadCompatManifest(compatPath, upstreamBase.commit);
+  }
+
+  return {
+    manifest: activeManifest,
+    upstreamBase,
+    targetsConfig,
+    matchedTarget,
+    syncMode: activeManifest.mode || "git-commits",
+    targetKey: matchedTarget?.key ?? activeManifest.target ?? upstreamBase.requestedRef,
+  };
+}
+
+function formatFeatureDescriptor(feature, inspectedOrResult = null) {
+  if (feature.patchFile || inspectedOrResult?.patchFile) {
+    const patchFile = inspectedOrResult?.patchFile ?? feature.patchFile;
+    const sha = inspectedOrResult?.patchSha256 ?? feature.patchSha256 ?? "";
+    return `${patchFile} @ ${sha.slice(0, 10)}`;
+  }
+  const sha = inspectedOrResult?.pinnedSha ?? inspectedOrResult?.commit ?? feature.pinnedSha ?? "";
+  return `${feature.branch} @ ${sha.slice(0, 10)}`;
+}
+
 export function runK3Sync(options = {}) {
   const repoRoot = NodePath.resolve(options.repoRoot || DEFAULT_REPO_ROOT);
-  const manifest = loadFeatureManifest(options.manifestPath || DEFAULT_MANIFEST_PATH);
+  const { manifest, upstreamBase, matchedTarget, syncMode, targetKey } =
+    resolveActiveManifestForSync(repoRoot, options);
   const { selected, disabled, orderedAll } = selectRequestedFeatures(manifest, options);
-  const upstreamBase = resolveUpstreamBase(repoRoot, manifest, options);
   const outDir = assertSafeOutDir(options.outDir || resolveDefaultOutDir(repoRoot), repoRoot);
-  const strict = Boolean(options.strict);
+  const strict = options.strict ?? true;
   const dryRun = Boolean(options.dryRun);
 
   const runFeatureTestsFn = options._runFeatureTests ?? defaultRunFeatureTests;
@@ -1600,9 +2563,11 @@ export function runK3Sync(options = {}) {
       return {
         id: feature.id,
         name: feature.name,
-        branch: feature.branch,
-        pinnedSha: inspected.commit ?? feature.pinnedSha,
-        baseSha: feature.baseSha,
+        branch: feature.branch ?? null,
+        pinnedSha: inspected.commit ?? feature.pinnedSha ?? null,
+        baseSha: feature.baseSha ?? null,
+        patchFile: feature.patchFile ?? null,
+        patchSha256: inspected.patchSha256 ?? feature.patchSha256 ?? null,
         dependsOn: feature.dependsOn ?? [],
         missingDependencies,
         valid,
@@ -1618,6 +2583,10 @@ export function runK3Sync(options = {}) {
       dryRun: true,
       overallStatus: allValid ? "dry_run_ok" : "failed",
       reflected: false,
+      strict,
+      syncMode,
+      target: targetKey,
+      manifestPath: manifest.manifestPath,
       upstreamBase,
       outDir,
       selectedFeatures: preview,
@@ -1668,14 +2637,19 @@ export function runK3Sync(options = {}) {
         dryRun: false,
         overallStatus: "unverifiable",
         reflected: false,
+        strict,
+        syncMode,
+        target: targetKey,
         reason: depSetup.reason,
         upstreamBase,
         outDir,
         featureResults: selected.map((f) => ({
           id: f.id,
           name: f.name,
-          branch: f.branch,
-          pinnedSha: f.pinnedSha,
+          branch: f.branch ?? null,
+          pinnedSha: f.pinnedSha ?? null,
+          patchFile: f.patchFile ?? null,
+          patchSha256: f.patchSha256 ?? null,
           status: "unverifiable",
           reason: depSetup.reason,
           fixHint: f.fixHint ?? null,
@@ -1703,8 +2677,10 @@ export function runK3Sync(options = {}) {
         featureResultsById.set(feature.id, {
           id: feature.id,
           name: feature.name,
-          branch: feature.branch,
-          pinnedSha: feature.pinnedSha,
+          branch: feature.branch ?? null,
+          pinnedSha: feature.pinnedSha ?? null,
+          patchFile: feature.patchFile ?? null,
+          patchSha256: feature.patchSha256 ?? null,
           status: depStatus === "unverifiable" ? "unverifiable" : "dependency_held",
           reason: `依存機能 "${missingOrBadDep}" が利用不可 (${depStatus}) のため保留しました`,
           fixHint: feature.fixHint ?? null,
@@ -1719,8 +2695,10 @@ export function runK3Sync(options = {}) {
         featureResultsById.set(feature.id, {
           id: feature.id,
           name: feature.name,
-          branch: feature.branch,
-          pinnedSha: inspected.commit ?? feature.pinnedSha,
+          branch: feature.branch ?? null,
+          pinnedSha: inspected.commit ?? feature.pinnedSha ?? null,
+          patchFile: feature.patchFile ?? null,
+          patchSha256: inspected.patchSha256 ?? feature.patchSha256 ?? null,
           status: inspected.status,
           reason: inspected.reason,
           fixHint: feature.fixHint ?? null,
@@ -1749,8 +2727,10 @@ export function runK3Sync(options = {}) {
         featureResultsById.set(feature.id, {
           id: feature.id,
           name: feature.name,
-          branch: feature.branch,
-          pinnedSha: inspected.commit,
+          branch: feature.branch ?? null,
+          pinnedSha: inspected.commit ?? null,
+          patchFile: feature.patchFile ?? null,
+          patchSha256: inspected.patchSha256 ?? feature.patchSha256 ?? null,
           status: "dependency_held",
           reason: depApplyError,
           fixHint: feature.fixHint ?? null,
@@ -1765,8 +2745,10 @@ export function runK3Sync(options = {}) {
         featureResultsById.set(feature.id, {
           id: feature.id,
           name: feature.name,
-          branch: feature.branch,
-          pinnedSha: inspected.commit,
+          branch: feature.branch ?? null,
+          pinnedSha: inspected.commit ?? null,
+          patchFile: feature.patchFile ?? null,
+          patchSha256: inspected.patchSha256 ?? feature.patchSha256 ?? null,
           status: "failed",
           reason: applied.reason,
           fixHint: feature.fixHint ?? null,
@@ -1788,8 +2770,10 @@ export function runK3Sync(options = {}) {
         featureResultsById.set(feature.id, {
           id: feature.id,
           name: feature.name,
-          branch: feature.branch,
-          pinnedSha: inspected.commit,
+          branch: feature.branch ?? null,
+          pinnedSha: inspected.commit ?? null,
+          patchFile: feature.patchFile ?? null,
+          patchSha256: inspected.patchSha256 ?? feature.patchSha256 ?? null,
           status: "failed",
           reason: contamination.reason,
           fixHint: feature.fixHint ?? null,
@@ -1803,8 +2787,10 @@ export function runK3Sync(options = {}) {
       featureResultsById.set(feature.id, {
         id: feature.id,
         name: feature.name,
-        branch: feature.branch,
-        pinnedSha: inspected.commit,
+        branch: feature.branch ?? null,
+        pinnedSha: inspected.commit ?? null,
+        patchFile: feature.patchFile ?? null,
+        patchSha256: applied.patchSha256 ?? inspected.patchSha256 ?? feature.patchSha256 ?? null,
         applyMethod: applied.method,
         branchDrift: inspected.branchDrift,
         status: testOutcome.status,
@@ -1891,6 +2877,9 @@ export function runK3Sync(options = {}) {
         dryRun: false,
         overallStatus: allUnverifiable ? "unverifiable" : "failed",
         reflected: false,
+        strict,
+        syncMode,
+        target: targetKey,
         reason: allUnverifiable
           ? "検証不能のため反映を中止しました（テスト環境を整えて再実行してください）"
           : "有効な機能が0件のため反映を中止しました",
@@ -1909,6 +2898,9 @@ export function runK3Sync(options = {}) {
         dryRun: false,
         overallStatus: "unverifiable",
         reflected: false,
+        strict,
+        syncMode,
+        target: targetKey,
         reason: `検証不能な機能があるため反映を中止しました: ${unverifiableFeatures.map((f) => f.id).join(", ")}`,
         upstreamBase,
         outDir,
@@ -1925,7 +2917,10 @@ export function runK3Sync(options = {}) {
         dryRun: false,
         overallStatus: "failed",
         reflected: false,
-        reason: `--strict モードで保留機能が発生したため反映を中止しました: ${heldFeatures.map((f) => f.id).join(", ")}`,
+        strict,
+        syncMode,
+        target: targetKey,
+        reason: `--strict モード（既定）で保留機能が発生したため反映を中止しました: ${heldFeatures.map((f) => f.id).join(", ")}`,
         upstreamBase,
         outDir,
         featureResults,
@@ -1936,7 +2931,25 @@ export function runK3Sync(options = {}) {
       };
     }
 
-    const combinedVerification = runCombinedVerificationFn(worktreeDir, composedFeatures, options);
+    const touchedFilesRes = runGit(worktreeDir, [
+      "-c",
+      "core.quotePath=false",
+      "diff",
+      "--name-only",
+      upstreamBase.commit,
+    ]);
+    const touchedFiles =
+      touchedFilesRes.status === 0
+        ? touchedFilesRes.stdout
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(Boolean)
+        : null;
+
+    const combinedVerification = runCombinedVerificationFn(worktreeDir, composedFeatures, {
+      ...options,
+      _touchedFiles: touchedFiles,
+    });
 
     if (combinedVerification.status !== "passed") {
       const isUnverifiable = combinedVerification.status === "unverifiable";
@@ -1944,6 +2957,9 @@ export function runK3Sync(options = {}) {
         dryRun: false,
         overallStatus: isUnverifiable ? "unverifiable" : "failed",
         reflected: false,
+        strict,
+        syncMode,
+        target: targetKey,
         reason: isUnverifiable
           ? `組合せ検証が検証不能のため反映しませんでした: ${combinedVerification.reason}`
           : `組合せ検証／ビルドが不合格のため反映しませんでした: ${combinedVerification.reason}`,
@@ -1965,7 +2981,10 @@ export function runK3Sync(options = {}) {
     const overallStatus = heldFeatures.length > 0 ? "partial_success" : "passed";
     const generatedAt = new Date().toISOString();
 
+    const quotedOutDir = shellQuote(outDir);
     const quotedDist = shellQuote(NodePath.join(outDir, "dist"));
+    const recoverDryRunCmd = `./scripts/k3/k3 recover --bundle ${quotedOutDir} --dry-run`;
+    const recoverApplyCmd = `./scripts/k3/k3 recover --bundle ${quotedOutDir}`;
     const patchDryRunCmd = `node scripts/k3/apply-web-patch.mjs --dist ${quotedDist} --base-commit ${upstreamBase.commit} --dry-run`;
     const patchApplyCmd = `node scripts/k3/apply-web-patch.mjs --dist ${quotedDist} --base-commit ${upstreamBase.commit}`;
     const patchRestoreCmd = "node scripts/k3/apply-web-patch.mjs --restore";
@@ -1975,22 +2994,29 @@ export function runK3Sync(options = {}) {
       schemaVersion: 1,
       generatedAt,
       overallStatus,
+      strict,
+      syncMode,
+      target: targetKey,
       upstreamBase,
       includedFeatures: composedFeatures.map((f) => {
         const res = featureResultsById.get(f.id);
         return {
           id: f.id,
           name: f.name,
-          branch: f.branch,
-          pinnedSha: res.pinnedSha,
+          branch: f.branch ?? null,
+          pinnedSha: res.pinnedSha ?? null,
+          patchFile: f.patchFile ?? null,
+          patchSha256: res.patchSha256 ?? f.patchSha256 ?? null,
           applyMethod: res.applyMethod,
         };
       }),
       heldFeatures: heldFeatures.map((r) => ({
         id: r.id,
         name: r.name,
-        branch: r.branch,
-        pinnedSha: r.pinnedSha,
+        branch: r.branch ?? null,
+        pinnedSha: r.pinnedSha ?? null,
+        patchFile: r.patchFile ?? null,
+        patchSha256: r.patchSha256 ?? null,
         status: r.status,
         reason: r.reason,
         fixHint: r.fixHint,
@@ -2000,6 +3026,8 @@ export function runK3Sync(options = {}) {
       disabledFeatures: disabled.map((f) => f.id),
       combinedVerification,
       commands: {
+        dryRunRecover: recoverDryRunCmd,
+        applyRecover: recoverApplyCmd,
         dryRunPatch: patchDryRunCmd,
         applyPatch: patchApplyCmd,
         restorePatch: patchRestoreCmd,
@@ -2007,12 +3035,27 @@ export function runK3Sync(options = {}) {
     };
 
     const distSrcDir = NodePath.join(worktreeDir, "apps", "web", "dist");
-    const artifact = publishArtifactAtomically(outDir, repoRoot, distSrcDir, report, combinedPatch);
+    const includedIds = composedFeatures.map((f) => f.id);
+    const artifact = publishArtifactAtomically(outDir, repoRoot, distSrcDir, report, combinedPatch, {
+      proofMetadata: {
+        target: targetKey,
+        toolCommit: tryGetRepoHead(repoRoot),
+        requiredFeatureIds:
+          matchedTarget &&
+          matchedTarget.entry.requiredFeatureIds.every((id) => composedIds.has(id))
+            ? matchedTarget.entry.requiredFeatureIds
+            : includedIds,
+        syncMode,
+      },
+    });
 
     return {
       dryRun: false,
       overallStatus,
       reflected: true,
+      strict,
+      syncMode,
+      target: targetKey,
       reason:
         heldFeatures.length > 0
           ? `一部機能 (${heldFeatures.map((f) => f.id).join(", ")}) を保留し、検証済みの ${composedFeatures.length} 機能構成を成果物へ反映しました`
@@ -2056,10 +3099,10 @@ export function formatSyncUsage() {
     "   or: node scripts/k3/sync.mjs [options]",
     "",
     "公式T3の指定起点に対し、分離した一時ワークツリー上でK3独自機能を個別に適用・テスト・組合せ検証し、",
-    "既存 apply-web-patch.mjs でそのまま適用可能なビルド成果物を生成します（手動実行・自動常駐なし）。",
+    "k3 recover / apply-web-patch.mjs で安全に適用可能な検証済みバンドルを生成します（手動実行・自動常駐なし）。",
     "",
     "Options:",
-    "  --base <ref-or-sha>       公式T3の起点タグ/SHA（既定: features.json の defaultUpstreamBase）",
+    "  --base <ref-or-sha>       公式T3の起点タグ/SHA（既定: features.json の defaultUpstreamBase。v0.1.18 等は targets.json に従い互換パッチを自動選択）",
     "  --from-app <path>         インストール済み .app から t3codeCommitHash を読み取って起点に指定（読取専用）",
     "  --from-asar <path>        app.asar から t3codeCommitHash を読み取って起点に指定（読取専用）",
     "  --fetch                   起点解決前にリモートからタグ/参照を取得する",
@@ -2067,11 +3110,13 @@ export function formatSyncUsage() {
     "  --features <id1,id2,...>  同期対象とする機能IDを明示指定（個別着脱）",
     "  --enable <id1,id2,...>    既定構成へ機能を追加",
     "  --disable <id1,id2,...>   既定構成から機能を除外（撤去）",
-    "  --manifest <path>         機能マニフェスト JSON のパス（既定: scripts/k3/features.json）",
+    "  --manifest <path>         機能マニフェスト JSON のパス（既定: scripts/k3/features.json。明示指定時は targets.json の自動切替を抑制）",
+    "  --targets-file <path>     ターゲット設定 JSON のパス（既定: scripts/k3/targets.json）",
     "  --out-dir <path>          成果物の出力先（既定: <git-common-dir>/k3-sync/latest）",
     "  --work-dir <path>         一時ワークツリーを作成する親ディレクトリ",
-    "  --strict                  1機能でも保留（失敗）があれば全体を不合格とし反映しない",
-    "  --dry-run                 一時ワークツリーを作らず起点・固定SHA・対象差分のみ事前確認",
+    "  --strict                  1機能でも保留（失敗）があれば全体を不合格とし反映しない（既定）",
+    "  --allow-partial           壊れた機能だけを保留し、健全な部分構成の成果物反映を許可する",
+    "  --dry-run                 一時ワークツリーを作らず起点・固定SHA/パッチSHA-256・対象差分のみ事前確認",
     "  --skip-browser-tests      ブラウザテストをスキップ（対象は「検証不能」扱いとなり反映されない）",
     "  --skip-tests              全テストをスキップ（対象は「検証不能」扱いとなり反映されない）",
     "  --use-branch-head <ids>   固定SHAではなくブランチ先頭を使用（カンマ区切りまたは all）",
@@ -2093,6 +3138,9 @@ export function parseSyncCliArgs(argv) {
   const options = {
     repoRoot: DEFAULT_REPO_ROOT,
     manifestPath: DEFAULT_MANIFEST_PATH,
+    manifestPathExplicit: false,
+    targetsPath: undefined,
+    targetsPathExplicit: false,
     base: undefined,
     fromApp: undefined,
     fromAsar: undefined,
@@ -2103,7 +3151,7 @@ export function parseSyncCliArgs(argv) {
     disable: [],
     outDir: undefined,
     workDir: undefined,
-    strict: false,
+    strict: true,
     dryRun: false,
     skipBrowserTests: false,
     skipTests: false,
@@ -2134,6 +3182,9 @@ export function parseSyncCliArgs(argv) {
         break;
       case "--strict":
         options.strict = true;
+        break;
+      case "--allow-partial":
+        options.strict = false;
         break;
       case "--dry-run":
         options.dryRun = true;
@@ -2183,6 +3234,12 @@ export function parseSyncCliArgs(argv) {
         break;
       case "--manifest":
         options.manifestPath = requireValue(arg, i);
+        options.manifestPathExplicit = true;
+        i += 1;
+        break;
+      case "--targets-file":
+        options.targetsPath = requireValue(arg, i);
+        options.targetsPathExplicit = true;
         i += 1;
         break;
       case "--out-dir":
@@ -2217,6 +3274,11 @@ function formatHumanSummary(result) {
   lines.push(
     `公式起点: ${result.upstreamBase.requestedRef} -> ${result.upstreamBase.commit} (${result.upstreamBase.source})`,
   );
+  if (result.syncMode) {
+    lines.push(
+      `同期方式: ${result.syncMode} (target=${result.target ?? result.upstreamBase.requestedRef}, strict=${result.strict ? "on" : "off"})`,
+    );
+  }
   if (result.upstreamBase.appVersion) {
     lines.push(`アプリ版: ${result.upstreamBase.appVersion}`);
   }
@@ -2232,7 +3294,7 @@ function formatHumanSummary(result) {
     lines.push("[Dry-Run 機能点検]");
     for (const f of result.selectedFeatures) {
       const mark = f.valid ? "OK" : "NG";
-      lines.push(`  - [${mark}] ${f.id} (${f.branch} @ ${f.pinnedSha.slice(0, 10)})`);
+      lines.push(`  - [${mark}] ${f.id} (${formatFeatureDescriptor(f)})`);
       if (f.branchDrift) {
         lines.push(`      注意: ブランチ先頭と固定SHAが異なります（固定SHAを使用）`);
       }
@@ -2254,7 +3316,7 @@ function formatHumanSummary(result) {
   lines.push("[機能別結果]");
   for (const r of result.featureResults) {
     const label = labelByStatus[r.status] ?? r.status;
-    lines.push(`  - [${label}] ${r.id} (${r.branch} @ ${r.pinnedSha.slice(0, 10)})`);
+    lines.push(`  - [${label}] ${r.id} (${formatFeatureDescriptor(r)})`);
     if (r.reason) lines.push(`      理由: ${r.reason}`);
     if (r.conflictFiles && r.conflictFiles.length > 0) {
       lines.push(`      対象ファイル: ${r.conflictFiles.join(", ")}`);
@@ -2279,10 +3341,16 @@ function formatHumanSummary(result) {
 
   if (result.reflected && result.commands) {
     lines.push("");
-    lines.push("[次の手順: 既存パッチツールで適用・ロールバック]");
-    lines.push(`  1. 事前確認 (dry-run): ${result.commands.dryRunPatch}`);
-    lines.push(`  2. 適用:               ${result.commands.applyPatch}`);
-    lines.push(`  3. 復旧 (rollback):    ${result.commands.restorePatch}`);
+    lines.push("[次の手順: ワンコマンド復旧 (k3 recover) / 既存パッチ適用]");
+    if (result.commands.dryRunRecover) {
+      lines.push(`  1. 事前確認 (recover dry-run): ${result.commands.dryRunRecover}`);
+    }
+    if (result.commands.applyRecover) {
+      lines.push(`  2. 適用 (k3 recover):          ${result.commands.applyRecover}`);
+    }
+    lines.push(`  3. 既存パッチ確認 (dry-run):   ${result.commands.dryRunPatch}`);
+    lines.push(`  4. 既存パッチ適用:             ${result.commands.applyPatch}`);
+    lines.push(`  5. 復旧 (rollback):            ${result.commands.restorePatch}`);
   }
 
   return lines.join("\n");
@@ -2297,17 +3365,18 @@ export function main(argv = process.argv.slice(2)) {
     }
 
     if (options.listFeatures) {
-      const manifest = loadFeatureManifest(options.manifestPath);
+      const manifest =
+        options.base || options.fromApp || options.fromAsar
+          ? resolveActiveManifestForSync(NodePath.resolve(options.repoRoot), options).manifest
+          : loadFeatureManifest(options.manifestPath);
       if (options.json) {
         console.log(JSON.stringify(manifest, null, 2));
       } else {
-        console.log(`Manifest: ${manifest.manifestPath}`);
+        console.log(`Manifest: ${manifest.manifestPath} (mode=${manifest.mode || "git-commits"})`);
         for (const f of manifest.features) {
           const deps =
             (f.dependsOn ?? []).length > 0 ? ` (dependsOn: ${f.dependsOn.join(", ")})` : "";
-          console.log(
-            `  - ${f.id}: ${f.name} | branch=${f.branch} @ ${f.pinnedSha.slice(0, 10)}${deps}`,
-          );
+          console.log(`  - ${f.id}: ${f.name} | ${formatFeatureDescriptor(f)}${deps}`);
         }
       }
       return 0;
